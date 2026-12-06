@@ -141,7 +141,7 @@ func prepare(configPath string) (*config.Config, place, error) {
 	if msg != "" {
 		pl.notices = append(pl.notices, msg)
 	}
-	if msg := replacedNotice(cfg.Storage.Path); msg != "" {
+	if msg := replacedNotice(cfg.Storage.Path, pl.proj.TeamFile(), cfg.Sessions.File); msg != "" {
 		pl.notices = append(pl.notices, msg)
 	}
 	// A sandbox check that was cut short can leave its folder behind; remove
@@ -233,32 +233,49 @@ func (pl *place) adoptOldModelsFile() {
 }
 
 // replacedNotice names what a restore that was cut short left behind: the
-// database gone, the files it was replacing set aside beside it as
-// <name>.<time>Z.replaced, and the restored copy as <name>.restoring if it
-// got that far. "" when the database is there or nothing was set aside.
-func replacedNotice(dbPath string) string {
+// database gone, the files it was replacing set aside beside them as
+// <name>.<time>Z.replaced, and the restored copies as <name>.restoring if it
+// got that far. files are the other files an archive restore replaces (the
+// team and sessions files); the database is put in last, so it is missing
+// whenever any of them was left half done. "" when the database is there or
+// nothing was set aside.
+func replacedNotice(dbPath string, files ...string) string {
 	if _, err := os.Stat(dbPath); !errors.Is(err, os.ErrNotExist) {
 		return ""
 	}
-	entries, err := os.ReadDir(filepath.Dir(dbPath))
-	if err != nil {
-		return ""
+	// A file outside the database's folder is named with its folder.
+	name := func(p string) string {
+		if filepath.Dir(p) == filepath.Dir(dbPath) {
+			return filepath.Base(p)
+		}
+		return p
 	}
-	base := filepath.Base(dbPath)
-	var aside []string
-	for _, e := range entries {
-		if n := e.Name(); strings.HasPrefix(n, base) && strings.HasSuffix(n, ".replaced") {
-			aside = append(aside, n)
+	var aside, restoring []string
+	seen := map[string]bool{}
+	for _, p := range append([]string{dbPath}, files...) {
+		if p == "" || seen[p] {
+			continue
+		}
+		seen[p] = true
+		dir, base := filepath.Dir(p), filepath.Base(p)
+		entries, _ := os.ReadDir(dir)
+		for _, e := range entries {
+			if n := e.Name(); strings.HasPrefix(n, base) && strings.HasSuffix(n, ".replaced") {
+				aside = append(aside, name(filepath.Join(dir, n)))
+			}
+		}
+		if _, err := os.Stat(p + ".restoring"); err == nil {
+			restoring = append(restoring, name(p+".restoring"))
 		}
 	}
 	if len(aside) == 0 {
 		return ""
 	}
 	msg := fmt.Sprintf("warning: the database %s is missing, and a restore that was cut short left the files it was "+
-		"replacing beside it: %s. Quit, and rename them back without their .<time>Z.replaced ending to bring that "+
+		"replacing beside them: %s. Quit, and rename them back without their .<time>Z.replaced ending to bring that "+
 		"data back", dbPath, strings.Join(aside, ", "))
-	if _, err := os.Stat(dbPath + ".restoring"); err == nil {
-		msg += fmt.Sprintf(", or rename %s.restoring to %s to finish the restore", base, base)
+	if len(restoring) > 0 {
+		msg += fmt.Sprintf(", or rename %s without the .restoring ending to finish the restore", strings.Join(restoring, ", "))
 	}
 	return msg
 }

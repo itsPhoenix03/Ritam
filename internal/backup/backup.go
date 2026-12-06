@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -362,9 +363,13 @@ func swapIn(aside []string, moves []move) error {
 }
 
 // Archive writes a zip at out holding a snapshot of db (as its base name)
-// and copies of the given files that exist, for keeping a project's tasks
-// before they are cleared.
+// and copies of the given files that exist (each as its base name), for
+// keeping a project's tasks before they are cleared or replaced. Files that
+// share a base name are refused, as RestoreArchive would refuse them.
 func Archive(ctx context.Context, db *storage.SQLite, files []string, out string) error {
+	if _, err := archiveNames(db.Path(), files); err != nil {
+		return fmt.Errorf("archive: %w", err)
+	}
 	if err := os.MkdirAll(filepath.Dir(out), 0o700); err != nil {
 		return err
 	}
@@ -489,35 +494,139 @@ func closeFlushed(f *os.File, err error) error {
 }
 
 // RestoreArchive puts an archive made by Archive back into a project: the
-// database to dbPath and the other files into dbPath's folder. Like Restore,
-// the database must not be open.
-func RestoreArchive(archive, dbPath string) error {
-	zr, err := zip.OpenReader(archive)
+// database to dbPath, and each other file to the one of files with its base
+// name, files being those Archive was given (the team and sessions files).
+// Like Restore, the database must not be open, and what it replaces is not
+// lost: the caller archives it first.
+//
+// An archive may come from another machine, so it is refused before
+// anything is written when it holds anything else (see archiveEntries).
+// Every file is then written beside the one it replaces and the database is
+// checked, and only then are the current files replaced, all or none (see
+// swapIn). A file the archive does not hold is left as it is.
+func RestoreArchive(archive, dbPath string, files ...string) error {
+	zr, dests, err := openArchive(archive, dbPath, files)
 	if err != nil {
-		return fmt.Errorf("restore: %w", err)
+		return err
 	}
 	defer zr.Close()
-	dir := filepath.Dir(dbPath)
-	for _, f := range zr.File {
-		name := filepath.Base(f.Name) // never a path out of the folder
-		dst := filepath.Join(dir, name)
-		isDB := name == filepath.Base(dbPath)
-		if isDB {
-			dst = dbPath + ".restoring"
-		}
-		if err := extract(f, dst); err != nil {
-			if isDB {
-				_ = os.Remove(dst)
-			}
-			return fmt.Errorf("restore: %w", err)
-		}
-		if isDB {
-			if err := putDatabase(dst, dbPath, archive+"'s "+name); err != nil {
-				return fmt.Errorf("restore: %w", err)
-			}
+	var db move
+	var rest []move
+	removeCopies := func() {
+		_ = os.Remove(db.from)
+		for _, m := range rest {
+			_ = os.Remove(m.from)
 		}
 	}
+	for i, f := range zr.File {
+		m := move{from: dests[i] + ".restoring", to: dests[i]}
+		if m.to == dbPath {
+			db = m
+		} else {
+			rest = append(rest, m)
+		}
+		err := os.MkdirAll(filepath.Dir(m.to), 0o700)
+		if err == nil {
+			err = extract(f, m.from)
+		}
+		if err == nil && m.to == dbPath {
+			if cerr := storage.CheckFile(m.from); cerr != nil {
+				err = fmt.Errorf("%s's %s is not a usable database: %w", archive, f.Name, cerr)
+			}
+		}
+		if err != nil {
+			removeCopies()
+			return fmt.Errorf("restore: %w; nothing was changed", err)
+		}
+	}
+	aside := databaseFiles(dbPath)
+	for _, m := range rest {
+		aside = append(aside, m.to)
+	}
+	// The database goes in last: a restore cut short then leaves it
+	// missing, which the next start notices and names what was left.
+	if err := swapIn(aside, append(rest, db)); err != nil {
+		removeCopies()
+		return fmt.Errorf("restore: %w", err)
+	}
 	return nil
+}
+
+// CheckArchive refuses, writing nothing, an archive RestoreArchive would
+// refuse for what it holds, so a command can refuse it before it keeps a
+// copy of what the restore would replace.
+func CheckArchive(archive, dbPath string, files ...string) error {
+	zr, _, err := openArchive(archive, dbPath, files)
+	if err != nil {
+		return err
+	}
+	return zr.Close()
+}
+
+// openArchive opens an archive and gives where each of its entries goes
+// (see archiveEntries).
+func openArchive(archive, dbPath string, files []string) (*zip.ReadCloser, []string, error) {
+	zr, err := zip.OpenReader(archive)
+	if err != nil {
+		return nil, nil, fmt.Errorf("restore: %w", err)
+	}
+	dests, err := archiveEntries(zr.File, dbPath, files)
+	if err != nil {
+		_ = zr.Close()
+		return nil, nil, fmt.Errorf("restore: %s is refused: %w; nothing was changed", archive, err)
+	}
+	return zr, dests, nil
+}
+
+// archiveEntries gives where each entry of an archive goes (see
+// archiveNames). An entry Archive would not have written for these files is
+// refused, naming it: any other name, a name there twice, or a name with a
+// folder part. So is an archive without the database.
+func archiveEntries(entries []*zip.File, dbPath string, files []string) ([]string, error) {
+	names, err := archiveNames(dbPath, files)
+	if err != nil {
+		return nil, err
+	}
+	seen := map[string]bool{}
+	dests := make([]string, len(entries))
+	for i, e := range entries {
+		dst, ok := names[e.Name]
+		switch {
+		case strings.ContainsAny(e.Name, `/\`):
+			return nil, fmt.Errorf("its entry %q has a folder part, and a project's archive holds only file names", e.Name)
+		case !ok:
+			return nil, fmt.Errorf("its entry %q is not one of the files a project's archive holds (%s)",
+				e.Name, strings.Join(slices.Sorted(maps.Keys(names)), ", "))
+		case seen[e.Name]:
+			return nil, fmt.Errorf("its entry %q is there twice", e.Name)
+		}
+		seen[e.Name] = true
+		dests[i] = dst
+	}
+	if name := filepath.Base(dbPath); !seen[name] {
+		return nil, fmt.Errorf("it holds no database (%s)", name)
+	}
+	return dests, nil
+}
+
+// archiveNames maps each name an archive of a project holds to the file it
+// stands for: the database's base name to dbPath, and the base name of each
+// of files to that file. Two files with one base name are refused, since an
+// entry could not say which it is. An empty name is no file: a sessions
+// registry kept in memory has none.
+func archiveNames(dbPath string, files []string) (map[string]string, error) {
+	names := map[string]string{filepath.Base(dbPath): dbPath}
+	for _, f := range files {
+		if f == "" {
+			continue
+		}
+		name := filepath.Base(f)
+		if other, ok := names[name]; ok {
+			return nil, fmt.Errorf("%s and %s have the same name, so an archive could not tell them apart", other, f)
+		}
+		names[name] = f
+	}
+	return names, nil
 }
 
 func extract(f *zip.File, dst string) error {

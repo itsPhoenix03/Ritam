@@ -5,9 +5,11 @@ import (
 	"compress/gzip"
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -396,26 +398,23 @@ func TestSwapInPutsEverythingBackOnAFailure(t *testing.T) {
 }
 
 // TestAnArchiveWhoseDatabaseIsNotOneLeavesTheCurrentOne: an archive's
-// database goes through the same check and swap as a snapshot.
+// database goes through the same check and swap as a snapshot, and the
+// other files it holds are not put in place without it.
 func TestAnArchiveWhoseDatabaseIsNotOneLeavesTheCurrentOne(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "p.db")
 	db := openDB(t, path)
 	addTask(t, db, "current")
 	_ = db.Close()
-
-	out := filepath.Join(dir, "bad.zip")
-	f, err := os.Create(out)
-	if err != nil {
+	team := filepath.Join(dir, "team.json")
+	if err := os.WriteFile(team, []byte("current team"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	zw := zip.NewWriter(f)
-	w, _ := zw.Create("p.db")
-	_, _ = w.Write([]byte("this is not a database"))
-	_ = zw.Close()
-	_ = f.Close()
 
-	if err := RestoreArchive(out, path); err == nil {
+	out := filepath.Join(dir, "bad.zip")
+	writeZip(t, out, [2]string{"team.json", "archived team"}, [2]string{"p.db", "this is not a database"})
+
+	if err := RestoreArchive(out, path, team); err == nil {
 		t.Error("an archive whose database is not one must be refused")
 	}
 	db = openDB(t, path)
@@ -423,8 +422,13 @@ func TestAnArchiveWhoseDatabaseIsNotOneLeavesTheCurrentOne(t *testing.T) {
 	if tasks, _ := db.Storage().Tasks.List(context.Background()); len(tasks) != 1 {
 		t.Errorf("the current task must still be there: %d tasks", len(tasks))
 	}
-	if _, err := os.Stat(path + ".restoring"); err == nil {
-		t.Error("the refused copy is not left behind")
+	if b, _ := os.ReadFile(team); string(b) != "current team" {
+		t.Errorf("the team file is left as it was: %q", b)
+	}
+	for _, p := range []string{path + ".restoring", team + ".restoring"} {
+		if _, err := os.Stat(p); err == nil {
+			t.Errorf("the refused copy %s is not left behind", filepath.Base(p))
+		}
 	}
 }
 
@@ -448,6 +452,272 @@ func TestAnArchiveRestoresTheProject(t *testing.T) {
 	defer db2.Close()
 	if tasks, _ := db2.Storage().Tasks.List(ctx); len(tasks) != 1 || tasks[0].Title != "archived" {
 		t.Errorf("the archive should bring back the tasks: %+v", tasks)
+	}
+}
+
+// TestRestoreArchiveRefusesFilesItNeverWrites: an archive may come from
+// another machine; only what Archive writes for a project may come back.
+func TestRestoreArchiveRefusesFilesItNeverWrites(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	db := openDB(t, filepath.Join(dir, "ritam.db"))
+	planted := filepath.Join(dir, "project.json")
+	if err := os.WriteFile(planted, []byte(`{"id":"..\\..\\victim"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(dir, "a.zip")
+	if err := Archive(ctx, db, []string{planted}, out); err != nil {
+		t.Fatal(err)
+	}
+	_ = db.Close()
+	hidden := filepath.Join(t.TempDir(), ".ritam")
+	if err := os.MkdirAll(hidden, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	err := RestoreArchive(out, filepath.Join(hidden, "ritam.db"))
+	if _, statErr := os.Stat(filepath.Join(hidden, "project.json")); statErr == nil {
+		t.Error("an archive entry Archive never writes for a project (project.json) was restored")
+	}
+	if err == nil {
+		t.Error("an archive holding an unexpected entry must be refused")
+	}
+}
+
+// TestAnArchiveWithAnUnknownFileIsRefused: an archive that would put its own
+// settings into the project is refused, and nothing in the folder changes.
+func TestAnArchiveWithAnUnknownFileIsRefused(t *testing.T) {
+	hidden := currentProject(t)
+	before := folderFiles(t, hidden)
+	out := filepath.Join(t.TempDir(), "a.zip")
+	writeZip(t, out, [2]string{"ritam.db", dbBytes(t)}, [2]string{"team.json", "[]"}, [2]string{"ritam.yaml", "agents: {}"})
+	// An empty sessions path (a registry kept in memory) adds no name.
+	err := RestoreArchive(out, filepath.Join(hidden, "ritam.db"), filepath.Join(hidden, "team.json"), "")
+	if err == nil || !strings.Contains(err.Error(), `"ritam.yaml"`) || !strings.Contains(err.Error(), "(ritam.db, team.json)") {
+		t.Errorf("the archive is refused, naming the entry and what an archive holds: %v", err)
+	}
+	if after := folderFiles(t, hidden); !maps.Equal(before, after) {
+		t.Errorf("nothing in the folder changes:\nbefore %v\nafter  %v", before, after)
+	}
+}
+
+// TestRestoreArchiveRefusesDuplicates: an entry there twice could put one
+// file in place and then another over it.
+func TestRestoreArchiveRefusesDuplicates(t *testing.T) {
+	for _, name := range []string{"ritam.db", "team.json"} {
+		t.Run(name, func(t *testing.T) {
+			hidden := currentProject(t)
+			before := folderFiles(t, hidden)
+			out := filepath.Join(t.TempDir(), "a.zip")
+			db := dbBytes(t)
+			writeZip(t, out, [2]string{"ritam.db", db}, [2]string{"team.json", "[]"}, [2]string{name, db})
+			err := RestoreArchive(out, filepath.Join(hidden, "ritam.db"), filepath.Join(hidden, "team.json"))
+			if err == nil || !strings.Contains(err.Error(), "twice") {
+				t.Errorf("an entry there twice is refused: %v", err)
+			}
+			if after := folderFiles(t, hidden); !maps.Equal(before, after) {
+				t.Errorf("nothing in the folder changes:\nbefore %v\nafter  %v", before, after)
+			}
+		})
+	}
+}
+
+// TestRestoreArchiveRefusesFolderParts: Archive writes only file names, so a
+// name with a folder part is not one of its archives, wherever it points.
+func TestRestoreArchiveRefusesFolderParts(t *testing.T) {
+	for _, name := range []string{"x/team.json", `x\team.json`, "../team.json", "/team.json", "x/"} {
+		t.Run(name, func(t *testing.T) {
+			hidden := currentProject(t)
+			before := folderFiles(t, hidden)
+			out := filepath.Join(t.TempDir(), "a.zip")
+			body := "[]"
+			if strings.HasSuffix(name, "/") {
+				body = "" // a folder holds nothing
+			}
+			writeZip(t, out, [2]string{"ritam.db", dbBytes(t)}, [2]string{name, body})
+			err := RestoreArchive(out, filepath.Join(hidden, "ritam.db"), filepath.Join(hidden, "team.json"))
+			if err == nil || !strings.Contains(err.Error(), "folder part") {
+				t.Errorf("a name with a folder part is refused: %v", err)
+			}
+			if after := folderFiles(t, hidden); !maps.Equal(before, after) {
+				t.Errorf("nothing in the folder changes:\nbefore %v\nafter  %v", before, after)
+			}
+		})
+	}
+}
+
+// TestRestoreArchiveNeedsTheDatabase: every archive Archive writes holds the
+// database, so one without it is not a project's archive.
+func TestRestoreArchiveNeedsTheDatabase(t *testing.T) {
+	hidden := currentProject(t)
+	before := folderFiles(t, hidden)
+	out := filepath.Join(t.TempDir(), "a.zip")
+	writeZip(t, out, [2]string{"team.json", "[]"})
+	err := RestoreArchive(out, filepath.Join(hidden, "ritam.db"), filepath.Join(hidden, "team.json"))
+	if err == nil || !strings.Contains(err.Error(), "no database") {
+		t.Errorf("an archive without the database is refused: %v", err)
+	}
+	if after := folderFiles(t, hidden); !maps.Equal(before, after) {
+		t.Errorf("nothing in the folder changes:\nbefore %v\nafter  %v", before, after)
+	}
+}
+
+// TestFilesWithOneNameAreRefused: an archive's entry could not say which of
+// two files with one base name it is, so neither Archive nor RestoreArchive
+// takes them.
+func TestFilesWithOneNameAreRefused(t *testing.T) {
+	dir := t.TempDir()
+	db := openDB(t, filepath.Join(dir, "ritam.db"))
+	files := []string{filepath.Join(dir, "a", "team.json"), filepath.Join(dir, "b", "team.json")}
+	out := filepath.Join(dir, "a.zip")
+	if err := Archive(context.Background(), db, files, out); err == nil {
+		t.Error("Archive refuses two files with one name")
+	}
+	if err := Archive(context.Background(), db, []string{filepath.Join(dir, "a", "ritam.db")}, out); err == nil {
+		t.Error("Archive refuses a file with the database's name")
+	}
+	if _, err := os.Stat(out); err == nil {
+		t.Error("no archive is written")
+	}
+	_ = db.Close()
+
+	hidden := currentProject(t)
+	before := folderFiles(t, hidden)
+	writeZip(t, out, [2]string{"ritam.db", dbBytes(t)}, [2]string{"team.json", "[]"})
+	if err := RestoreArchive(out, filepath.Join(hidden, "ritam.db"), files...); err == nil {
+		t.Error("RestoreArchive refuses two files with one name")
+	}
+	if after := folderFiles(t, hidden); !maps.Equal(before, after) {
+		t.Errorf("nothing in the folder changes:\nbefore %v\nafter  %v", before, after)
+	}
+}
+
+// TestRestoreArchivePutsEachFileWhereConfigured: every file landed beside
+// the database, even a sessions file configured elsewhere.
+func TestRestoreArchivePutsEachFileWhereConfigured(t *testing.T) {
+	ctx := context.Background()
+	src := t.TempDir()
+	db := openDB(t, filepath.Join(src, "ritam.db"))
+	addTask(t, db, "archived")
+	team, sessions := filepath.Join(src, "team.json"), filepath.Join(src, "state", "sessions.json")
+	for p, body := range map[string]string{team: `["archived team"]`, sessions: `{"archived":"sessions"}`} {
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out := filepath.Join(src, "a.zip")
+	if err := Archive(ctx, db, []string{team, sessions}, out); err != nil {
+		t.Fatal(err)
+	}
+	_ = db.Close()
+
+	hidden := currentProject(t)
+	elsewhere := filepath.Join(t.TempDir(), "not yet made", "sessions.json")
+	dbPath, teamTo := filepath.Join(hidden, "ritam.db"), filepath.Join(hidden, "team.json")
+	if err := RestoreArchive(out, dbPath, teamTo, elsewhere); err != nil {
+		t.Fatal(err)
+	}
+	for p, want := range map[string]string{teamTo: `["archived team"]`, elsewhere: `{"archived":"sessions"}`} {
+		if got, err := os.ReadFile(p); err != nil || string(got) != want {
+			t.Errorf("%s holds %q (%v), want %q", p, got, err, want)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(hidden, "sessions.json")); err == nil {
+		t.Error("the sessions file is not put beside the database")
+	}
+	restored := openDB(t, dbPath)
+	defer restored.Close()
+	if tasks, _ := restored.Storage().Tasks.List(ctx); len(tasks) != 1 || tasks[0].Title != "archived" {
+		t.Errorf("the archive brings back the tasks: %+v", tasks)
+	}
+	for _, f := range folderFiles(t, hidden) {
+		if strings.HasSuffix(f, ".restoring") || strings.HasSuffix(f, ".replaced") {
+			t.Errorf("%s is left behind", f)
+		}
+	}
+}
+
+// currentProject makes a project's hidden folder holding a database with
+// one task and a team file, as a restore finds it.
+func currentProject(t *testing.T) string {
+	t.Helper()
+	hidden := filepath.Join(t.TempDir(), ".ritam")
+	if err := os.MkdirAll(hidden, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	db := openDB(t, filepath.Join(hidden, "ritam.db"))
+	addTask(t, db, "current")
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(hidden, "team.json"), []byte(`["current team"]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return hidden
+}
+
+// dbBytes is a database holding one task, as an archive holds it.
+func dbBytes(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "ritam.db")
+	db := openDB(t, path)
+	addTask(t, db, "archived")
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+// folderFiles maps each file in dir to what it holds.
+func folderFiles(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := map[string]string{}
+	for _, e := range entries {
+		b, err := os.ReadFile(filepath.Join(dir, e.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		files[e.Name()] = string(b)
+	}
+	return files
+}
+
+// writeZip writes a zip at path holding the given name and content pairs,
+// in order.
+func writeZip(t *testing.T, path string, entries ...[2]string) {
+	t.Helper()
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zw := zip.NewWriter(f)
+	for _, e := range entries {
+		w, err := zw.Create(e[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if e[1] == "" {
+			continue
+		}
+		if _, err := w.Write([]byte(e[1])); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
 	}
 }
 

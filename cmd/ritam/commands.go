@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -207,6 +208,33 @@ var restoreSnapshot = backup.Restore
 // restore keeps fail.
 var takeSnapshot = backup.Take
 
+// takeArchive is backup.Archive; a test replaces it to make the copy an
+// archive restore keeps fail.
+var takeArchive = backup.Archive
+
+// keepArchive archives the project's database and the given files, as they
+// are before an archive restore replaces them, into the project's archives
+// folder, and gives the archive's path.
+func (pl *place) keepArchive(db *storage.SQLite, files []string) (string, error) {
+	dir, err := pl.home.ProjectArchives(pl.proj.Key())
+	if err != nil {
+		return "", err
+	}
+	out := filepath.Join(dir, archiveName("-"+backup.BeforeRestore))
+	if err := takeArchive(context.Background(), db, files, out); err != nil {
+		return "", err
+	}
+	return out, nil
+}
+
+// archiveName names an archive made now, ending in what it is for, if
+// anything. Like a backup's, the time is in UTC to the millisecond, so the
+// names in a project's archives folder sort in time order and a second
+// archive never takes, and overwrites, the first one's name.
+func archiveName(what string) string {
+	return time.Now().UTC().Format("20060102-150405.000") + "Z" + what + ".zip"
+}
+
 func cmdRestore(args []string, out io.Writer) error {
 	var force bool
 	fs, cfgPath, err := commandFlags("restore", args, func(fs *flag.FlagSet) {
@@ -254,29 +282,51 @@ func cmdRestore(args []string, out io.Writer) error {
 	if !fileExists(src) {
 		return fmt.Errorf("no such backup: %s", src)
 	}
+	// An archive replaces the team and sessions files too. It may come from
+	// another machine, so one holding anything else is refused before
+	// anything is kept or changed.
+	files := []string{pl.proj.TeamFile(), cfg.Sessions.File}
+	isArchive := strings.HasSuffix(src, ".zip")
+	if isArchive {
+		if err := backup.CheckArchive(src, cfg.Storage.Path, files...); err != nil {
+			return err
+		}
+	}
 
 	// What is about to be replaced is backed up first, so a restore can be
 	// undone, whatever the database holds: counting its tasks first skipped
 	// the copy when there were none, or when the count failed. Opening the
 	// database also proves ritam is not using it. It creates the file when
-	// there is none, and then there is nothing to keep.
+	// there is none, and then there is nothing of it to keep.
 	existed := fileExists(cfg.Storage.Path)
 	db, err := openDatabase(cfg)
 	if err != nil {
 		return closeOrchFirst(err)
 	}
-	if existed {
-		p, err := takeSnapshot(context.Background(), db, dir, backup.BeforeRestore)
-		switch {
-		case err == nil:
-			fmt.Fprintf(out, "kept the current data as %s\n", filepath.Base(p))
-		case !force:
-			_ = db.Close()
-			return fmt.Errorf("could not back up the current data first (%v); nothing was changed. "+
-				"`%s restore -force <file>` restores anyway", err, brand.Name)
-		default:
-			fmt.Fprintf(out, "could not back up the current data (%v); restoring anyway, as -force says\n", err)
+	var kept string
+	var keepErr error
+	if isArchive {
+		// The copy of what an archive replaces is an archive too, made
+		// when there is any of the three to keep.
+		if existed || slices.ContainsFunc(files, fileExists) {
+			kept, keepErr = pl.keepArchive(db, files)
 		}
+	} else if existed {
+		var p string
+		if p, keepErr = takeSnapshot(context.Background(), db, dir, backup.BeforeRestore); keepErr == nil {
+			// A backup's name is enough for restore to find it.
+			kept = filepath.Base(p)
+		}
+	}
+	switch {
+	case kept != "" && keepErr == nil:
+		fmt.Fprintf(out, "kept the current data as %s (`%s restore %s` undoes this restore)\n", kept, brand.Name, kept)
+	case keepErr != nil && !force:
+		_ = db.Close()
+		return fmt.Errorf("could not back up the current data first (%v); nothing was changed. "+
+			"`%s restore -force <file>` restores anyway", keepErr, brand.Name)
+	case keepErr != nil:
+		fmt.Fprintf(out, "could not back up the current data (%v); restoring anyway, as -force says\n", keepErr)
 	}
 	// The lock is kept until the new file is in place, so a ritam started
 	// meanwhile opens neither the old file nor a half-replaced one.
@@ -285,8 +335,8 @@ func cmdRestore(args []string, out io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("closing the database: %w; nothing was changed", err)
 	}
-	if strings.HasSuffix(src, ".zip") {
-		err = backup.RestoreArchive(src, cfg.Storage.Path)
+	if isArchive {
+		err = backup.RestoreArchive(src, cfg.Storage.Path, files...)
 	} else {
 		err = restoreSnapshot(src, cfg.Storage.Path)
 	}
@@ -319,7 +369,7 @@ func cmdArchive(args []string, out io.Writer) error {
 		_ = db.Close()
 		return err
 	}
-	zip := filepath.Join(archives, time.Now().Format("20060102-150405")+".zip")
+	zip := filepath.Join(archives, archiveName(""))
 	err = backup.Archive(context.Background(), db, []string{pl.proj.TeamFile(), cfg.Sessions.File}, zip)
 	_ = db.Close()
 	if err != nil {
