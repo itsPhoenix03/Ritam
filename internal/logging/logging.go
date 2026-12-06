@@ -3,9 +3,11 @@
 package logging
 
 import (
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
+	"reflect"
 	"regexp"
 	"strings"
 
@@ -109,10 +111,18 @@ var secretKeys = map[string]bool{
 // secretPatterns match credential-shaped substrings inside free text, such as
 // agent output echoed into a log line.
 var secretPatterns = []*regexp.Regexp{
+	// A private key's body is the secret, so the whole block goes, up to
+	// its end line or, cut short, the end of the text.
+	regexp.MustCompile(`(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\z)`),
 	regexp.MustCompile(`(?i)sk-[A-Za-z0-9_\-]{16,}`),
 	regexp.MustCompile(`(?i)bearer\s+[A-Za-z0-9._\-]{16,}`),
 	regexp.MustCompile(`(?i)(api[_-]?key|token|password|secret)\s*[:=]\s*\S+`),
 	regexp.MustCompile(`(?i)(set-)?cookie\s*:\s*[^\s;]+`),
+	// Tokens recognizable without a key= in front of them: GitHub's and
+	// AWS access key ids.
+	regexp.MustCompile(`gh[pousr]_[A-Za-z0-9]{36,}`),
+	regexp.MustCompile(`github_pat_[A-Za-z0-9_]{20,}`),
+	regexp.MustCompile(`AKIA[0-9A-Z]{16}`),
 }
 
 // Redact removes credential-shaped content from a string. Agent output is
@@ -124,12 +134,34 @@ func Redact(s string) string {
 	return s
 }
 
+// redactAttr scrubs credential-shaped text from every attribute. A value
+// that is not a string (an error, a list, a map) is rendered as text to be
+// checked; one that holds no secret keeps its own kind, so a JSON log still
+// shows a list as a list. slog resolves a LogValuer before this runs and
+// passes a group's members through one by one, so those need nothing more.
 func redactAttr(_ []string, a slog.Attr) slog.Attr {
 	if secretKeys[strings.ToLower(a.Key)] {
 		return slog.String(a.Key, "[REDACTED]")
 	}
-	if a.Value.Kind() == slog.KindString {
+	switch a.Value.Kind() {
+	case slog.KindString:
 		return slog.String(a.Key, Redact(a.Value.String()))
+	case slog.KindAny:
+		text := valueText(a.Value.Any())
+		if red := Redact(text); red != text {
+			return slog.String(a.Key, red)
+		}
 	}
 	return a
+}
+
+// valueText is a value as the text handler writes it: a byte slice as the
+// text it holds, anything else as %+v prints it, which names a struct's
+// fields, so a field called Token is caught like token=. fmt turns a panic
+// in an Error or String method, such as one on a nil pointer, into text.
+func valueText(v any) string {
+	if rv := reflect.ValueOf(v); rv.Kind() == reflect.Slice && rv.Type().Elem().Kind() == reflect.Uint8 {
+		return string(rv.Bytes())
+	}
+	return fmt.Sprintf("%+v", v)
 }
