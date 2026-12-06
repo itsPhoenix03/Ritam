@@ -139,6 +139,61 @@ func TestTheGuardCoversRitamsSettingsAndRecords(t *testing.T) {
 	}
 }
 
+// TestTheHooksFolderIsGuarded: a project's hook code runs outside any
+// sandbox once approved, so after a turn what an agent's command changed in
+// the hooks folder, or in a file a hook names elsewhere in the project, is
+// put back, and a file it planted there is taken away, whether or not the
+// workspace is writable. A program a hook names outside the project is the
+// machine's, and with no project hooks the folder is the human's.
+func TestTheHooksFolderIsGuarded(t *testing.T) {
+	root, home := t.TempDir(), t.TempDir()
+	util := filepath.Join(config.HookDir(root), "util.py")
+	named := filepath.Join(root, "tools", "lint.py")
+	program := filepath.Join(t.TempDir(), "python.exe")
+	for _, f := range []string{util, named, program} {
+		_ = os.MkdirAll(filepath.Dir(f), 0o700)
+		if err := os.WriteFile(f, []byte("v1\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg := &config.Config{}
+	cfg.Runtime.HomeDir = home
+	cfg.Runtime.HookRoot = root
+	cfg.Runtime.HeldHooks = []config.ReviewHook{{Name: "lint", Run: []string{program, "tools/lint.py"}}}
+
+	g := newGuard(cfg, config.Workspace{Root: root})
+	planted := filepath.Join(config.HookDir(root), "json.py")
+	for _, f := range []string{util, named, program, planted} {
+		if err := os.WriteFile(f, []byte("v2\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := g.Check("codex")
+	slices.Sort(got)
+	want := []string{planted, util, named}
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Fatalf("put back:\n got %q\nwant %q", got, want)
+	}
+	for _, f := range []string{util, named} {
+		if data, _ := os.ReadFile(f); string(data) != "v1\n" {
+			t.Errorf("%s was not put back: %q", f, data)
+		}
+	}
+	if _, err := os.Stat(planted); !os.IsNotExist(err) {
+		t.Error("a file planted in the hooks folder must be taken away")
+	}
+
+	cfg.Runtime.HeldHooks = nil
+	g = newGuard(cfg, config.Workspace{Root: root})
+	if err := os.WriteFile(util, []byte("v3\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := g.Check("codex"); len(got) != 0 {
+		t.Errorf("with no project hooks the folder is not guarded: %q", got)
+	}
+}
+
 // TestAnotherInstancesWritesToTheAppHomeRaiseNoAlarm: another ritam records
 // its start, an approval and a model verdict in the app home's files while
 // no agent turn runs here. The next turn here keeps them all; the

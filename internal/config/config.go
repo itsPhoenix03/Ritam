@@ -209,8 +209,9 @@ type Runtime struct {
 	Grant     *AccessConfig
 	SaveGrant func(AccessConfig) error
 	// HookApproved reports whether the human approved a project's review hook
-	// on this machine for the project at root, as it stands now (its entry
-	// and the script it runs); nil approves none. HeldHooks are the
+	// on this machine for the project at root, as it stands now (PinHook:
+	// its entry, the files it names and the project's hooks folder); nil
+	// approves none. HeldHooks are the
 	// project's hooks not approved, which do not run.
 	HookApproved func(h ReviewHook, root string) bool
 	HeldHooks    []ReviewHook

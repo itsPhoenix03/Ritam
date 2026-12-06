@@ -258,7 +258,9 @@ review:
   # ritam found) or native (the CLI's own hook payload). onFailure: block
   # (the default: a crash or timeout refuses the call) or ignore. timeout:
   # 10s by default, 15s at most. A project's hooks run only once you
-  # approve them on this machine.
+  # approve them on this machine. The approval pins the hook's entry, the
+  # files it names and everything in .ritam/hooks/, so a project hook's
+  # code belongs there: what it loads from anywhere else is not pinned.
   # Your own Claude Code hooks (in ~/.claude/settings.json), which ritam
   # otherwise keeps out of the agents' turns: off, on (every event's hooks
   # run in the CLI, except pre-tool hooks, which the review runs itself and

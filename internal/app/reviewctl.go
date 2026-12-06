@@ -210,13 +210,25 @@ func reviewEnv(cfg *config.Config, ws config.Workspace) facts.Env {
 	if ws.Root != "" {
 		e.Protected = append(e.Protected, protectedPaths(cfg, ws)...)
 	}
-	// A project's hook scripts run outside any sandbox once approved: no
-	// agent may change them (and a changed one is held again anyway).
-	for _, h := range append(append([]config.ReviewHook(nil), cfg.Runtime.HeldHooks...), cfg.Runtime.ProjectHooks...) {
+	// A project's hooks run outside any sandbox once approved: no agent may
+	// change their code (and a changed hook is held again anyway). The
+	// hooks folder is protected whole, so that a file an agent adds there,
+	// a module a script would import before the one it means, is refused
+	// too; the project is not always the workspace, whose .ritam folder is
+	// ritam's own.
+	if root := cfg.Runtime.HookRoot; root != "" {
+		e.Protected = append(e.Protected, config.HookDir(root))
+	}
+	for _, h := range projectHooks(cfg) {
 		e.Protected = append(e.Protected, config.HookFiles(h, cfg.Runtime.HookRoot)...)
 	}
 	e.Resolve = resolveExisting
 	return e
+}
+
+// projectHooks are the project's review hooks, held and approved.
+func projectHooks(cfg *config.Config) []config.ReviewHook {
+	return append(slices.Clone(cfg.Runtime.HeldHooks), cfg.Runtime.ProjectHooks...)
 }
 
 func containsFold(list []string, s string) bool {
@@ -296,7 +308,12 @@ func (c *reviewControl) reviewHooks(dir string) []review.Hook {
 			h, root, name := h, c.root, h.Name
 			rh.Dir = root
 			rh.Check = func() error {
-				if config.HookFingerprint(h, root) != fp {
+				now, err := config.PinHook(h, root)
+				switch {
+				case err != nil:
+					return fmt.Errorf("this project's hook %s cannot be compared with what you approved (%v), "+
+						"so calls are refused until it can", name, err)
+				case now != fp:
 					return fmt.Errorf("this project's hook %s changed since you approved it; approve it again "+
 						"in the settings tab (:hooks approve %s)", name, name)
 				}
@@ -309,16 +326,32 @@ func (c *reviewControl) reviewHooks(dir string) []review.Hook {
 	return out
 }
 
-// approveHook approves one of the project's held hooks on this machine,
-// as it stands now, and lets it run from the next tool call.
+// approveHook approves one of the project's hooks on this machine, as it
+// stands now, and lets it run from the next tool call: a held one, or an
+// approved one that changed since, which refuses every call until then.
 func (c *reviewControl) approveHook(ctx context.Context, name string) (ports.ReviewInfo, error) {
 	c.mu.Lock()
-	i := slices.IndexFunc(c.heldHooks, func(h config.ReviewHook) bool { return h.Name == name })
-	if i < 0 {
+	byName := func(h config.ReviewHook) bool { return h.Name == name }
+	i, j := slices.IndexFunc(c.heldHooks, byName), slices.IndexFunc(c.hooks, byName)
+	var h config.ReviewHook
+	switch fp, approved := c.approved[name]; {
+	case i >= 0:
+		h = c.heldHooks[i]
+	case approved && j >= 0:
+		h = c.hooks[j]
+		if config.HookFingerprint(h, c.root) == fp {
+			c.mu.Unlock()
+			return c.info(), fmt.Errorf("this project's hook %s is approved already, as it stands", name)
+		}
+	default:
 		c.mu.Unlock()
 		return c.info(), fmt.Errorf("no hook of this project waits for approval as %q", name)
 	}
-	h := c.heldHooks[i]
+	fp, err := config.PinHook(h, c.root)
+	if err != nil {
+		c.mu.Unlock()
+		return c.info(), fmt.Errorf("this project's hook %s cannot be approved: %w", name, err)
+	}
 	if c.approvals != "" {
 		save := func() error { return config.SaveHookApproval(c.approvals, h, c.root) }
 		var err error
@@ -332,13 +365,15 @@ func (c *reviewControl) approveHook(ctx context.Context, name string) (ports.Rev
 			return c.info(), err
 		}
 	}
-	c.heldHooks = slices.Delete(c.heldHooks, i, i+1)
-	c.hooks = append(c.hooks, h)
-	c.approved[h.Name] = config.HookFingerprint(h, c.root)
+	if i >= 0 {
+		c.heldHooks = slices.Delete(c.heldHooks, i, i+1)
+		c.hooks = append(c.hooks, h)
+	}
+	c.approved[h.Name] = fp
 	c.mu.Unlock()
 
-	summary := fmt.Sprintf("approved this project's review hook %s (%s); it runs on every tool call from now on",
-		h.Name, strings.Join(h.Run, " "))
+	summary := fmt.Sprintf("approved this project's review hook %s (%s); it runs on every tool call from now on; %s",
+		h.Name, strings.Join(h.Run, " "), pinned(h, c.root))
 	if c.publish != nil && c.openTasks != nil {
 		for _, id := range c.openTasks(ctx) {
 			c.publish(domain.Event{Type: domain.EvtReviewMode, TaskID: id, AgentID: domain.HumanAgentID,
@@ -346,6 +381,36 @@ func (c *reviewControl) approveHook(ctx context.Context, name string) (ports.Rev
 		}
 	}
 	return c.info(), nil
+}
+
+// pinned tells the human what an approval of h pins: the files, at most
+// ten of them, by their path in the project when they are in it. When the
+// hook runs an interpreter or a build tool on code that is not all in the
+// hooks folder, it warns that what the code loads from elsewhere is not.
+func pinned(h config.ReviewHook, root string) string {
+	files := config.HookFiles(h, root)
+	keep := "keep a project hook's code in " + brand.HiddenDir() + "/hooks/"
+	if len(files) == 0 {
+		if config.HookCodeElsewhere(h, root) {
+			return "only its entry is pinned, not the code it runs: " + keep
+		}
+		return "only its entry is pinned: it names no file"
+	}
+	names := make([]string, 0, min(len(files), 10))
+	for _, f := range files[:cap(names)] {
+		if rel, err := filepath.Rel(root, f); err == nil && root != "" && filepath.IsLocal(rel) {
+			f = rel
+		}
+		names = append(names, filepath.ToSlash(f))
+	}
+	out := "pinned: " + strings.Join(names, ", ")
+	if more := len(files) - len(names); more > 0 {
+		out += fmt.Sprintf(" and %d more", more)
+	}
+	if config.HookCodeElsewhere(h, root) {
+		out += "; only these files are pinned; code they load from elsewhere is not: " + keep
+	}
+	return out
 }
 
 // toReviewHook turns a hook from the settings into one the review runs, in

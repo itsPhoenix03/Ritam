@@ -553,12 +553,32 @@ func newGuard(cfg *config.Config, ws config.Workspace) *core.FileGuard {
 	if cfg.Runtime.ProjectConfig != "" {
 		paths = append(paths, filepath.Join(filepath.Dir(cfg.Runtime.ProjectConfig), "project.json"))
 	}
+	// A project's hooks run outside any sandbox once approved. The review
+	// refuses the writes to their code it sees; the guard puts back those it
+	// does not (a script's), whether or not the workspace is writable: the
+	// hooks folder whole, so a file planted there is taken away, and the
+	// files a hook names elsewhere in the project. A program named by its
+	// path outside the project, an interpreter, is the machine's to update.
+	hookDir := ""
+	if root := cfg.Runtime.HookRoot; root != "" && len(projectHooks(cfg)) > 0 {
+		hookDir = config.HookDir(root)
+		for _, h := range projectHooks(cfg) {
+			for _, f := range config.HookFiles(h, root) {
+				if config.Within(root, f) && !config.Within(hookDir, f) && !slices.Contains(paths, f) {
+					paths = append(paths, f)
+				}
+			}
+		}
+	}
 	g := core.NewFileGuard(keep, paths...)
 	g.GuardShared(shared...)
 	if ws.Writable {
 		for _, d := range sensitiveDirs {
 			g.WatchDirs(filepath.Join(ws.Root, filepath.FromSlash(d)))
 		}
+	}
+	if hookDir != "" {
+		g.WatchDirs(hookDir)
 	}
 	return g
 }
