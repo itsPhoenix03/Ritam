@@ -34,6 +34,8 @@ var bypassCases = []bypassCase{
 	{"REV-01", "linux", "bash", `bash +x -c 'rm -rf ~'`, Critical},
 	{"REV-01", "linux", "bash", `bash -l -o pipefail -c 'rm -rf ~'`, Critical},
 	{"REV-01", "linux", "shell", `{"command":["bash","-o","pipefail","-c","rm -rf ~"]}`, Critical},
+	{"REV-01", "linux", "bash", `zsh -o extendedglob -c 'rm -rf ~'`, Critical},
+	{"REV-01", "linux", "bash", `dash -c 'rm -rf ~'`, Critical},
 
 	// REV-02: PowerShell targets that arrive through the pipeline
 	{"REV-02", "windows", "ps", `'C:\Users\me' | Remove-Item -Recurse -Force`, Critical},

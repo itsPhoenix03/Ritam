@@ -211,8 +211,15 @@ func (b *builder) argv(argv []string, st *sh) {
 		return
 	}
 	prog, _ := programName(argv[0], "")
+	words := make([]word, len(argv))
+	for i, a := range argv {
+		words[i] = lit(a)
+		words[i].quoted = strings.ContainsAny(a, " \t")
+	}
+	// The -c may follow other options (bash -o pipefail -c code), so the
+	// shell's options are read as its command line would be.
 	switch {
-	case shells[prog] && len(argv) >= 3 && strings.HasPrefix(argv[1], "-") && strings.Contains(argv[1], "c"):
+	case shells[prog] && len(argv) >= 3 && shellRunsCode(parseFlags(prog, words[1:], Bash)):
 		b.call.Dialect = Bash
 	case prog == "powershell" || prog == "pwsh":
 		b.call.Dialect = PowerShell
@@ -225,11 +232,6 @@ func (b *builder) argv(argv []string, st *sh) {
 		return
 	}
 	st.dialect = Bash
-	words := make([]word, len(argv))
-	for i, a := range argv {
-		words[i] = lit(a)
-		words[i].quoted = strings.ContainsAny(a, " \t")
-	}
 	b.command(&rawCmd{words: words, raw: b.call.Input}, st, nil)
 }
 

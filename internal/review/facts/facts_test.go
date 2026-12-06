@@ -722,3 +722,76 @@ func TestCmdDelimitersLeaveTheRestAlone(t *testing.T) {
 		}
 	}
 }
+
+// TestShellOptionsBeforeTheCode: options with values (-o NAME, -O NAME,
+// --rcfile FILE) and + options come before the -c code; the code is the
+// first operand after all of them.
+func TestShellOptionsBeforeTheCode(t *testing.T) {
+	for _, code := range []string{
+		`bash -o pipefail -c 'rm -rf ~'`, `bash -euo pipefail -c 'rm -rf ~'`, `bash -O extglob -c 'rm -rf ~'`,
+		`sh -O extglob -c 'rm -rf ~'`, `bash --rcfile x -c 'rm -rf ~'`, `bash +x -c 'rm -rf ~'`,
+		`bash -l -o pipefail -c 'rm -rf ~'`, `bash -co pipefail 'rm -rf ~'`,
+	} {
+		c := Shell(Bash, code, "", linuxEnv())
+		if rm := find(c, "rm"); rm == nil || !slices.Contains(zones(rm), "delete:home") {
+			t.Errorf("%q: the -c code was not parsed; programs %v", code, progs(c))
+		}
+	}
+	in := Input{Provider: "codex", Tool: "shell",
+		ToolInput: json.RawMessage(`{"command":["bash","-o","pipefail","-c","rm -rf ~"]}`)}
+	if c := Build(in, linuxEnv()); find(c, "rm") == nil || c.Dialect != Bash {
+		t.Errorf("argv form: programs %v, dialect %q", progs(c), c.Dialect)
+	}
+}
+
+// TestShellOptionsOfEveryKind: +o and +O take a value as -o and -O do, a
+// group of + options splits as a group of - options does, and every
+// bash-like shell reads them. A word built at run time that starts with
+// "+" is an option, as one that starts with "-" is. In the argv form the
+// -c may come after other options.
+func TestShellOptionsOfEveryKind(t *testing.T) {
+	for _, code := range []string{
+		`bash +o posix -c 'rm -rf ~'`, `bash +O extglob -c 'rm -rf ~'`, `bash --init-file x -c 'rm -rf ~'`,
+		`bash +ex -c 'rm -rf ~'`, `bash -o pipefail +x -c 'rm -rf ~'`, `zsh -o extendedglob -c 'rm -rf ~'`,
+		`dash -o errexit -c 'rm -rf ~'`, `ksh -o errexit -c 'rm -rf ~'`, `mksh -o errexit -c 'rm -rf ~'`,
+		`ash -o errexit -c 'rm -rf ~'`, `bash +$X -c 'rm -rf ~'`,
+		// In a group, -o and -O take the next word and the group goes on;
+		// +c runs code as -c does. Each checked with bash 4.4.
+		`bash -oc pipefail 'rm -rf ~'`, `bash -Ooc extglob pipefail 'rm -rf ~'`, `bash +oc posix 'rm -rf ~'`,
+		`bash +c 'rm -rf ~'`, `bash +xc 'rm -rf ~'`,
+	} {
+		c := Shell(Bash, code, "", linuxEnv())
+		if rm := find(c, "rm"); rm == nil || !slices.Contains(zones(rm), "delete:home") {
+			t.Errorf("%q: the -c code was not parsed; programs %v", code, progs(c))
+		}
+	}
+	// +ex turns -e and -x off: the flags keep their "+".
+	if b := find(Shell(Bash, `bash +ex -c 'echo hi'`, "", linuxEnv()), "bash"); b == nil ||
+		!slices.ContainsFunc(b.Flags, func(f Flag) bool { return f.Name == "+e" }) ||
+		slices.ContainsFunc(b.Flags, func(f Flag) bool { return f.Name == "-e" }) {
+		t.Errorf("bash +ex: %+v", b)
+	}
+	for _, argv := range []string{`["bash","-l","-c","rm -rf ~"]`, `["bash","+c","rm -rf ~"]`} {
+		in := Input{Provider: "codex", Tool: "shell", ToolInput: json.RawMessage(`{"command":` + argv + `}`)}
+		if c := Build(in, linuxEnv()); find(c, "rm") == nil || c.Dialect != Bash {
+			t.Errorf("argv form %s: programs %v, dialect %q", argv, progs(c), c.Dialect)
+		}
+	}
+}
+
+// TestShellOptionsLeaveTheRestAlone: the words after the code are its $0
+// and arguments, a script named in place of code still runs, and "+"
+// starts an option only for a shell.
+func TestShellOptionsLeaveTheRestAlone(t *testing.T) {
+	if c := Shell(Bash, `bash -c 'echo hi' -o x`, "", linuxEnv()); find(c, "echo") == nil {
+		t.Errorf("bash -c 'echo hi' -o x: programs %v", progs(c))
+	}
+	c := Shell(Bash, `bash script.sh -o x`, "", linuxEnv())
+	if b := find(c, "bash"); b == nil || !slices.Contains(zones(b), "exec:workspace") {
+		t.Errorf("bash script.sh -o x: paths %v", c.Paths)
+	}
+	c = Shell(Bash, `date +%s`, "", linuxEnv())
+	if d := find(c, "date"); d == nil || len(d.Flags) != 0 || len(d.Args) != 1 || d.Args[0].Value != "+%s" {
+		t.Errorf("date +%%s: %+v", d)
+	}
+}

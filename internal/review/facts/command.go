@@ -448,7 +448,14 @@ func unixFlags(prog string, args []word) parsed {
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		v := a.value
-		if end || a.dynamic && !strings.HasPrefix(a.prefix, "-") || !strings.HasPrefix(v, "-") || v == "-" || isNumber(v) {
+		// A shell reads a word that starts with "+" as an option, as it
+		// reads one that starts with "-" (+x, +o NAME, +ex). For other
+		// programs "+" starts an operand (date +%s).
+		lead := "-"
+		if shells[prog] && len(v) > 1 && v[0] == '+' {
+			lead = "+"
+		}
+		if end || a.dynamic && !strings.HasPrefix(a.prefix, lead) || !strings.HasPrefix(v, lead) || v == "-" || isNumber(v) {
 			p.pos = append(p.pos, i)
 			if !a.dynamic || a.prefix != "" {
 				sub = append(sub, v)
@@ -498,20 +505,27 @@ func unixFlags(prog string, args []word) parsed {
 			continue
 		}
 		for j := 0; j < len(body); j++ {
-			ch := "-" + string(body[j])
-			if takes(ch) {
-				f := Flag{Name: ch}
-				if rest := body[j+1:]; rest != "" {
-					f.Value = rest
-				} else if i+1 < len(args) {
-					i++
-					f.Value = args[i].value
-					addVal(ch, i)
-				}
-				p.flags = append(p.flags, f)
+			ch := v[:1] + string(body[j]) // +ex is +e +x
+			if !takes(ch) {
+				p.flags = append(p.flags, Flag{Name: ch})
+				continue
+			}
+			// Most programs take the rest of the group as the value
+			// (-ofile). A shell takes it from the next word and reads the
+			// rest of the group as options: bash -oc pipefail 'code' is
+			// -o pipefail -c.
+			f := Flag{Name: ch}
+			if rest := body[j+1:]; rest != "" && !shells[prog] {
+				f.Value = rest
+			} else if i+1 < len(args) {
+				i++
+				f.Value = args[i].value
+				addVal(ch, i)
+			}
+			p.flags = append(p.flags, f)
+			if !shells[prog] {
 				break
 			}
-			p.flags = append(p.flags, Flag{Name: ch})
 		}
 	}
 	p.subcommand = strings.ToLower(strings.Join(sub, " "))
@@ -1055,6 +1069,19 @@ func hasGroupFlag(pf parsed, ch byte) bool {
 	return false
 }
 
+// shellRunsCode reports whether a shell's options make it run its first
+// operand as code: -c, alone or in a group (-ec), and +c, which bash reads
+// the same way (bash +c 'code' and bash +xc 'code' run the code).
+func shellRunsCode(pf parsed) bool {
+	for _, f := range pf.flags {
+		if len(f.Name) >= 2 && (f.Name[0] == '-' || f.Name[0] == '+') && f.Name[1] != '-' &&
+			strings.IndexByte(f.Name[1:], 'c') >= 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // hostVolume finds where a -v HOST:CTR value's host part ends, skipping a
 // Windows drive letter.
 func hostVolume(v string) int {
@@ -1074,7 +1101,7 @@ func hasInlineFlag(prog string, args []word, pf parsed) bool {
 		return false
 	}
 	if shells[prog] {
-		return hasGroupFlag(pf, 'c') || pf.has("-c") || pf.has("-s")
+		return shellRunsCode(pf) || pf.has("-s")
 	}
 	return pf.has(spec.flags...)
 }
@@ -1446,7 +1473,7 @@ func (b *builder) inline(c *Command, rc *rawCmd, args []word, pf parsed, st *sh)
 	case prog == "cmd":
 		return nil
 	case shells[prog] || prog == "fish" || prog == "csh" || prog == "tcsh":
-		if hasGroupFlag(pf, 'c') || pf.has("-c") {
+		if shellRunsCode(pf) {
 			// The script is the first positional after the flags.
 			if len(pf.pos) > 0 {
 				code = &args[pf.pos[0]]

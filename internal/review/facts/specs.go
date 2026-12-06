@@ -107,7 +107,15 @@ var specs = map[string]spec{
 	"script":    {values: []string{"-c", "--command", "-T", "--log-timing", "-I", "-O", "-B", "-E", "--echo"}},
 	"parallel":  {values: []string{"-j", "--jobs", "-S", "--sshlogin", "--sshloginfile", "-a", "--arg-file", "--colsep", "-d", "--delimiter", "-I", "-E"}},
 	"wsl":       {values: []string{"-d", "--distribution", "-u", "--user", "--cd", "--shell-type"}},
+	// The bash-like shells: -c takes no value, so its code is the first
+	// operand after all options (bash -co pipefail 'code').
+	"bash": shellSpec, "sh": shellSpec, "zsh": shellSpec, "dash": shellSpec,
+	"ksh": shellSpec, "mksh": shellSpec, "ash": shellSpec,
 }
+
+// shellSpec lists the options of a bash-like shell that take a value. A
+// shell also reads a word that starts with "+" as an option (unixFlags).
+var shellSpec = spec{values: []string{"-o", "+o", "-O", "+O", "--rcfile", "--init-file"}}
 
 // wrapperKind says how a wrapper's inner command is found.
 type wrapperKind int
