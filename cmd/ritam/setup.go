@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"ritam/internal/agents/core"
@@ -140,6 +141,9 @@ func prepare(configPath string) (*config.Config, place, error) {
 	if msg != "" {
 		pl.notices = append(pl.notices, msg)
 	}
+	if msg := replacedNotice(cfg.Storage.Path); msg != "" {
+		pl.notices = append(pl.notices, msg)
+	}
 	// A sandbox check that was cut short can leave its folder behind; remove
 	// the old ones at every start, never one a check may still be using.
 	if err := layout.PruneCanary(home); err != nil {
@@ -226,6 +230,37 @@ func (pl *place) adoptOldModelsFile() {
 	if _, err := os.Stat(pl.home.ModelsFile()); errors.Is(err, os.ErrNotExist) {
 		_ = os.Rename(old, pl.home.ModelsFile())
 	}
+}
+
+// replacedNotice names what a restore that was cut short left behind: the
+// database gone, the files it was replacing set aside beside it as
+// <name>.<time>Z.replaced, and the restored copy as <name>.restoring if it
+// got that far. "" when the database is there or nothing was set aside.
+func replacedNotice(dbPath string) string {
+	if _, err := os.Stat(dbPath); !errors.Is(err, os.ErrNotExist) {
+		return ""
+	}
+	entries, err := os.ReadDir(filepath.Dir(dbPath))
+	if err != nil {
+		return ""
+	}
+	base := filepath.Base(dbPath)
+	var aside []string
+	for _, e := range entries {
+		if n := e.Name(); strings.HasPrefix(n, base) && strings.HasSuffix(n, ".replaced") {
+			aside = append(aside, n)
+		}
+	}
+	if len(aside) == 0 {
+		return ""
+	}
+	msg := fmt.Sprintf("warning: the database %s is missing, and a restore that was cut short left the files it was "+
+		"replacing beside it: %s. Quit, and rename them back without their .<time>Z.replaced ending to bring that "+
+		"data back", dbPath, strings.Join(aside, ", "))
+	if _, err := os.Stat(dbPath + ".restoring"); err == nil {
+		msg += fmt.Sprintf(", or rename %s.restoring to %s to finish the restore", base, base)
+	}
+	return msg
 }
 
 // offerRestore notices a project whose hidden folder was just recreated

@@ -1,6 +1,8 @@
 package backup
 
 import (
+	"archive/zip"
+	"compress/gzip"
 	"context"
 	"fmt"
 	"os"
@@ -139,6 +141,131 @@ func TestASnapshotRestoresTheDatabase(t *testing.T) {
 	tasks, _ := db.Storage().Tasks.List(ctx)
 	if len(tasks) != 1 || tasks[0].ID != id {
 		t.Errorf("the restored database should hold just the snapshot's task: %+v", tasks)
+	}
+}
+
+// TestRestoreRefusesAFileThatIsNotADatabase: any gzip file replaced the
+// database, and ritam then failed to start with "file is not a database".
+func TestRestoreRefusesAFileThatIsNotADatabase(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "p.db")
+	db := openDB(t, path)
+	addTask(t, db, "current")
+	_ = db.Close()
+
+	bogus := filepath.Join(dir, "bogus"+suffix)
+	f, err := os.Create(bogus)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zw := gzip.NewWriter(f)
+	_, _ = zw.Write([]byte("this is not a database"))
+	_ = zw.Close()
+	_ = f.Close()
+
+	if err := Restore(bogus, path); err == nil {
+		t.Error("restoring a file that is not a database must fail")
+	}
+	db, err = storage.OpenSQLite(path)
+	if err != nil {
+		t.Fatalf("the database must be left as it was: %v", err)
+	}
+	defer db.Close()
+	if tasks, _ := db.Storage().Tasks.List(context.Background()); len(tasks) != 1 {
+		t.Errorf("the current task must still be there: %d tasks", len(tasks))
+	}
+}
+
+// TestRestoreLeavesNoOldWalBesideTheRestoredDatabase: SQLite would replay
+// an old -wal into the database put in its place.
+func TestRestoreLeavesNoOldWalBesideTheRestoredDatabase(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "p.db")
+	db := openDB(t, path)
+	id := addTask(t, db, "in the snapshot")
+	snap, err := Take(ctx, db, filepath.Join(dir, "backups"), "manual")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = db.Close()
+	for _, f := range []string{path + "-wal", path + "-shm"} {
+		if err := os.WriteFile(f, []byte("old"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := Restore(snap, path); err != nil {
+		t.Fatal(err)
+	}
+	entries, _ := os.ReadDir(dir)
+	for _, e := range entries {
+		if name := e.Name(); name != "p.db" && name != "p.db.lock" && name != "backups" {
+			t.Errorf("left beside the restored database: %s", name)
+		}
+	}
+	db = openDB(t, path)
+	defer db.Close()
+	if tasks, _ := db.Storage().Tasks.List(ctx); len(tasks) != 1 || tasks[0].ID != id {
+		t.Errorf("the restored database holds the snapshot's task: %+v", tasks)
+	}
+}
+
+// TestSwapInPutsEverythingBackOnAFailure: a failure part-way through the
+// swap leaves every file as it was.
+func TestSwapInPutsEverythingBackOnAFailure(t *testing.T) {
+	dir := t.TempDir()
+	at := func(name string) string { return filepath.Join(dir, name) }
+	for name, content := range map[string]string{"a": "old a", "b": "old b", "a.new": "new a"} {
+		if err := os.WriteFile(at(name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	err := swapIn([]string{at("a"), at("missing"), at("b")},
+		[]move{{from: at("a.new"), to: at("a")}, {from: at("b.new"), to: at("b")}})
+	if err == nil {
+		t.Fatal("a move whose new file is missing must fail")
+	}
+	for name, want := range map[string]string{"a": "old a", "b": "old b", "a.new": "new a"} {
+		if got, err := os.ReadFile(at(name)); err != nil || string(got) != want {
+			t.Errorf("%s holds %q (%v), want %q", name, got, err, want)
+		}
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 3 {
+		t.Errorf("nothing else is left: %v", entries)
+	}
+}
+
+// TestAnArchiveWhoseDatabaseIsNotOneLeavesTheCurrentOne: an archive's
+// database goes through the same check and swap as a snapshot.
+func TestAnArchiveWhoseDatabaseIsNotOneLeavesTheCurrentOne(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "p.db")
+	db := openDB(t, path)
+	addTask(t, db, "current")
+	_ = db.Close()
+
+	out := filepath.Join(dir, "bad.zip")
+	f, err := os.Create(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zw := zip.NewWriter(f)
+	w, _ := zw.Create("p.db")
+	_, _ = w.Write([]byte("this is not a database"))
+	_ = zw.Close()
+	_ = f.Close()
+
+	if err := RestoreArchive(out, path); err == nil {
+		t.Error("an archive whose database is not one must be refused")
+	}
+	db = openDB(t, path)
+	defer db.Close()
+	if tasks, _ := db.Storage().Tasks.List(context.Background()); len(tasks) != 1 {
+		t.Errorf("the current task must still be there: %d tasks", len(tasks))
+	}
+	if _, err := os.Stat(path + ".restoring"); err == nil {
+		t.Error("the refused copy is not left behind")
 	}
 }
 

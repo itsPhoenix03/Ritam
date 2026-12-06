@@ -334,7 +334,7 @@ Commonly changed settings (`orchestrator:` section unless noted; defaults in bra
 | `ritam backups` / `backups now` | lists this project's backups / takes one now |
 | `ritam backups projects` | lists every known project, its backups, and whether it still exists |
 | `ritam backups delete <project>` / `keep <project>` | deletes a project's backups / keeps a deleted project's backups without asking again |
-| `ritam restore [latest\|<file>]` | restores this project from a backup or an archive; what it replaces is backed up first |
+| `ritam restore [latest\|<file>]` | restores this project from a backup or an archive; what it replaces is backed up first. Nothing is replaced until the backup is checked to be a database this version opens; the files are then swapped all or nothing, with the database kept locked, and a restore cut short is named at the next start |
 | `ritam archive [-clear]` | zips this project's tasks, team and sessions into the app home; `-clear` then starts the project fresh |
 | `ritam rename -from <old>` | renames the app home and known projects' hidden folders made under an older name |
 | `ritam hook pretool` | run by the agent CLIs before each tool call, with the call on stdin (see [the tool hook](#9-how-claude-code-and-codex-plug-in)); not for people |

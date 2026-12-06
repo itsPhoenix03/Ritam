@@ -205,22 +205,96 @@ func samePath(a, b string) bool {
 }
 
 // Restore replaces the database at dbPath with a snapshot. The database must
-// not be open. What it replaces is not lost: the caller takes a snapshot of
-// it first (see the CLI's restore command).
+// not be open; the CLI's restore command keeps its lock meanwhile, so no
+// other ritam opens the old file or a half-replaced one. What it replaces is
+// not lost: the caller takes a snapshot of it first.
+//
+// Nothing is touched until the snapshot is known to be a database this
+// build opens, and a failure part-way puts the current files back (see
+// putDatabase).
 func Restore(snapshot, dbPath string) error {
 	tmp := dbPath + ".restoring"
 	if err := gunzipFile(snapshot, tmp); err != nil {
 		_ = os.Remove(tmp)
 		return fmt.Errorf("restore: %w", err)
 	}
-	for _, f := range []string{dbPath, dbPath + "-wal", dbPath + "-shm"} {
-		if err := os.Remove(f); err != nil && !errors.Is(err, os.ErrNotExist) {
-			_ = os.Remove(tmp)
-			return fmt.Errorf("restore: %w", err)
-		}
-	}
-	if err := os.Rename(tmp, dbPath); err != nil {
+	if err := putDatabase(tmp, dbPath, snapshot); err != nil {
 		return fmt.Errorf("restore: %w", err)
+	}
+	return nil
+}
+
+// putDatabase puts the database at tmp in the place of the one at dbPath,
+// once storage.CheckFile has passed it; from names where it came from. tmp
+// is gone afterwards either way.
+func putDatabase(tmp, dbPath, from string) error {
+	if err := storage.CheckFile(tmp); err != nil {
+		_ = os.Remove(tmp)
+		return fmt.Errorf("%s is not a usable database: %w", from, err)
+	}
+	if err := swapIn(databaseFiles(dbPath), []move{{from: tmp, to: dbPath}}); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
+}
+
+// databaseFiles are the files that make up the database at path, in the
+// order they are moved aside. The -wal comes first because it is the file
+// another process holds open, so a failure there changes nothing. The old
+// -wal must never be left beside a restored database, or SQLite would
+// replay it into it.
+func databaseFiles(path string) []string {
+	return []string{path + "-wal", path + "-shm", path}
+}
+
+// move is a new file and the place it goes.
+type move struct{ from, to string }
+
+// swapIn makes the moves all or none. First each file in aside that exists
+// is renamed to <name>.<UTC time>Z.replaced, in order; then each move is
+// made. On a failure the moves made are taken back and the files set aside
+// put back, and the error says if that failed too. Once every move is made,
+// the set-aside files are removed as far as they can be: renamed, they no
+// longer count as what they were.
+func swapIn(aside []string, moves []move) error {
+	tag := "." + time.Now().UTC().Format(stamp) + "Z.replaced"
+	var moved []string
+	var placed []move
+	undo := func(cause error) error {
+		var errs []error
+		for i := len(placed) - 1; i >= 0; i-- {
+			if err := os.Rename(placed[i].to, placed[i].from); err != nil {
+				errs = append(errs, err)
+			}
+		}
+		for i := len(moved) - 1; i >= 0; i-- {
+			if err := os.Rename(moved[i]+tag, moved[i]); err != nil {
+				errs = append(errs, err)
+			}
+		}
+		if len(errs) > 0 {
+			return fmt.Errorf("%w; putting the files back failed too, so the old ones end in %s (%w)", cause, tag, errors.Join(errs...))
+		}
+		return cause
+	}
+	for _, f := range aside {
+		if err := os.Rename(f, f+tag); err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			return undo(err)
+		}
+		moved = append(moved, f)
+	}
+	for _, m := range moves {
+		if err := os.Rename(m.from, m.to); err != nil {
+			return undo(err)
+		}
+		placed = append(placed, m)
+	}
+	for _, f := range moved {
+		_ = os.Remove(f + tag)
 	}
 	return nil
 }
@@ -336,7 +410,17 @@ func gunzipFile(src, dst string) error {
 		return err
 	}
 	_, err = io.Copy(out, zr)
-	if cerr := out.Close(); err == nil {
+	return closeFlushed(out, err)
+}
+
+// closeFlushed flushes a file just written to disk and closes it, keeping
+// the first error. A restored file is renamed over the current one next,
+// and a power cut must not leave a rename of data still in memory.
+func closeFlushed(f *os.File, err error) error {
+	if err == nil {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
 	return err
@@ -360,15 +444,13 @@ func RestoreArchive(archive, dbPath string) error {
 			dst = dbPath + ".restoring"
 		}
 		if err := extract(f, dst); err != nil {
+			if isDB {
+				_ = os.Remove(dst)
+			}
 			return fmt.Errorf("restore: %w", err)
 		}
 		if isDB {
-			for _, old := range []string{dbPath, dbPath + "-wal", dbPath + "-shm"} {
-				if err := os.Remove(old); err != nil && !errors.Is(err, os.ErrNotExist) {
-					return fmt.Errorf("restore: %w", err)
-				}
-			}
-			if err := os.Rename(dst, dbPath); err != nil {
+			if err := putDatabase(dst, dbPath, archive+"'s "+name); err != nil {
 				return fmt.Errorf("restore: %w", err)
 			}
 		}
@@ -387,8 +469,5 @@ func extract(f *zip.File, dst string) error {
 		return err
 	}
 	_, err = io.Copy(out, in)
-	if cerr := out.Close(); err == nil {
-		err = cerr
-	}
-	return err
+	return closeFlushed(out, err)
 }

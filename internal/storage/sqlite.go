@@ -163,13 +163,50 @@ func (s *SQLite) Path() string { return s.path }
 
 // Close checkpoints the write-ahead log and closes the database.
 func (s *SQLite) Close() error {
-	_, _ = s.db.Exec("PRAGMA wal_checkpoint(TRUNCATE)")
-	err := s.db.Close()
-	if s.unlock != nil {
-		s.unlock()
-		s.unlock = nil
-	}
+	release, err := s.CloseKeepingLock()
+	release()
 	return err
+}
+
+// CloseKeepingLock closes the database but keeps this process's lock on
+// it, for a caller that replaces the file (restore) and must keep other
+// ritam instances out until it is done. release drops the lock.
+func (s *SQLite) CloseKeepingLock() (release func(), err error) {
+	_, _ = s.db.Exec("PRAGMA wal_checkpoint(TRUNCATE)")
+	err = s.db.Close()
+	release = func() {}
+	if s.unlock != nil {
+		release, s.unlock = s.unlock, nil
+	}
+	return release, err
+}
+
+// CheckFile reports whether path holds a database this build can open:
+// SQLite's quick_check passes and the schema version is 1 to
+// len(migrations). It opens the file read-only and immutable, so it takes
+// no lock and leaves no -wal or -shm beside it. An empty file passes the
+// quick check at version 0, which is why the version is checked.
+func CheckFile(path string) error {
+	db, err := sql.Open("sqlite", fileURI(path)+"?mode=ro&immutable=1")
+	if err != nil {
+		return fmt.Errorf("sqlite: check %s: %w", path, err)
+	}
+	defer db.Close()
+	var result string
+	if err := db.QueryRow("PRAGMA quick_check").Scan(&result); err != nil {
+		return fmt.Errorf("sqlite: check %s: %w", path, err)
+	}
+	if result != "ok" {
+		return fmt.Errorf("sqlite: check %s: %s", path, result)
+	}
+	var version int
+	if err := db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
+		return fmt.Errorf("sqlite: check %s: %w", path, err)
+	}
+	if version < 1 || version > len(migrations) {
+		return fmt.Errorf("sqlite: %s is at schema version %d; this build opens 1 to %d", path, version, len(migrations))
+	}
+	return nil
 }
 
 // migrations are applied in order; PRAGMA user_version records how many have

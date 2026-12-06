@@ -198,6 +198,10 @@ func cmdBackups(args []string, out io.Writer) error {
 	return nil
 }
 
+// restoreSnapshot is backup.Restore; a test replaces it to look at the
+// database while it is being replaced.
+var restoreSnapshot = backup.Restore
+
 func cmdRestore(args []string, out io.Writer) error {
 	fs, cfgPath, err := commandFlags("restore", args, nil)
 	if err != nil {
@@ -248,11 +252,17 @@ func cmdRestore(args []string, out io.Writer) error {
 			fmt.Fprintf(out, "kept the current data as %s\n", filepath.Base(p))
 		}
 	}
-	_ = db.Close()
+	// The lock is kept until the new file is in place, so a ritam started
+	// meanwhile opens neither the old file nor a half-replaced one.
+	release, err := db.CloseKeepingLock()
+	defer release()
+	if err != nil {
+		return fmt.Errorf("closing the database: %w; nothing was changed", err)
+	}
 	if strings.HasSuffix(src, ".zip") {
 		err = backup.RestoreArchive(src, cfg.Storage.Path)
 	} else {
-		err = backup.Restore(src, cfg.Storage.Path)
+		err = restoreSnapshot(src, cfg.Storage.Path)
 	}
 	if err != nil {
 		return err
