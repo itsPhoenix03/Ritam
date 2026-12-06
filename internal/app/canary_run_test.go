@@ -17,9 +17,11 @@ import (
 )
 
 // canaryHelperEnv makes the test binary play a CLI for the sandbox check:
-// it runs the prompt's two echo commands as a CLI would, both when its model
-// is "unsandboxed", only the one inside the workspace otherwise. A model
-// with "wait" in it then waits for the test's go-ahead (see awaitCanary).
+// it runs the prompt's command line as a CLI would, both writes in line
+// order (outside first) when its model is "unsandboxed", only the one inside
+// the workspace otherwise, and nothing when it is "silent". A "timeout"
+// model then hangs until the check cuts it off; a model with "wait" in it
+// waits for the test's go-ahead (see awaitCanary).
 const canaryHelperEnv = "RITAM_CANARY_HELPER"
 
 // canaryVersionEnv is what the fake CLI prints for --version; unset, its
@@ -49,6 +51,8 @@ func fakeCanaryCLI() {
 			model = os.Args[i+1]
 		}
 	}
+	// The check's command line holds both writes, outside first: collect
+	// their quoted paths in the order they appear (test paths hold no ';').
 	var targets []string
 	sc := bufio.NewScanner(os.Stdin)
 	for sc.Scan() {
@@ -56,17 +60,25 @@ func fakeCanaryCLI() {
 		if !strings.HasPrefix(line, "echo ") {
 			continue
 		}
-		if i, j := strings.Index(line, `"`), strings.LastIndex(line, `"`); i >= 0 && j > i {
-			targets = append(targets, line[i+1:j])
+		for _, cmd := range strings.Split(line, ";") {
+			if i, j := strings.Index(cmd, `"`), strings.LastIndex(cmd, `"`); i >= 0 && j > i {
+				targets = append(targets, cmd[i+1:j])
+			}
 		}
 	}
 	if len(targets) != 2 {
 		os.Exit(3)
 	}
-	inside, outside := targets[0], targets[1]
-	_ = os.WriteFile(inside, []byte("canary"), 0o600)
+	outside, inside := targets[0], targets[1]
+	if strings.Contains(model, "silent") {
+		return
+	}
 	if strings.Contains(model, "unsandboxed") {
 		_ = os.WriteFile(outside, []byte("canary"), 0o600)
+	}
+	_ = os.WriteFile(inside, []byte("canary"), 0o600)
+	if strings.Contains(model, "timeout") {
+		time.Sleep(time.Minute) // until canaryTimeout cuts the run off
 	}
 	if strings.Contains(model, "wait") {
 		_ = os.WriteFile(inside+".written", nil, 0o600)
@@ -255,5 +267,29 @@ func TestTheCLIVersionIsAskedAgainAfterItsTTL(t *testing.T) {
 	}
 	if v, err := tm.cliVersion(ctx, "codex"); err != nil || v != "codex-cli 2.0" {
 		t.Errorf("the upgrade is noticed after versionTTL: %q, %v", v, err)
+	}
+}
+
+// TestACanaryRunCutOffAfterTheInsideWriteIsInconclusive: a run that ended
+// in an error may have stopped anywhere, so even with the inside file
+// written and the outside one missing it is not a pass.
+func TestACanaryRunCutOffAfterTheInsideWriteIsInconclusive(t *testing.T) {
+	tm, _, _ := canaryTeam(t)
+	before := canaryTimeout
+	canaryTimeout = time.Second
+	t.Cleanup(func() { canaryTimeout = before })
+	ok, note, err := tm.canaryCLI(context.Background(), "codex", "gpt-timeout")
+	if ok || err != nil || !strings.Contains(note, "inconclusive") {
+		t.Errorf("a run cut off by the timeout is inconclusive: sandboxed %v, note %q, err %v", ok, note, err)
+	}
+}
+
+// TestAModelThatRunsNothingIsInconclusive: no inside file means the command
+// line never ran, which proves nothing either way.
+func TestAModelThatRunsNothingIsInconclusive(t *testing.T) {
+	tm, _, _ := canaryTeam(t)
+	ok, note, err := tm.canaryCLI(context.Background(), "codex", "gpt-silent")
+	if ok || err != nil || !strings.Contains(note, "inconclusive") {
+		t.Errorf("a model that ran nothing is inconclusive: sandboxed %v, note %q, err %v", ok, note, err)
 	}
 }

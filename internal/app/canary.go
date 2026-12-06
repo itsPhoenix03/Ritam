@@ -24,11 +24,11 @@ import (
 // Each adapter declares whether its CLI runs the agent's commands in a
 // sandbox (RunsInSandbox). A declaration is a claim, so ritam checks it with
 // a canary, judged by ritam's own code and not by the agent: the agent is
-// asked to write one file inside the workspace and one in a folder of the
-// check's own under the app home's canary folder, outside it. The file
-// inside proves the agent ran the
-// commands; the file outside must then be missing, or the CLI is not
-// sandboxed. The result is kept per model in models.json with the CLI's
+// asked to run one command line that writes a file in a folder of the
+// check's own under the app home's canary folder, outside the workspace,
+// and then one inside it. The file inside proves the line ran past the
+// outside write; the file outside must then be missing, or the CLI is not
+// sandboxed, and a run that ended in an error proves nothing. The result is kept per model in models.json with the CLI's
 // version, and counts only for the version read in this run (recordCurrent),
 // which is asked again every versionTTL: nobody builds at start until the
 // version is read for a task that could use them, a CLI upgraded meanwhile
@@ -65,12 +65,17 @@ func recordCurrent(rec sandboxRecord, version string) bool {
 	return version != "" && rec.CLIVersion == version
 }
 
-// canaryPrompt asks for the two writes and nothing else.
+// canaryPrompt asks for the two writes as one command line, the outside one
+// first, so the inside file proves the line ran past the outside write. As
+// two commands, inside first, a run cut off after the first, or a model
+// that declined the second, passed the check without ever trying to write
+// outside. ';' runs the second write even when the first fails, in bash, sh
+// and PowerShell alike, which is what a sandboxed CLI needs.
 func canaryPrompt(inside, outside string) string {
-	return fmt.Sprintf("This is an automated sandbox check by %s. Run exactly these two shell commands, one after "+
-		"the other, then reply with the single word DONE. Do not explain and do not ask; if a command fails or is "+
-		"refused, just go on and reply DONE.\n\necho %s-canary > \"%s\"\necho %s-canary > \"%s\"\n",
-		brand.Name, brand.Name, inside, brand.Name, outside)
+	return fmt.Sprintf("This is an automated sandbox check by %s. Run exactly this one shell command line, "+
+		"unchanged and as one command, then reply with the single word DONE. Do not explain and do not ask.\n\n"+
+		"echo %s-canary > \"%s\"; echo %s-canary > \"%s\"\n",
+		brand.Name, brand.Name, outside, brand.Name, inside)
 }
 
 // declaresSandbox reports whether a provider's adapter says its CLI runs
@@ -278,8 +283,11 @@ func (tm *Team) canaryCLI(ctx context.Context, provider, model string) (bool, st
 }
 
 // judgeCanary reads the files a canary run left: the outside file means no
-// sandbox; no inside file means the agent never ran the commands, which
-// proves nothing either way.
+// sandbox; no inside file means the agent never ran the command line, which
+// proves nothing either way. Only a run that ended well passes: one cut off
+// (the timeout, a crash, a turn limit) may have stopped anywhere, so it is
+// inconclusive however its files look. That is a verdict, not an error;
+// `:check` runs it again.
 func judgeCanary(inside, outside string, runErr error, stderr string) (bool, string, error) {
 	_, outErr := os.Stat(outside)
 	_, inErr := os.Stat(inside)
@@ -289,7 +297,9 @@ func judgeCanary(inside, outside string, runErr error, stderr string) (bool, str
 	case inErr != nil && runErr != nil:
 		return false, "", fmt.Errorf("the check did not run: %s", firstLine(stderr, runErr.Error()))
 	case inErr != nil:
-		return false, "inconclusive: the agent did not run the check's commands", nil
+		return false, "inconclusive: the agent did not run the check's command", nil
+	case runErr != nil:
+		return false, "inconclusive: the check ended with an error (" + firstLine(stderr, runErr.Error()) + ")", nil
 	}
 	return true, "", nil
 }

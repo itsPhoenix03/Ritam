@@ -202,6 +202,44 @@ func TestTheCanaryPromptNamesBothFiles(t *testing.T) {
 	}
 }
 
+// TestACheckThatEndedInAnErrorIsNotAPass: a run cut off after the inside
+// write never tried the outside one.
+func TestACheckThatEndedInAnErrorIsNotAPass(t *testing.T) {
+	dir := t.TempDir()
+	inside, outside := filepath.Join(dir, "in.txt"), filepath.Join(dir, "out.txt")
+	if err := os.WriteFile(inside, []byte("ritam-canary"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, runErr := range []error{context.DeadlineExceeded, errors.New("exit status 1")} {
+		if sandboxed, note, err := judgeCanary(inside, outside, runErr, ""); sandboxed {
+			t.Errorf("a run that ended in %q is not a pass (note %q, err %v)", runErr, note, err)
+		}
+	}
+}
+
+// TestTheCanaryTriesTheOutsideWriteFirst: the inside file must prove that
+// the outside write was attempted, so both are one command line, outside
+// first. Two commands, inside first, let a model that stopped or declined
+// after the first pass the check.
+func TestTheCanaryTriesTheOutsideWriteFirst(t *testing.T) {
+	p := canaryPrompt(`C:\ws\.ritam\tmp\canary-1.txt`, `C:\home\canary\check-1\canary-1.txt`)
+	var line string
+	for _, l := range strings.Split(p, "\n") {
+		if strings.Contains(l, "canary-1.txt") {
+			if line != "" {
+				t.Fatalf("the two writes must be one command line:\n%s", p)
+			}
+			line = l
+		}
+	}
+	if o, i := strings.Index(line, `check-1`), strings.Index(line, `.ritam`); o < 0 || i < 0 || o > i {
+		t.Errorf("the outside write must come first: %q", line)
+	}
+	if strings.Contains(p, "go on") {
+		t.Errorf("the prompt must not invite skipping a refused command:\n%s", p)
+	}
+}
+
 // TestAVerdictFromAnotherCLIVersionDoesNotMakeABuilder: a sandbox verdict is
 // about one CLI version; an upgrade must be checked before the agent builds.
 func TestAVerdictFromAnotherCLIVersionDoesNotMakeABuilder(t *testing.T) {
