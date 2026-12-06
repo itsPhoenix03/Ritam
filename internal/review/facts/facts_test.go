@@ -251,3 +251,109 @@ func TestZones(t *testing.T) {
 		t.Error("globs")
 	}
 }
+
+// TestRemoteCommandsRecordNoLocalPaths: a command run on another machine
+// (ssh, docker exec, kubectl exec, Invoke-Command -ComputerName) names no
+// path on this one. The folder changes inside it (cd, Set-Location,
+// git -C, ln's link folder) read the path they had just recorded, found
+// none, and indexed past the start of the list: the parser panicked on
+// these ordinary commands.
+func TestRemoteCommandsRecordNoLocalPaths(t *testing.T) {
+	cases := []struct {
+		dialect, code, outer string
+		env                  Env
+	}{
+		{Bash, `ssh build-host 'cd /srv/app && git pull'`, "ssh", linuxEnv()},
+		{Bash, `ssh h git -C /srv status`, "ssh", linuxEnv()},
+		{Bash, `ssh h ln -s a b`, "ssh", linuxEnv()},
+		{Bash, `docker exec web sh -c 'cd /app && ls'`, "docker", linuxEnv()},
+		{Bash, `kubectl exec p -- sh -c 'cd /app && ls'`, "kubectl", linuxEnv()},
+		{PowerShell, `Invoke-Command -ComputerName srv { Set-Location C:\app; dir }`, "invoke-command", windowsEnv()},
+	}
+	for _, tc := range cases {
+		t.Run(tc.code, func(t *testing.T) {
+			c := Shell(tc.dialect, tc.code, "", tc.env)
+			remote := 0
+			local := map[Path]bool{}
+			for _, cmd := range c.Commands {
+				switch {
+				case !cmd.Remote && cmd.Program != tc.outer:
+					t.Errorf("%s runs on the other machine but is not marked remote: %v", cmd.Program, progs(c))
+				case cmd.Remote:
+					remote++
+					if len(cmd.Paths) > 0 {
+						t.Errorf("%s runs on the other machine but records paths: %v", cmd.Program, zones(cmd))
+					}
+				default:
+					for _, p := range cmd.Paths {
+						local[p] = true
+					}
+				}
+			}
+			if remote == 0 {
+				t.Errorf("no command is marked remote: %v", progs(c))
+			}
+			// The call's paths are its local command's: the words it passes
+			// on can look like paths of its own.
+			for _, p := range c.Paths {
+				if !local[p] {
+					t.Errorf("a path of the other machine is recorded: %+v", p)
+				}
+			}
+		})
+	}
+}
+
+// TestAPatchFileWithNoNameIsAParseError: apply_patch names every file it
+// touches. A file with no name took the path recorded last, so the lines
+// added after an empty "Move to" were checked as the moved file's, and an
+// empty "Add File" with no file before it panicked. Both are parse errors
+// now, and their lines belong to no file.
+func TestAPatchFileWithNoNameIsAParseError(t *testing.T) {
+	for name, patch := range map[string]string{
+		"add":  "*** Begin Patch\n*** Add File: \n+x\n*** End Patch\n",
+		"move": "*** Begin Patch\n*** Update File: a.txt\n*** Move to: \n+x\n*** End Patch\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := Build(Input{Provider: "codex", Tool: "apply_patch", ToolInput: json.RawMessage(`{"input":` + quote(patch) + `}`)}, linuxEnv())
+			if !c.Meta.ParseError {
+				t.Errorf("a file with no name is a parse error: %+v", c.Meta)
+			}
+			if len(c.Contents) != 0 {
+				t.Errorf("the added lines belong to no file: %+v", c.Contents)
+			}
+		})
+	}
+}
+
+// TestAFlagNameThatGrowsWhenLoweredIsCutInPlace: Ⱥ is two bytes and its
+// lower case three, so a flag's value cut from the word at an index found
+// in its lowered copy was cut past the word's end: PowerShell's flags and
+// cmd's panicked. The separator is found in the word itself, and only the
+// name is lowered.
+func TestAFlagNameThatGrowsWhenLoweredIsCutInPlace(t *testing.T) {
+	cases := []struct {
+		dialect, code, prog, flag string
+	}{
+		{PowerShell, "Remove-Item -\u023a\u023a:x C:/Users/me", "remove-item", "-\u2c65\u2c65"},
+		{Cmd, "del /\u023a\u023a:x a.txt", "del", "/\u2c65\u2c65"},
+	}
+	for _, tc := range cases {
+		c := Shell(tc.dialect, tc.code, "", windowsEnv())
+		cmd := find(c, tc.prog)
+		if cmd == nil {
+			t.Errorf("%q: no %s in %v", tc.code, tc.prog, progs(c))
+			continue
+		}
+		var flags []string
+		for _, f := range cmd.Flags {
+			flags = append(flags, f.Name+"="+f.Value)
+		}
+		if !slices.Contains(flags, tc.flag+"=x") {
+			t.Errorf("%q: flags %q, want %s=x", tc.code, flags, tc.flag)
+		}
+		if len(cmd.Paths) != 1 {
+			t.Errorf("%q: the file is still recorded: %v", tc.code, zones(cmd))
+		}
+	}
+}

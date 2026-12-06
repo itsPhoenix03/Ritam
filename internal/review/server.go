@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -177,7 +178,7 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request) {
 			p.SessionID, p.Cwd, p.ToolName, p.ToolUseID, p.AgentID
 		call.Summary = summarize(p.ToolInput)
 		if s.Policy != nil && s.Policy.Rules != nil {
-			s.review(r.Context(), turn, p, body, &call)
+			s.reviewSafely(r.Context(), turn, p, body, &call)
 		}
 	}
 	turn.record(call)
@@ -188,6 +189,24 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request) {
 	if call.Stopped && s.Policy.OnStop != nil {
 		go s.Policy.OnStop(Stop{Task: call.Task, Agent: call.Agent, Reason: call.Note})
 	}
+}
+
+// reviewSafely runs the review, and turns a panic in the parser or the
+// rules into a refusal that is still recorded: a call that cannot be
+// checked is refused, never dropped. net/http recovered the panic itself
+// and dropped the connection, so the agent was refused with "EOF", the
+// call was never recorded, and the turn's end reported it as a call that
+// got past the hook. The turn is not stopped: the bug is ritam's, not the
+// agent's.
+func (s *Server) reviewSafely(ctx context.Context, t *Turn, p payload, raw []byte, call *Call) {
+	defer func() {
+		if r := recover(); r != nil {
+			s.log.Error("review panicked", "tool", p.ToolName, "panic", fmt.Sprint(r), "stack", string(debug.Stack()))
+			call.Decision, call.Stopped = Deny, false
+			call.Note = fmt.Sprintf("%s's review failed on this call, so it is refused (a bug in %s, logged)", brand.Name, brand.Name)
+		}
+	}()
+	s.review(ctx, t, p, raw, call)
 }
 
 func writeVerdict(w http.ResponseWriter, status int, d Decision, reason string) {

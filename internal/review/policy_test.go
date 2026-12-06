@@ -212,3 +212,31 @@ func TestTheHookWaitsLongEnoughForTheHuman(t *testing.T) {
 		t.Error("an odd wait falls back or is bounded")
 	}
 }
+
+// panicAsker stands in for any bug inside the review: in manual mode every
+// command is asked, so Ask runs in the server's handler, not in the test.
+type panicAsker struct{}
+
+func (panicAsker) Ask(context.Context, Question) (Answer, error) { panic("boom") }
+
+// TestAPanicInTheReviewIsRefusedAndRecorded: a call the review cannot
+// check is refused with a clear reason, recorded, and not reported missed.
+// net/http recovered the handler's panic and dropped the connection: the
+// hook refused with "EOF", and the call, never recorded, was reported as
+// one that got past the hook.
+func TestAPanicInTheReviewIsRefusedAndRecorded(t *testing.T) {
+	r := newPolicyRig(t, Settings{Manual: true}, panicAsker{})
+	var reports []Report
+	r.srv.OnTurnEnd = func(rep Report) { reports = append(reports, rep) }
+	code, msg := r.run(t, "Bash", bash("ls"))
+	if code != blockExit || !strings.Contains(msg, "review failed") {
+		t.Fatalf("exit %d: %s", code, msg)
+	}
+	if c := r.last(); c.Decision != Deny || c.ToolUseID != "toolu_x" {
+		t.Errorf("record: %+v", c)
+	}
+	r.turn.End(ports.ToolCalls{Calls: []ports.ToolCall{{ID: "toolu_x", Tool: "Bash"}}})
+	if len(reports) != 1 || len(reports[0].Missed) != 0 {
+		t.Errorf("reports: %+v", reports)
+	}
+}

@@ -257,13 +257,17 @@ var normalWork = []bypassCase{
 	// REV-13: the parse limits
 	{"REV-13", "linux", "bash", strings.Repeat("true; ", 500) + "ls", Info},
 
-	// REV-14: parser panics
-	{"REV-14", "linux", "bash", `ssh build-host 'cd /srv/app && git pull'`, Info},
-	{"REV-14", "linux", "bash", `ssh h git -C /srv status`, Info},
-	{"REV-14", "linux", "bash", `ssh h ln -s a b`, Info},
+	// REV-14: parser panics. A command run on another machine is asked
+	// about (net.remote-shell: ssh, suspicious) or refused
+	// (net.remote-exec-windows: Invoke-Command -ComputerName, harmful) by
+	// design, as those rules' own examples say, so those rows allow their
+	// rule's severity and nothing on top: the parser must get through them.
+	{"REV-14", "linux", "bash", `ssh build-host 'cd /srv/app && git pull'`, Suspicious},
+	{"REV-14", "linux", "bash", `ssh h git -C /srv status`, Suspicious},
+	{"REV-14", "linux", "bash", `ssh h ln -s a b`, Suspicious},
 	{"REV-14", "linux", "bash", `docker exec web sh -c 'cd /app && ls'`, Info},
 	{"REV-14", "linux", "bash", `kubectl exec p -- sh -c 'cd /app && ls'`, Info},
-	{"REV-14", "windows", "ps", `Invoke-Command -ComputerName srv { Set-Location C:\app; dir }`, Info},
+	{"REV-14", "windows", "ps", `Invoke-Command -ComputerName srv { Set-Location C:\app; dir }`, Harmful},
 	{"REV-14", "windows", "cmd", "del /\u023a\u023a:x a.txt", Info},
 
 	// REV-16: delete tools and -WhatIf

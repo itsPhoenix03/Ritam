@@ -254,14 +254,15 @@ func firstOf(vals ...string) string {
 	return ""
 }
 
-// toolPath records the path a file tool names.
-func (b *builder) toolPath(p string, acc Access, st *sh) {
+// toolPath records the path a file tool names. It returns the path, and
+// false when it recorded none: an empty name names no file.
+func (b *builder) toolPath(p string, acc Access, st *sh) (Path, bool) {
 	if p == "" {
-		return
+		return Path{}, false
 	}
 	w := lit(p)
 	w.glob = false
-	b.path(nil, w, acc, st)
+	return b.path(nil, w, acc, st)
 }
 
 func (b *builder) toolGlob(dir, pattern string, st *sh) {
@@ -276,12 +277,11 @@ func (b *builder) toolGlob(dir, pattern string, st *sh) {
 
 // edit records a file tool's write and the text it writes.
 func (b *builder) edit(p, text string, st *sh) {
-	if p == "" {
+	last, ok := b.toolPath(p, Write, st)
+	if !ok {
 		b.parseError("an edit names no file")
 		return
 	}
-	b.toolPath(p, Write, st)
-	last := b.call.Paths[len(b.call.Paths)-1]
 	b.call.Contents = append(b.call.Contents, Content{Scope: ScopeEdit, Path: last.Path, Text: text})
 }
 
@@ -300,15 +300,25 @@ func (b *builder) patch(text string, st *sh) {
 		}
 		added = nil
 	}
+	// The file the next added lines go to. A file with no name records no
+	// path: it is a parse error, which asks, and its lines go to no file.
+	// They used to go to the path recorded last, the moved file's after an
+	// empty "Move to", and an empty name with nothing before it panicked.
+	into := func(name string) {
+		if p, ok := b.toolPath(name, Write, st); ok {
+			cur = p.Path
+			return
+		}
+		b.parseError("apply_patch: a file with no name")
+		cur = ""
+	}
 	ok := false
 	for _, line := range strings.Split(text, "\n") {
 		line = strings.TrimRight(line, "\r")
 		switch {
 		case strings.HasPrefix(line, "*** Add File: "), strings.HasPrefix(line, "*** Update File: "):
 			flush()
-			name := strings.TrimSpace(line[strings.Index(line, ":")+1:])
-			b.toolPath(name, Write, st)
-			cur = b.call.Paths[len(b.call.Paths)-1].Path
+			into(strings.TrimSpace(line[strings.Index(line, ":")+1:]))
 		case strings.HasPrefix(line, "*** Delete File: "):
 			flush()
 			cur = ""
@@ -318,8 +328,7 @@ func (b *builder) patch(text string, st *sh) {
 				b.call.Paths[n-1].Access = Delete
 			}
 			flush()
-			b.toolPath(strings.TrimSpace(strings.TrimPrefix(line, "*** Move to: ")), Write, st)
-			cur = b.call.Paths[len(b.call.Paths)-1].Path
+			into(strings.TrimSpace(strings.TrimPrefix(line, "*** Move to: ")))
 		case strings.HasPrefix(line, "*** End Patch"):
 			ok = true
 		case strings.HasPrefix(line, "+") && cur != "":

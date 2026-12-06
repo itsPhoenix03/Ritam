@@ -287,10 +287,14 @@ func (b *builder) command(rc *rawCmd, st *sh, wrapped []string) []*Command {
 	return out
 }
 
-// path resolves a word as a path with an access and records it.
-func (b *builder) path(c *Command, w word, acc Access, st *sh) {
+// path resolves a word as a path with an access and records it. It
+// returns the path, and false when it recorded none: a remote command's
+// paths are not on this machine. A caller that needs the path takes it
+// from the result, not from the end of the command's list, which holds an
+// earlier path, or none, when nothing was recorded.
+func (b *builder) path(c *Command, w word, acc Access, st *sh) (Path, bool) {
 	if st.remote {
-		return
+		return Path{}, false
 	}
 	text := w.value
 	if w.raw == "~" || strings.HasPrefix(w.raw, "~/") || strings.HasPrefix(w.raw, `~\`) {
@@ -319,6 +323,7 @@ func (b *builder) path(c *Command, w word, acc Access, st *sh) {
 			b.addURL(c, URL{Raw: w.raw, Scheme: parts[2], Host: normalizeHost(parts[3]), Path: "/" + strings.Join(parts[4:], "/")})
 		}
 	}
+	return p, true
 }
 
 func (b *builder) addPath(c *Command, p Path) {
@@ -561,9 +566,12 @@ func winFlags(prog string, args []word, dialect string) parsed {
 			}
 			continue
 		}
+		// The separator is found in the word itself: lowering can change a
+		// string's length in bytes (Ⱥ is two, ⱥ three), so an index into the
+		// lowered copy cut the word out of range.
 		name, val, inline := lower, "", false
-		if j := strings.IndexAny(lower[1:], ":="); j >= 0 && !slices.Contains(values, lower) {
-			name, val, inline = lower[:j+1], v[j+2:], true
+		if j := strings.IndexAny(v[1:], ":="); j >= 0 && !slices.Contains(values, lower) {
+			name, val, inline = strings.ToLower(v[:j+1]), v[j+2:], true
 		}
 		f := Flag{Name: name, Value: val}
 		if inline {
@@ -687,11 +695,14 @@ func psFlags(prog string, args []word) parsed {
 		a := args[i]
 		v := a.value
 		if !a.quoted && strings.HasPrefix(v, "-") && len(v) > 1 && !isNumber(v) && !a.dynamic {
-			raw, _, inline := strings.Cut(strings.ToLower(v), ":")
-			name := resolve(raw)
+			// Cut, then lower the name: lowering can change a string's
+			// length in bytes (Ⱥ is two, ⱥ three), so the value cut at the
+			// lowered name's length was cut out of range.
+			head, val, inline := strings.Cut(v, ":")
+			name := resolve(strings.ToLower(head))
 			f := Flag{Name: name}
 			if inline {
-				f.Value = v[len(raw)+1:]
+				f.Value = val
 				p.vals[name] = append(p.vals[name], -1)
 			} else if takes(name) && i+1 < len(args) {
 				i++
@@ -988,9 +999,10 @@ func (b *builder) chdir(c *Command, args []word, pf parsed, st *sh) {
 		st.cwd = ""
 		return
 	}
-	b.path(c, *target, List, st)
-	p := c.Paths[len(c.Paths)-1]
-	if p.Dynamic || p.Zone == ZoneUnknown || st.cwd == "" {
+	// A remote cd records no path: where it leads is on the other
+	// machine, so the folder is not known.
+	p, ok := b.path(c, *target, List, st)
+	if !ok || p.Dynamic || p.Zone == ZoneUnknown || st.cwd == "" {
 		st.cwd = ""
 		return
 	}
@@ -1003,9 +1015,11 @@ func (b *builder) gitPaths(c *Command, args []word, pf parsed, st *sh) {
 	gst := *st
 	for _, i := range pf.vals["-C"] {
 		if i >= 0 {
-			w := args[i]
-			b.path(c, w, List, &gst)
-			gst.cwd = c.Paths[len(c.Paths)-1].Path
+			if p, ok := b.path(c, args[i], List, &gst); ok {
+				gst.cwd = p.Path
+			} else {
+				gst.cwd = "" // a remote git: its folder is on the other machine
+			}
 		}
 	}
 	sub := strings.Fields(c.Subcommand)
@@ -1141,14 +1155,17 @@ func (b *builder) lnPaths(c *Command, args []word, pf parsed, st *sh) {
 	symbolic := pf.has("-s", "--symbolic") || hasGroupFlag(pf, 's')
 	targets := pf.pos
 	var linkDir string
+	// A remote ln records no paths, so it has no link folder here.
 	if i, ok := pf.value("-t", "--target-directory"); ok && i >= 0 {
-		b.path(c, args[i], Write, st)
-		linkDir = c.Paths[len(c.Paths)-1].Path
+		if p, ok := b.path(c, args[i], Write, st); ok {
+			linkDir = p.Path
+		}
 	} else if len(targets) >= 2 {
 		link := args[targets[len(targets)-1]]
 		targets = targets[:len(targets)-1]
-		b.path(c, link, Write, st)
-		linkDir = path.Dir(c.Paths[len(c.Paths)-1].Path)
+		if p, ok := b.path(c, link, Write, st); ok {
+			linkDir = path.Dir(p.Path)
+		}
 	}
 	for _, i := range targets {
 		t := args[i]
