@@ -3,6 +3,7 @@ package layout
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -159,5 +160,46 @@ func TestFoldersMadeUnderAnOldNameAreRenamed(t *testing.T) {
 	}
 	if again, err := RenameAll(old, reg, root); err != nil || len(again) != 0 {
 		t.Errorf("a second run has nothing to do: %v %v", again, err)
+	}
+}
+
+// TestTheHiddenFolderIsKeptOutOfGit: the hidden folder holds the agents'
+// whole transcript (the database), the sessions, the team and the id, and
+// `git add -A` used to stage all of it.
+func TestTheHiddenFolderIsKeptOutOfGit(t *testing.T) {
+	p, err := OpenProject(t.TempDir(), &Registry{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(p.Dir, ".gitignore"))
+	if err != nil {
+		t.Fatalf("the hidden folder has no .gitignore: %v", err)
+	}
+	lines := strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n")
+	for _, want := range []string{"*", "!.gitignore", "!" + brand.ConfigFile(), "!hooks/", "!hooks/**"} {
+		if !slices.Contains(lines, want) {
+			t.Errorf(".gitignore lacks the line %q:\n%s", want, data)
+		}
+	}
+}
+
+// TestAnExistingGitignoreIsKept: a human who keeps a .gitignore of their own
+// in the hidden folder keeps it as it is.
+func TestAnExistingGitignoreIsKept(t *testing.T) {
+	root := t.TempDir()
+	hidden := filepath.Join(root, brand.HiddenDir())
+	if err := os.MkdirAll(hidden, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mine := []byte("# mine\nritam.db\n")
+	if err := os.WriteFile(filepath.Join(hidden, ".gitignore"), mine, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := OpenProject(root, &Registry{}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(filepath.Join(hidden, ".gitignore"))
+	if err != nil || string(got) != string(mine) {
+		t.Errorf("an existing .gitignore was changed: %q, %v", got, err)
 	}
 }

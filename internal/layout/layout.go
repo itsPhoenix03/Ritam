@@ -11,7 +11,9 @@
 //   - The project folder, <project>/.<name>, created the first time the app
 //     runs in a project. It holds the project's own state: its database, its
 //     team, its agent sessions, its settings (which override the global
-//     ones), its id, and tmp/ for the agents' scratch files.
+//     ones), its id, and tmp/ for the agents' scratch files. A .gitignore
+//     there keeps all but the settings and the review hooks out of the
+//     project's repository.
 //
 // The name comes from package brand, so renaming the app renames every path.
 package layout
@@ -173,6 +175,7 @@ func OpenProject(root string, reg *Registry) (Project, error) {
 	if err := os.MkdirAll(filepath.Join(p.Dir, "tmp"), 0o755); err != nil {
 		return Project{}, fmt.Errorf("project: %w", err)
 	}
+	keepOutOfGit(p.Dir)
 	idPath := filepath.Join(p.Dir, "project.json")
 	var pf projectFile
 	data, err := os.ReadFile(idPath)
@@ -197,6 +200,24 @@ func OpenProject(root string, reg *Registry) (Project, error) {
 		}
 	}
 	return p, nil
+}
+
+// keepOutOfGit gives the hidden folder a .gitignore that keeps this
+// machine's state out of the project's repository: the database holds every
+// message the agents exchanged, and a committed project.json would give
+// every clone the same id. Only the settings and the review hooks are meant
+// to be shared. A .gitignore the human keeps there is never overwritten
+// (O_EXCL both checks and creates), and a failure only leaves the folder as
+// it was, so it is not an error.
+func keepOutOfGit(dir string) {
+	f, err := os.OpenFile(filepath.Join(dir, ".gitignore"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if err != nil {
+		return
+	}
+	_, _ = fmt.Fprintf(f, "# %s keeps this machine's state for the project here. Only the\n"+
+		"# settings (%s) and the review hooks (hooks/) are meant to be shared.\n"+
+		"*\n!.gitignore\n!%s\n!hooks/\n!hooks/**\n", brand.Name, brand.ConfigFile(), brand.ConfigFile())
+	_ = f.Close()
 }
 
 // DBPath is the project's database.
