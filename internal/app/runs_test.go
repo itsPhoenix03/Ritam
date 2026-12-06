@@ -2,8 +2,10 @@ package app
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -90,12 +92,18 @@ func (a *stallAgent) stopCount() int {
 	return a.stops
 }
 
-// stallGateway is an orchestrator.AgentGateway over stall agents.
+// stallGateway is an orchestrator.AgentGateway over stall agents. With
+// failStart set, the helper agent cannot start, as a CLI that is not
+// installed cannot.
 type stallGateway struct {
-	agents map[domain.AgentID]*stallAgent
+	agents    map[domain.AgentID]*stallAgent
+	failStart atomic.Bool
 }
 
 func (g *stallGateway) StartFor(ctx context.Context, _ domain.TaskID, id domain.AgentID) error {
+	if g.failStart.Load() && id == "helper" {
+		return errors.New("helper: executable file not found in $PATH")
+	}
 	return g.agents[id].Start(ctx)
 }
 func (g *stallGateway) StopFor(ctx context.Context, _ domain.TaskID, id domain.AgentID) error {
@@ -132,12 +140,13 @@ func (l *eventLog) add(e domain.Event) {
 	l.events = append(l.events, e)
 }
 
+// failures lists the summaries of failed tasks and failed runs.
 func (l *eventLog) failures() []string {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	var out []string
 	for _, e := range l.events {
-		if e.Type == domain.EvtTaskFailed {
+		if e.Type == domain.EvtTaskFailed || e.Type == domain.EvtRunFailed {
 			out = append(out, e.Summary)
 		}
 	}
@@ -147,6 +156,13 @@ func (l *eventLog) failures() []string {
 // stallService is a Service over an in-memory orchestrator whose agents
 // stall, with every event recorded.
 func stallService(t *testing.T) (*Service, *stallAgent, *eventLog) {
+	t.Helper()
+	svc, _, lead, log := stallServiceGateway(t)
+	return svc, lead, log
+}
+
+// stallServiceGateway is stallService, with the gateway given too.
+func stallServiceGateway(t *testing.T) (*Service, *stallGateway, *stallAgent, *eventLog) {
 	t.Helper()
 	store := storage.NewInMemory()
 	lead := newStallAgent("lead")
@@ -163,7 +179,7 @@ func stallService(t *testing.T) (*Service, *stallAgent, *eventLog) {
 	})
 	log := &eventLog{}
 	orch.Events.Subscribe(log.add)
-	return &Service{orch: orch, storage: *store}, lead, log
+	return &Service{orch: orch, storage: *store}, gw, lead, log
 }
 
 func stallTask() ports.CreateTaskInput {
@@ -289,5 +305,47 @@ func TestShutdownSaysWhatIsStillRunningWhenTheWaitRunsOut(t *testing.T) {
 	err = shutdown(svc, 100*time.Millisecond)
 	if err == nil || !strings.Contains(err.Error(), string(task.ID)) {
 		t.Fatalf("the error names the task still running, got %v", err)
+	}
+}
+
+// TestARunThatCannotStartIsReportedAsARunFailure: a resumed run whose agent
+// cannot start pauses the task and returns the error. It was published as
+// TaskFailed, which the task had not, and which cleared the queue the next
+// run was to hand over. It is a RunFailed now; the task stays PAUSED.
+func TestARunThatCannotStartIsReportedAsARunFailure(t *testing.T) {
+	svc, gw, lead, log := stallServiceGateway(t)
+	ctx := context.Background()
+	task, err := svc.StartTask(ctx, stallTask())
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitTurn(t, lead)
+	if err := svc.Pause(ctx, task.ID, ""); err != nil {
+		t.Fatal(err)
+	}
+	waitStops(t, lead, 1)
+
+	gw.failStart.Store(true)
+	if err := svc.Resume(ctx, task.ID); err != nil {
+		t.Fatal(err)
+	}
+	// Shut down only once the run has failed: shutting down cancels a run
+	// that has not reached its agents yet, and a cancel reports nothing.
+	for deadline := time.Now().Add(10 * time.Second); len(log.failures()) == 0; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the resumed run never failed")
+		}
+	}
+	if err := shutdown(svc, 10*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if got := log.ofType(domain.EvtRunFailed); len(got) != 1 || !strings.Contains(got[0].Summary, "resume failed") {
+		t.Errorf("the run's failure is reported once, as a run failure: %+v", got)
+	}
+	if got := log.ofType(domain.EvtTaskFailed); len(got) != 0 {
+		t.Errorf("the task has not failed: %+v", got)
+	}
+	if got, _ := svc.GetTask(ctx, task.ID); got.State != domain.TaskPaused {
+		t.Errorf("state = %s, want PAUSED", got.State)
 	}
 }

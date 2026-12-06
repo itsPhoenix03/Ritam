@@ -124,6 +124,12 @@ const (
 	EvtAgentActivity    EventType = "AgentActivity"
 	EvtKnowledgeWritten EventType = "KnowledgeWritten"
 	EvtArtifactRecorded EventType = "ArtifactRecorded"
+	// EvtRunFailed is emitted by the app when a task's run stops on an error
+	// other than a cancel: an agent that cannot start, a store error. The
+	// task has not failed: the run paused it (see pauseAfterError), and its
+	// queued messages wait for the next run. The summary says what was being
+	// done ("resume failed: ...").
+	EvtRunFailed EventType = "RunFailed"
 )
 
 // Event is one entry in a task's chronological log. Events are append-only.

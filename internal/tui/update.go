@@ -252,7 +252,7 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		switch ev.Type {
 		case domain.EvtTaskCreated, domain.EvtTaskStateChanged, domain.EvtTaskPaused,
 			domain.EvtTaskResumed, domain.EvtTaskCancelled, domain.EvtTaskCompleted,
-			domain.EvtTaskFailed, domain.EvtTaskReopened:
+			domain.EvtTaskFailed, domain.EvtRunFailed, domain.EvtTaskReopened:
 			cmds = append(cmds, loadTasksCmd(m.ctx, m.svc))
 		case domain.EvtAgentRegistered, domain.EvtAgentStarted, domain.EvtAgentStopped,
 			domain.EvtAgentStateChanged, domain.EvtAgentFailed:

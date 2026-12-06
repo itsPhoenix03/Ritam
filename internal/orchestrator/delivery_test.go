@@ -10,6 +10,7 @@ import (
 	mockagent "ritam/internal/agents/mock"
 	"ritam/internal/domain"
 	"ritam/internal/ports"
+	"ritam/internal/storage"
 )
 
 // deliveryOf returns the stored delivery of the message whose content holds
@@ -306,5 +307,129 @@ func TestAnAnswerQueuedForAHeldDecisionSurvivesARestart(t *testing.T) {
 				t.Errorf("a finished task keeps nothing waiting: %+v", d)
 			}
 		}
+	}
+}
+
+// TestARunErrorEventKeepsAPausedTasksQueuedDeliveries: the app reports a run
+// that stopped on an error as EvtTaskFailed, and by then the run has paused
+// the task. The subscriber that clears a finished task's deliveries took the
+// event at its word and deleted the queue the next run was to hand over.
+func TestARunErrorEventKeepsAPausedTasksQueuedDeliveries(t *testing.T) {
+	opus, codex := newPromptAgent("opus"), newPromptAgent("codex")
+	base := newGateway()
+	base.add(opus, domain.RoleAuthority)
+	base.add(codex, domain.RoleImplementer)
+	gw := &startFailGateway{testGateway: base}
+	h := newHarnessOn(t, gw, base, nil, nil)
+	task := createTask(t, h, "opus", "opus", "codex")
+	ctx := context.Background()
+
+	done := runInBackground(h, task.ID)
+	waitFor(t, func() bool { return len(opus.deliveries()) == 1 })
+	opus.out <- ports.Outbound{AgentID: "opus", Message: domain.Message{ToAgent: "codex", Type: domain.MsgImplement, Content: "Write cancel()."}}
+	waitFor(t, func() bool { return len(codex.deliveries()) == 1 })
+	codex.out <- ports.Outbound{AgentID: "codex", Message: domain.Message{ToAgent: "opus", Type: domain.MsgImplementationResult, Content: "CANCEL-IS-DONE: tests pass."}}
+	codex.finish()
+	waitFor(t, func() bool { return h.orch.Backlog(task.ID)["opus"] == 1 })
+	endRun(t, h, task.ID, done)
+
+	if err := h.orch.Resume(ctx, task.ID); err != nil {
+		t.Fatal(err)
+	}
+	gw.failStart.Store(true)
+	err := h.orch.RunTask(ctx, task.ID)
+	if err == nil {
+		t.Fatal("the run should fail to start")
+	}
+	// What app.Service.goRun publishes for a run error other than a cancel.
+	h.orch.Events.Publish(ctx, domain.Event{Type: domain.EvtTaskFailed, TaskID: task.ID, Summary: "resume failed: " + err.Error()})
+
+	if cur, _ := h.orch.Tasks.Get(ctx, task.ID); cur.State != domain.TaskPaused {
+		t.Fatalf("precondition: the task should be PAUSED, is %s", cur.State)
+	}
+	if d := deliveryOf(t, h, task.ID, "opus", "CANCEL-IS-DONE"); d == nil || d.Status != domain.DeliveryQueued {
+		t.Fatalf("the paused task's queued delivery was lost: %+v", d)
+	}
+}
+
+// queueFor stores a message to to and queues its delivery, as the bus does
+// for a task with no run.
+func queueFor(t *testing.T, h *harness, task domain.TaskID, to domain.AgentID, text string) {
+	t.Helper()
+	ctx := context.Background()
+	m := &domain.Message{ID: domain.NewMessageID(), TaskID: task, FromAgent: "opus", ToAgent: to,
+		Type: domain.MsgInformation, Content: text, Timestamp: time.Now()}
+	if err := h.store.Messages.Append(ctx, m); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.store.Deliveries.Enqueue(ctx, &domain.Delivery{MessageID: m.ID, Recipient: to, TaskID: task,
+		QueuedAt: m.Timestamp}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestACompletedTasksQueuedDeliveriesAreCleared: a task that really ends has
+// nothing more to be handed, so what still waits for it goes.
+func TestACompletedTasksQueuedDeliveriesAreCleared(t *testing.T) {
+	gw := newGateway()
+	gw.add(newPromptAgent("opus"), domain.RoleAuthority)
+	gw.add(newPromptAgent("codex"), domain.RoleImplementer)
+	h := newHarness(t, defaultLimits(), time.Minute, gw)
+	task := createTask(t, h, "opus", "opus", "codex")
+	ctx := context.Background()
+	queueFor(t, h, task.ID, "codex", "FYI-WAITING")
+	for _, s := range []domain.TaskState{domain.TaskPlanning, domain.TaskAwaitingDecision, domain.TaskCompleted} {
+		if _, err := h.orch.Tasks.Transition(ctx, task.ID, s, "opus", "done"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if d := deliveryOf(t, h, task.ID, "codex", "FYI-WAITING"); d != nil {
+		t.Errorf("a completed task keeps nothing waiting: %+v", d)
+	}
+}
+
+// TestACancelledTasksQueuedDeliveriesAreCleared: the same for a task the
+// human cancelled.
+func TestACancelledTasksQueuedDeliveriesAreCleared(t *testing.T) {
+	gw := newGateway()
+	gw.add(newPromptAgent("opus"), domain.RoleAuthority)
+	gw.add(newPromptAgent("codex"), domain.RoleImplementer)
+	h := newHarness(t, defaultLimits(), time.Minute, gw)
+	task := createTask(t, h, "opus", "opus", "codex")
+	queueFor(t, h, task.ID, "codex", "FYI-WAITING")
+	if err := h.orch.Cancel(context.Background(), task.ID, ""); err != nil {
+		t.Fatal(err)
+	}
+	if d := deliveryOf(t, h, task.ID, "codex", "FYI-WAITING"); d != nil {
+		t.Errorf("a cancelled task keeps nothing waiting: %+v", d)
+	}
+}
+
+// TestAReadErrorKeepsTheQueue: when the task cannot be read, whether it has
+// ended is not known, and its queue stays: a row kept too long costs a
+// little space, one deleted too early loses a message.
+func TestAReadErrorKeepsTheQueue(t *testing.T) {
+	base := newGateway()
+	base.add(newPromptAgent("opus"), domain.RoleAuthority)
+	base.add(newPromptAgent("codex"), domain.RoleImplementer)
+	store := storage.NewInMemory()
+	tasks := &failingGetTasks{TaskRepository: store.Tasks}
+	store.Tasks = tasks
+	h := newHarnessOn(t, base, base, store, nil)
+	task := createTask(t, h, "opus", "opus", "codex")
+	ctx := context.Background()
+	if _, err := h.orch.Tasks.Fail(ctx, task.ID, "opus", "gave up"); err != nil {
+		t.Fatal(err)
+	}
+	queueFor(t, h, task.ID, "codex", "FYI-WAITING")
+
+	tasks.fail.Store(true)
+	h.orch.Events.Publish(ctx, domain.Event{Type: domain.EvtTaskFailed, TaskID: task.ID, Summary: "failed"})
+	if d := deliveryOf(t, h, task.ID, "codex", "FYI-WAITING"); d == nil || d.Status != domain.DeliveryQueued {
+		t.Fatalf("a read error keeps the queue: %+v", d)
+	}
+	h.orch.Events.Publish(ctx, domain.Event{Type: domain.EvtTaskFailed, TaskID: task.ID, Summary: "failed"})
+	if d := deliveryOf(t, h, task.ID, "codex", "FYI-WAITING"); d != nil {
+		t.Errorf("read, the failed task's queue goes: %+v", d)
 	}
 }

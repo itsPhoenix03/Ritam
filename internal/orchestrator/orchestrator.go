@@ -169,6 +169,17 @@ func New(d Deps) *Orchestrator {
 		o.Events.Subscribe(func(e domain.Event) {
 			switch e.Type {
 			case domain.EvtTaskCompleted, domain.EvtTaskFailed, domain.EvtTaskCancelled:
+				// The event says what happened, not where the task stands:
+				// the app reports a run that stopped on an error as failed,
+				// and the task is then PAUSED with its queue still due. A
+				// read error keeps the queue too: a row kept too long costs
+				// a little space, one deleted too early loses a message,
+				// and closeInbox clears an ended task's rows at the end of
+				// its run anyway.
+				t, err := o.Tasks.Get(context.Background(), e.TaskID)
+				if err != nil || !t.State.IsTerminal() {
+					return
+				}
 				o.clearDeliveries(context.Background(), e.TaskID)
 			}
 		})

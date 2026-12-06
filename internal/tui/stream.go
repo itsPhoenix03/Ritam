@@ -154,7 +154,7 @@ func streamShowsEvent(e domain.Event) bool {
 // wrong, so the stream can colour it as such.
 func isFailureEvent(t domain.EventType) bool {
 	switch t {
-	case domain.EvtTaskFailed, domain.EvtAgentFailed, domain.EvtAuthorityViolation,
+	case domain.EvtTaskFailed, domain.EvtRunFailed, domain.EvtAgentFailed, domain.EvtAuthorityViolation,
 		domain.EvtValidationRejected, domain.EvtDecisionRejected, domain.EvtProtectedFileRestored,
 		domain.EvtProtectedFileNotRestored, domain.EvtHookMissed, domain.EvtToolBlocked:
 		return true

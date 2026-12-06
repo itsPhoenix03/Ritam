@@ -96,9 +96,13 @@ func (s *Service) goRun(ctx context.Context, id domain.TaskID, what string) erro
 			r.mu.Unlock()
 		}()
 		s.verifyBuilders(runCtx, id)
+		// A run that stops on an error has paused the task (or never
+		// started it), so this is the run's failure, not the task's: as
+		// TaskFailed it read as the end of the task, and the task's queued
+		// messages were cleared with it.
 		if err := s.orch.RunTask(runCtx, id); err != nil && !errors.Is(err, context.Canceled) {
 			s.orch.Events.Publish(context.WithoutCancel(ctx), domain.Event{
-				Type: domain.EvtTaskFailed, TaskID: id, Summary: what + " failed: " + err.Error(),
+				Type: domain.EvtRunFailed, TaskID: id, Summary: what + " failed: " + err.Error(),
 			})
 		}
 	}()
