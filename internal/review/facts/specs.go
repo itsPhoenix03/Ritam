@@ -366,6 +366,25 @@ var psCommon = []string{"-verbose", "-debug", "-erroraction", "-warningaction", 
 var psCommonValues = []string{"-erroraction", "-warningaction", "-informationaction", "-errorvariable",
 	"-warningvariable", "-informationvariable", "-outvariable", "-outbuffer", "-pipelinevariable"}
 
+// psPipedPath are the cmdlets that bind a piped item to -Path or
+// -LiteralPath by the item's path (ValueFromPipelineByPropertyName): true
+// for those whose -Path also takes a piped string (ValueFromPipeline). A
+// string piped to the others is the text they search or write, or binds
+// to nothing. Checked on Windows PowerShell 5.1; Export-Csv takes no path
+// from the pipe, and Set-Location is followed as a change of folder.
+var psPipedPath = map[string]bool{
+	"remove-item": true, "copy-item": true, "move-item": true, "rename-item": true, "get-childitem": true,
+	"get-item": true, "invoke-item": true, "test-path": true, "expand-archive": true, "compress-archive": true,
+	"get-content": false, "set-content": false, "add-content": false, "clear-content": false,
+	"select-string": false, "set-acl": false,
+}
+
+// psFilters are the cmdlets that hand on the items they are given, or some
+// of them, so the command after one acts on what came before it.
+// ForEach-Object is not one: what it writes is what its block computes,
+// and its block is parsed with $_ standing for each item.
+var psFilters = map[string]bool{"where-object": true, "sort-object": true, "select-object": true, "tee-object": true}
+
 // psCommonAliases are the aliases of the common parameters, which every
 // cmdlet accepts (Windows PowerShell 5.1:
 // (Get-Command Remove-Item).Parameters[<name>].Aliases).

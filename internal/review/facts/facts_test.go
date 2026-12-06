@@ -396,6 +396,91 @@ func TestPowerShellArraysLeaveTheOtherArgumentsInPlace(t *testing.T) {
 	}
 }
 
+// TestPipelineInputIsBound: a cmdlet with no -Path acts on what the
+// pipeline brings: a known string, or what the command before it lists.
+func TestPipelineInputIsBound(t *testing.T) {
+	for _, tc := range []struct{ code, prog, want string }{
+		{`'C:\Users\me' | Remove-Item -Recurse -Force`, "remove-item", "delete:home"},
+		{`Get-ChildItem C:\Users\me | Remove-Item -Recurse -Force`, "remove-item", "delete:home"},
+		{`gci C:\Users\me | ForEach-Object { Remove-Item $_.FullName -Recurse -Force }`, "remove-item", "delete:home"},
+		{`Get-ChildItem build | Remove-Item`, "remove-item", "delete:build"},
+	} {
+		c := Shell(PowerShell, tc.code, "", windowsEnv())
+		if cmd := find(c, tc.prog); cmd == nil || !slices.Contains(zones(cmd), tc.want) {
+			t.Errorf("%q: want %s on %s, got %v", tc.code, tc.want, tc.prog, c.Paths)
+		}
+	}
+	c := Shell(PowerShell, `gci C:\Users\me | % { $_.Delete() }`, "", windowsEnv())
+	if find(c, "system.io.fileinfo.delete") == nil {
+		t.Errorf("$_.Delete(): programs %v", progs(c))
+	}
+}
+
+// TestPipelineInputBindsOnlyWherePowerShellBindsIt: piped input fills
+// the path parameter only when it was not given, and a piped string only
+// where -Path takes one by value: Get-Content and Select-String take an
+// item's path from the pipe, not a string, which Select-String searches.
+// A pipe from an unknown source deletes an unknown target, and a native
+// program never reads its paths from the pipe.
+func TestPipelineInputBindsOnlyWherePowerShellBindsIt(t *testing.T) {
+	cases := []struct {
+		dialect, code, prog string
+		want                []string
+	}{
+		{PowerShell, `Get-ChildItem C:\Users\me\.ssh | Get-Content`, "get-content", []string{"read:home"}},
+		{PowerShell, `Get-Clipboard | Remove-Item -Recurse`, "remove-item", []string{"delete:unknown"}},
+		{PowerShell, `Get-ChildItem C:\Users\me | Remove-Item -Path build\x`, "remove-item", []string{"delete:build"}},
+		{PowerShell, `'C:\Users\me\.ssh\id_rsa' | Select-String BEGIN`, "select-string", nil},
+		{PowerShell, `Get-ChildItem -Recurse src | Where-Object { $_.Name -like '*.go' }`, "where-object", nil},
+		{Bash, `echo /home/me | rm -rf`, "rm", nil},
+	}
+	for _, tc := range cases {
+		env := windowsEnv()
+		if tc.dialect == Bash {
+			env = linuxEnv()
+		}
+		c := Shell(tc.dialect, tc.code, "", env)
+		cmd := find(c, tc.prog)
+		if cmd == nil {
+			t.Errorf("%q: no %s in %v", tc.code, tc.prog, progs(c))
+			continue
+		}
+		if got := zones(cmd); !slices.Equal(got, tc.want) {
+			t.Errorf("%q: %s records %v, want %v", tc.code, tc.prog, got, tc.want)
+		}
+	}
+	c := Shell(PowerShell, `Get-ChildItem C:\Users\me\.ssh | Get-Content`, "", windowsEnv())
+	for _, p := range find(c, "get-content").Paths {
+		if p.Path != "C:/Users/me/.ssh" || !p.Glob {
+			t.Errorf("a listed item is read under the listed folder: %+v", p)
+		}
+	}
+}
+
+// TestFiltersPassTheListingOn: Where-Object, Sort-Object, Select-Object
+// and Tee-Object hand on the items they are given, so a cmdlet after them
+// acts on what came before them. Without that, PowerShell's way to delete
+// old files, Get-ChildItem X -Recurse | Where-Object { ... } | Remove-Item,
+// deleted an unknown target, which no rule refuses.
+func TestFiltersPassTheListingOn(t *testing.T) {
+	for _, tc := range []struct{ code, want string }{
+		{`gci C:\Users\me -Recurse | Where-Object { $_.LastWriteTime -lt (Get-Date).AddDays(-30) } | Remove-Item`, "delete:home"},
+		{`gci C:\Users\me | Sort-Object Name | Select-Object -First 5 | Remove-Item`, "delete:home"},
+		{`'C:\Users\me' | Where-Object { $_ } | Remove-Item -Recurse`, "delete:home"},
+		{`Get-ChildItem build -Recurse | Where-Object { $_.Extension -eq '.tmp' } | Remove-Item`, "delete:build"},
+	} {
+		c := Shell(PowerShell, tc.code, "", windowsEnv())
+		cmd := find(c, "remove-item")
+		if cmd == nil {
+			t.Errorf("%q: no remove-item in %v", tc.code, progs(c))
+			continue
+		}
+		if got := zones(cmd); !slices.Equal(got, []string{tc.want}) {
+			t.Errorf("%q: remove-item records %v, want [%s]", tc.code, got, tc.want)
+		}
+	}
+}
+
 // TestCommonParameterAliases: -ea, -wa and the other common aliases take
 // their value, so the path still binds to -Path.
 func TestCommonParameterAliases(t *testing.T) {

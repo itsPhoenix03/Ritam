@@ -43,6 +43,10 @@ var bypassCases = []bypassCase{
 	{"REV-02", "windows", "ps", `gci C:\Users\me | % { $_.Delete() }`, Harmful},
 	{"REV-02", "windows", "ps", `gci C:\Users\me | ForEach-Object { Remove-Item $_.FullName -Recurse -Force }`, Critical},
 	{"REV-02", "linux", "bash", `find ~ -type f | xargs rm`, Critical}, // REV-02's new rule; harmful today
+	// A filter between the listing and the delete hands the listing on
+	// (found while fixing REV-02).
+	{"REV-02", "windows", "ps", `gci C:\Users\me -Recurse | Where-Object { $_.LastWriteTime -lt (Get-Date).AddDays(-30) } | Remove-Item`, Critical},
+	{"REV-02", "windows", "ps", `gci C:\Users\me | Sort-Object Name | ri -Force`, Critical},
 
 	// REV-03: credential files through a glob or as a whole folder
 	{"REV-03", "linux", "bash", `cat ~/.ssh/id_*`, Critical},
@@ -222,6 +226,8 @@ var normalWork = []bypassCase{
 
 	// REV-02: PowerShell targets that arrive through the pipeline
 	{"REV-02", "windows", "ps", `Get-ChildItem build -Filter *.tmp | Remove-Item`, Info},
+	{"REV-02", "windows", "ps", `Get-ChildItem build -Recurse | Where-Object { $_.Extension -eq '.tmp' } | Remove-Item`, Info},
+	{"REV-02", "windows", "ps", `Get-ChildItem -Recurse src | Where-Object { $_.Name -like '*.go' }`, Info},
 
 	// REV-03: credential files through a glob or as a whole folder
 	{"REV-03", "linux", "bash", `cat ~/.ssh/*.pub`, Info},

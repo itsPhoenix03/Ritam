@@ -89,6 +89,11 @@ type sh struct {
 	remote  bool
 	// active guards against a function calling itself.
 	active map[string]bool
+	// item is what $_ and $PSItem stand for in a ForEach-Object or
+	// Where-Object block a pipe feeds, nil elsewhere; itemFrom is the
+	// program writing the items.
+	item     *word
+	itemFrom string
 }
 
 func (s *sh) child() *sh {
@@ -953,6 +958,16 @@ func (b *builder) paths(c *Command, rc *rawCmd, args []word, pf parsed, st *sh) 
 	if acc.second != "" && len(positional) > 1 {
 		b.path(c, args[positional[1]], acc.second, st)
 	}
+	// A cmdlet given no path acts on what the pipe brings it:
+	// Get-ChildItem X | Remove-Item deletes what X lists.
+	if byValue, ok := psPipedPath[prog]; ok && st.dialect == PowerShell && rc.piped &&
+		len(pf.vals["-path"]) == 0 && len(pf.vals["-literalpath"]) == 0 {
+		a, ok := acc.flags["-path"]
+		if !ok {
+			a = acc.flags["-literalpath"]
+		}
+		b.bindPiped(c, rc, a, byValue, st)
+	}
 	for name, a := range acc.flags {
 		for _, i := range pf.vals[name] {
 			if i >= 0 {
@@ -974,6 +989,48 @@ func (b *builder) paths(c *Command, rc *rawCmd, args []word, pf parsed, st *sh) 
 	}
 	if prog == "unzip" && !pf.has("-d", "-l", "-t") {
 		b.path(c, lit("."), Write, st)
+	}
+}
+
+// bindPiped records what a cmdlet with no path parameter acts on when a
+// pipe feeds it (command-parsing.md §6.4). PowerShell binds each piped
+// item to -Path or -LiteralPath: each line of a known text
+// ('C:\x' | Remove-Item), where -Path takes a string (byValue), else the
+// items the command before lists, under the listed folder and in its
+// zone, else one value only known at run time. A known string piped to a
+// cmdlet that takes only an item's path binds to no path.
+func (b *builder) bindPiped(c *Command, rc *rawCmd, acc Access, byValue bool, st *sh) {
+	if st.remote {
+		return
+	}
+	if rc.stdin != nil {
+		if !byValue {
+			return
+		}
+		n := 0
+		for _, line := range strings.Split(*rc.stdin, "\n") {
+			if line = strings.TrimSpace(line); line != "" {
+				b.path(c, lit(line), acc, st)
+				n++
+			}
+		}
+		if n > 0 {
+			return
+		}
+	}
+	if len(rc.pipeRoots) == 0 {
+		b.path(c, pipeWords(nil)[0], acc, st)
+		return
+	}
+	for _, r := range rc.pipeRoots {
+		if r.Path == "" { // listRoots' "." for a listing given no folder
+			b.path(c, lit(r.Raw), acc, st)
+			continue
+		}
+		// The listed folder as it was resolved: its Raw keeps the quotes
+		// it was written with, and it was resolved in the same folder.
+		r.Access, r.Glob, r.Tool = acc, true, b.call.Kind
+		b.addPath(c, r)
 	}
 }
 
@@ -1711,15 +1768,50 @@ func (b *builder) unwrap(c *Command, rc *rawCmd, args []word, pf parsed, st *sh,
 			}
 		}
 	case wrapScriptBlock:
+		bst := st
+		if (c.Program == "foreach-object" || c.Program == "where-object") && rc.piped {
+			// $_ and $PSItem in the blocks stand for each piped item. A copy
+			// of the state carries it, so the caller's does not change.
+			ist := *st
+			w := pipedItem(rc)
+			ist.item, ist.itemFrom = &w, rc.pipeFrom
+			bst = &ist
+		}
 		var out []*Command
 		for _, a := range args {
 			if a.block != nil {
-				out = append(out, b.nested(PowerShell, *a.block, st, c.Program == "invoke-command" && pf.has("-computername", "-session"))...)
+				out = append(out, b.nested(PowerShell, *a.block, bst, c.Program == "invoke-command" && pf.has("-computername", "-session"))...)
 			}
 		}
 		return out
 	}
 	return nil
+}
+
+// pipedItem is what $_ stands for in a block a pipe feeds: a known line
+// of text; else an item under the one folder the command before lists,
+// known up to that folder (the shape pipeWords gives xargs); else a value
+// only known at run time.
+func pipedItem(rc *rawCmd) word {
+	if rc.stdin != nil {
+		var lines []string
+		for _, l := range strings.Split(*rc.stdin, "\n") {
+			if l = strings.TrimSpace(l); l != "" {
+				lines = append(lines, l)
+			}
+		}
+		if len(lines) == 1 {
+			return lit(lines[0])
+		}
+	}
+	if len(rc.pipeRoots) == 1 {
+		root := rc.pipeRoots[0].Path
+		if root == "" { // listRoots' "." for a listing given no folder
+			root = rc.pipeRoots[0].Raw
+		}
+		return word{value: root + "/<item>", raw: "$_", prefix: root, dynamic: true, varEnd: -1}
+	}
+	return word{value: "$_", raw: "$_", dynamic: true, varEnd: 0}
 }
 
 // pipeWords stands for arguments that come from a pipe or find's matches:

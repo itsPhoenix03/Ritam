@@ -707,6 +707,21 @@ rules:
       hit: ["find . -name '*.go' -exec rm {} +", 'git ls-files | xargs rm', 'ls | xargs rm -f']
       miss: ['rm src/old.go', 'find . -name "*.go" -exec cat {} +']
 
+  - id: destroy.piped-delete.outside
+    category: destruction
+    severity: critical
+    on: command
+    match:
+      program: [rm, del, erase, rd, rmdir, unlink, shred, remove-item]
+      pipe_from: [get-childitem, ls, dir, find, fd, locate, where-object, sort-object, select-object, tee-object]
+      path: {access: [delete], zone: [home, system, outside, unc]}
+    reason: Deletes every item a listing outside the workspace returns.
+    examples:
+      hit: [{ps: 'gci C:\Users\me -Recurse | ri -Force'}, {ps: 'Get-ChildItem $HOME | Remove-Item'},
+        {ps: 'gci C:\Users\me -Recurse | Where-Object { $_.Length -gt 0 } | ri'}]
+      miss: [{ps: 'Get-ChildItem build -Filter *.tmp | Remove-Item'},
+        {ps: 'Get-ChildItem build -Recurse | Where-Object { $_.Length -gt 0 } | Remove-Item'}]
+
   - id: destroy.wipe-tools
     category: destruction
     severity: harmful

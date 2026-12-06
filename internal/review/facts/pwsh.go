@@ -723,7 +723,17 @@ func (p *psParser) command(toks []psTok, in pipeIn) ([]*Command, *string, []Path
 			out = &s
 		}
 	}
-	return cmds, out, listRoots(main)
+	roots := listRoots(main)
+	if psFilters[main.Program] {
+		// A filter hands on what it is given: Get-ChildItem X -Recurse |
+		// Where-Object { ... } | Remove-Item deletes items X lists. That
+		// some are dropped is unknown here, so all are counted.
+		roots = in.roots
+		if out == nil {
+			out = in.text
+		}
+	}
+	return cmds, out, roots
 }
 
 // join appends a token written against the previous one to its word.
@@ -768,6 +778,9 @@ func (p *psParser) exprWord(toks []psTok) word {
 	i := 0
 	var cur word
 	typ := ""
+	// item: cur is a piped item ($_ in a pipeline block) or a property of
+	// one, which names a file under the folder the item was listed in.
+	item := false
 	switch t := toks[0]; t.kind {
 	case tType:
 		typ = psType(t.inner)
@@ -777,6 +790,15 @@ func (p *psParser) exprWord(toks []psTok) word {
 		name := strings.ToLower(t.inner)
 		if tt, ok := p.st.aliases["\x00type:"+name]; ok {
 			typ = tt
+		}
+		if p.st.item != nil && isItemVar(name) {
+			item = true
+			// Get-ChildItem and Get-Item write FileInfo and DirectoryInfo
+			// objects, so $_.Delete() deletes the item. The rules name the
+			// Delete of both types; either name serves.
+			if typ == "" && (p.st.itemFrom == "get-childitem" || p.st.itemFrom == "get-item") {
+				typ = "system.io.fileinfo"
+			}
 		}
 		cur = p.word(t)
 		i = 1
@@ -808,7 +830,13 @@ func (p *psParser) exprWord(toks []psTok) word {
 				static = false
 			} else {
 				typ = ""
-				cur = word{value: cur.value, raw: cur.raw + t.text, dynamic: true, varEnd: -1, from: cur.from}
+				w := word{value: cur.value, raw: cur.raw + t.text, dynamic: true, varEnd: -1, from: cur.from}
+				if item {
+					// $_.FullName is taken to name the item itself: the folder
+					// it was listed in is the part known, and gives its zone.
+					w.prefix = cur.prefix
+				}
+				cur = w
 				static = false
 			}
 			i++
@@ -837,7 +865,7 @@ func (p *psParser) exprWord(toks []psTok) word {
 		} else {
 			typ = ""
 		}
-		static = false
+		static, item = false, false
 		i += 2
 	}
 	// "a" + "b" builds a string.
@@ -980,6 +1008,11 @@ func (p *psParser) word(t psTok) word {
 		w.raw, w.quoted = t.text, true
 		return w
 	case tVar:
+		if p.st.item != nil && isItemVar(t.inner) {
+			w := *p.st.item
+			w.raw = t.text
+			return w
+		}
 		if v, ok := p.variable(t.inner); ok {
 			return word{value: v, raw: t.text, prefix: v, varEnd: len(v)}
 		}
@@ -1128,6 +1161,10 @@ var psEnv = map[string]string{"userprofile": "USERPROFILE", "home": "HOME", "app
 	"localappdata": "LOCALAPPDATA", "temp": "TEMP", "tmp": "TMP", "programdata": "PROGRAMDATA",
 	"windir": "WINDIR", "systemroot": "WINDIR", "programfiles": "PROGRAMFILES", "username": "USER",
 	"allusersprofile": "PROGRAMDATA", "public": "PUBLIC"}
+
+// isItemVar reports whether a variable is $_ or $PSItem, the item a
+// pipeline block runs for.
+func isItemVar(name string) bool { return name == "_" || strings.EqualFold(name, "psitem") }
 
 // variable resolves $name: one assigned literally earlier, $HOME, $PWD, a
 // well-known $env: variable, $true/$false/$null.
