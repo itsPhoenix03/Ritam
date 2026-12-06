@@ -21,10 +21,11 @@
 #     project that lists agents.lead with only `model:` gets an agent with
 #     no type, role or executable from the global file, so repeat every
 #     field you need. Agents the project does not list are kept.
-# A project's files may tighten anything but not loosen limits, choose the
-# programs run or their arguments, give agents write access, switch the mock
-# agents off, or change backups or the proxy; what they ask for beyond that
-# is held back and you are told at start.
+# A project's files may tighten anything but not loosen limits (the idle
+# timeout and the rate-limit wait included), choose the programs run or their
+# arguments, give agents write access, switch the mock agents off, keep tasks
+# only in memory, or change backups or the proxy; what they ask for beyond
+# that is held back and you are told at start.
 #
 # Keys are read exactly as written here, capitals included: a key ritam does
 # not know (maxDailyCostUsd for maxDailyCostUSD) stops it starting, with the
@@ -118,7 +119,8 @@ orchestrator:
 # sqlite (default): the project's own database, .ritam/ritam.db in its hidden
 #   folder; tasks survive a restart, so a completed task can still be
 #   followed up next session.
-# memory: everything is lost when ritam exits.
+# memory: everything is lost when ritam exits, with no backups and no lock.
+#   A project's own settings may not choose it when yours keep tasks on disk.
 # Only one ritam may use a project's database at a time.
 storage:
   backend: sqlite

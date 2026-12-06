@@ -26,8 +26,11 @@ import (
 //   - point the workspace, the log, the database or the sessions outside
 //     the project folder, turn read confinement off, or allow a global
 //     workspace;
-//   - loosen a limit: spending, messages, duration, timeouts, or the human's
-//     sign-off on a final decision;
+//   - loosen a limit: spending, messages, duration, timeouts (the idle
+//     pause and the rate-limit wait among them), or the human's sign-off on
+//     a final decision;
+//   - drop a provider the global settings configure, or keep the tasks only
+//     in memory (lost at exit, with no backups and no lock);
 //   - touch the backups (they act on every project's, in the app home) or
 //     the proxy.
 //
@@ -52,6 +55,19 @@ func (c *Config) RestrictProject(global *Config, root string) (held []string) {
 		return kept
 	}
 
+	if c.Providers == nil {
+		c.Providers = map[string]ProviderConfig{}
+	}
+	// A provider the global settings configure stays configured: without
+	// its entry its agents may write and run the default executable. The
+	// loader already keeps a null `providers:` from dropping them; this does
+	// not rely on how the files were decoded.
+	for name, g := range global.Providers {
+		if _, ok := c.Providers[name]; !ok {
+			hold("providers." + name)
+			c.Providers[name] = g
+		}
+	}
 	for name, p := range c.Providers {
 		g := global.Providers[name]
 		if executableOr(p.Executable, name) != executableOr(g.Executable, name) {
@@ -70,6 +86,10 @@ func (c *Config) RestrictProject(global *Config, root string) (held []string) {
 		if ceiling := orDuration(g.WriteResponseTimeout, defaultWriteResponseTimeout); p.WriteResponseTimeout > ceiling {
 			hold("providers." + name + ".writeResponseTimeout")
 			p.WriteResponseTimeout = ceiling
+		}
+		if ceiling := orDuration(g.StartupTimeout, DefaultStartupTimeout); p.StartupTimeout > ceiling {
+			hold("providers." + name + ".startupTimeout")
+			p.StartupTimeout = ceiling
 		}
 		c.Providers[name] = p
 	}
@@ -98,6 +118,10 @@ func (c *Config) RestrictProject(global *Config, root string) (held []string) {
 		if ceiling := orDuration(g.WriteResponseTimeout, defaultWriteResponseTimeout); a.WriteResponseTimeout > ceiling {
 			hold("agents." + name + ".writeResponseTimeout")
 			a.WriteResponseTimeout = ceiling
+		}
+		if ceiling := orDuration(g.StartupTimeout, DefaultStartupTimeout); a.StartupTimeout > ceiling {
+			hold("agents." + name + ".startupTimeout")
+			a.StartupTimeout = ceiling
 		}
 		c.Agents[name] = a
 	}
@@ -145,6 +169,19 @@ func (c *Config) RestrictProject(global *Config, root string) (held []string) {
 		hold("orchestrator.maxTaskDuration")
 		o.MaxTaskDuration = t
 	}
+	// Zero means the built-in default for these two, not "no limit". A
+	// longer idle timeout keeps a hung agent's task running; a longer
+	// rate-limit wait sits out a usage limit that resets in days instead of
+	// pausing the task and saying so.
+	wait := func(name string, v *time.Duration, trusted, builtin time.Duration) {
+		ceiling := orDuration(trusted, builtin)
+		if orDuration(*v, builtin) > ceiling {
+			hold("orchestrator." + name)
+			*v = ceiling
+		}
+	}
+	wait("idleTimeout", &o.IdleTimeout, g.IdleTimeout, DefaultIdleTimeout)
+	wait("maxRateLimitWait", &o.MaxRateLimitWait, g.MaxRateLimitWait, DefaultRateLimitWait)
 	if t := tighterInt64(o.MaxTaskTokens, g.MaxTaskTokens); t != o.MaxTaskTokens {
 		hold("orchestrator.maxTaskTokens")
 		o.MaxTaskTokens = t
@@ -213,6 +250,15 @@ func (c *Config) RestrictProject(global *Config, root string) (held []string) {
 	if c.Backups != global.Backups {
 		hold("backups")
 		c.Backups = global.Backups
+	}
+	// A project may not keep its tasks only in memory when the user keeps
+	// them on disk: they would be lost at exit, with no backups and no lock
+	// against a second ritam driving the same agent sessions. openStorage
+	// reads an empty backend as memory too.
+	inMemory := func(backend string) bool { return backend == "" || backend == "memory" }
+	if inMemory(c.Storage.Backend) && !inMemory(global.Storage.Backend) {
+		hold("storage.backend")
+		c.Storage.Backend = global.Storage.Backend
 	}
 	if c.Proxy != global.Proxy {
 		hold("proxy")

@@ -186,3 +186,36 @@ func TestAnApprovalSurvivesARestart(t *testing.T) {
 		}
 	}
 }
+
+// TestNullProvidersThroughStartUp: a cloned project's ritam.yaml holding
+// `providers:` with no value dropped every provider the global settings
+// configured, so a provider the user made read-only could write again. The
+// same through the real start-up path, with the other two waits the project
+// could lengthen.
+func TestNullProvidersThroughStartUp(t *testing.T) {
+	home, project := inProject(t)
+	writeGlobal(t, home, "providers:\n  codex:\n    allowWrites: false\n")
+	if err := os.WriteFile(filepath.Join(project, brand.ConfigFile()),
+		[]byte("providers:\norchestrator: {idleTimeout: 720h, maxRateLimitWait: 720h}\nstorage: {backend: memory}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, pl, err := prepare("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Providers["codex"].MayWrite() {
+		t.Error("codex stays read-only")
+	}
+	if o := cfg.Orchestrator; o.IdleTimeout != config.DefaultIdleTimeout || o.MaxRateLimitWait != config.DefaultRateLimitWait {
+		t.Errorf("the waits are held to the defaults: idle %v, wait %v", o.IdleTimeout, o.MaxRateLimitWait)
+	}
+	if cfg.Storage.Backend != "sqlite" {
+		t.Errorf("the tasks stay on disk: %q", cfg.Storage.Backend)
+	}
+	notice := strings.Join(pl.notices, "\n")
+	for _, name := range []string{"orchestrator.idleTimeout", "orchestrator.maxRateLimitWait", "storage.backend"} {
+		if !strings.Contains(notice, name) {
+			t.Errorf("the start-up notice names %s: %q", name, notice)
+		}
+	}
+}

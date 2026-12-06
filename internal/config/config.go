@@ -315,9 +315,9 @@ type SessionsConfig struct {
 func Default() *Config {
 	return &Config{
 		Providers: map[string]ProviderConfig{
-			"claude-code": {Executable: "claude", StartupTimeout: 30 * time.Second,
+			"claude-code": {Executable: "claude", StartupTimeout: DefaultStartupTimeout,
 				ResponseTimeout: DefaultResponseTimeout, WriteResponseTimeout: DefaultWriteResponseTimeout},
-			"codex": {Executable: "codex", StartupTimeout: 30 * time.Second,
+			"codex": {Executable: "codex", StartupTimeout: DefaultStartupTimeout,
 				ResponseTimeout: DefaultResponseTimeout, WriteResponseTimeout: DefaultWriteResponseTimeout},
 		},
 		Orchestrator: OrchestratorConfig{
@@ -331,8 +331,8 @@ func Default() *Config {
 			MaxTaskTokens:         5_000_000,
 			MaxDailyCostUSD:       50,
 			MaxDailyTokens:        25_000_000,
-			IdleTimeout:           60 * time.Second,
-			MaxRateLimitWait:      2 * time.Minute,
+			IdleTimeout:           DefaultIdleTimeout,
+			MaxRateLimitWait:      DefaultRateLimitWait,
 		},
 		Knowledge: KnowledgeConfig{Backend: "memory"},
 		Proxy:     ProxyConfig{Enabled: false, Host: "127.0.0.1", Port: 8787},
@@ -395,6 +395,12 @@ func (c *Config) overlay(path string) error {
 	if err := decodeStrict(path, data, c); err != nil {
 		return err
 	}
+	// `providers:` with no value decodes to a nil map, dropping every
+	// provider set so far. A layer changes providers field by field; it
+	// never drops them all.
+	if c.Providers == nil {
+		c.Providers = before
+	}
 	// A map entry is decoded whole, so a provider the file mentions would
 	// lose the fields it leaves out; merge those back. The file's keys were
 	// checked above; this pass reads only its providers.
@@ -437,6 +443,14 @@ func (c *Config) overlay(path string) error {
 const (
 	DefaultResponseTimeout      = 5 * time.Minute
 	DefaultWriteResponseTimeout = 20 * time.Minute
+)
+
+// The waits used when nothing sets one. Zero means these, not "no limit":
+// the orchestrator falls back to the same idle timeout and rate-limit wait.
+const (
+	DefaultIdleTimeout    = 60 * time.Second
+	DefaultRateLimitWait  = 2 * time.Minute
+	DefaultStartupTimeout = 30 * time.Second
 )
 
 // TurnTimeout is how long one turn of the agent may take: its write timeout

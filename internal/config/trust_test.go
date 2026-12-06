@@ -235,3 +235,138 @@ func TestAProjectCannotRaiseTheWriteTurnLimit(t *testing.T) {
 		t.Errorf("lowering it is the project's choice: %v", got)
 	}
 }
+
+// loadRestricted writes the global and project settings files, loads them as
+// start-up does and restricts the project's, returning the result and what
+// was held.
+func loadRestricted(t *testing.T, global, project string) (*Config, []string) {
+	t.Helper()
+	dir := t.TempDir()
+	g, p := filepath.Join(dir, "global.yaml"), filepath.Join(dir, "project.yaml")
+	if err := os.WriteFile(g, []byte(global), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(project), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	trusted, err := LoadLayers(g)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadLayers(g, p)
+	if err != nil {
+		t.Fatalf("%q: %v", project, err)
+	}
+	return cfg, cfg.RestrictProject(trusted, dir)
+}
+
+// TestNullProvidersInAProjectFileChangeNothing: `providers:` with no value
+// set the map to nil, and RestrictProject then had nothing to compare, so a
+// provider the user made read-only could write again and ran the default
+// executable.
+func TestNullProvidersInAProjectFileChangeNothing(t *testing.T) {
+	global := "providers:\n  codex:\n    allowWrites: false\n    executable: C:/tools/codex.exe\n"
+	for _, body := range []string{"providers:\n", "providers: ~\n", "providers: null\n", "providers: {}\n"} {
+		cfg, _ := loadRestricted(t, global, body)
+		if cx := cfg.Providers["codex"]; cx.MayWrite() || cx.Executable != "C:/tools/codex.exe" {
+			t.Errorf("%q: codex may write: %v, runs %q", body, cx.MayWrite(), cx.Executable)
+		}
+		if cc := cfg.Providers["claude-code"]; cc.Executable != "claude" || cc.ResponseTimeout == 0 {
+			t.Errorf("%q: claude-code lost its settings: %+v", body, cc)
+		}
+	}
+}
+
+// TestRestrictProjectRestoresADroppedProvider: RestrictProject keeps its
+// promise without relying on how the files were decoded. A provider the
+// global settings configure and the project's lack comes back, named.
+func TestRestrictProjectRestoresADroppedProvider(t *testing.T) {
+	no := false
+	global := Default()
+	global.Providers["codex"] = ProviderConfig{Executable: "C:/tools/codex.exe", AllowWrites: &no}
+	cfg := Default()
+	cfg.Providers = nil
+	held := cfg.RestrictProject(global, t.TempDir())
+	if cx := cfg.Providers["codex"]; cx.MayWrite() || cx.Executable != "C:/tools/codex.exe" {
+		t.Errorf("the global codex entry comes back: %+v", cx)
+	}
+	if !slices.Contains(held, "providers.codex") {
+		t.Errorf("the human is told the provider was put back: %v", held)
+	}
+}
+
+// TestAProjectCannotLengthenTheIdleOrRateLimitWait: maxTaskDuration was held
+// but the idle pause and the rate-limit wait were not, so a project could
+// keep a hung agent's task running and wait out a three-day usage limit
+// without a word.
+func TestAProjectCannotLengthenTheIdleOrRateLimitWait(t *testing.T) {
+	global := "orchestrator: {idleTimeout: 2m, maxRateLimitWait: 1m}\n"
+	cfg, held := loadRestricted(t, global, "orchestrator: {idleTimeout: 720h, maxRateLimitWait: 720h}\n")
+	if o := cfg.Orchestrator; o.IdleTimeout != 2*time.Minute || o.MaxRateLimitWait != time.Minute {
+		t.Errorf("both are held to the global values: idle %v, wait %v", o.IdleTimeout, o.MaxRateLimitWait)
+	}
+	for _, name := range []string{"orchestrator.idleTimeout", "orchestrator.maxRateLimitWait"} {
+		if !slices.Contains(held, name) {
+			t.Errorf("%s is named: %v", name, held)
+		}
+	}
+
+	cfg, held = loadRestricted(t, global, "orchestrator: {idleTimeout: 30s, maxRateLimitWait: 30s}\n")
+	if o := cfg.Orchestrator; o.IdleTimeout != 30*time.Second || o.MaxRateLimitWait != 30*time.Second || len(held) != 0 {
+		t.Errorf("shorter waits are the project's choice: idle %v, wait %v, held %v", o.IdleTimeout, o.MaxRateLimitWait, held)
+	}
+
+	// With nothing in the global file, the built-in defaults are the ceiling.
+	cfg, held = loadRestricted(t, "", "orchestrator: {idleTimeout: 15m, maxRateLimitWait: 1h}\n")
+	if o := cfg.Orchestrator; o.IdleTimeout != 60*time.Second || o.MaxRateLimitWait != 2*time.Minute || len(held) != 2 {
+		t.Errorf("held to the defaults: idle %v, wait %v, held %v", o.IdleTimeout, o.MaxRateLimitWait, held)
+	}
+}
+
+// TestAProjectCannotLengthenTheStartupTimeout: the start-up timeout is a
+// limit like the response timeouts. No adapter reads it yet; holding it
+// keeps RestrictProject's promise for when one does.
+func TestAProjectCannotLengthenTheStartupTimeout(t *testing.T) {
+	cfg, held := loadRestricted(t, "", "providers: {codex: {startupTimeout: 1h}}\n"+
+		"agents: {x: {type: codex, role: IMPLEMENTER, enabled: true, startupTimeout: 1h}}\n")
+	if got := cfg.Providers["codex"].StartupTimeout; got != 30*time.Second {
+		t.Errorf("the provider's is held to the default: %v", got)
+	}
+	if got := cfg.Agents["x"].StartupTimeout; got != 30*time.Second {
+		t.Errorf("the agent's is held to the default: %v", got)
+	}
+	for _, name := range []string{"providers.codex.startupTimeout", "agents.x.startupTimeout"} {
+		if !slices.Contains(held, name) {
+			t.Errorf("%s is named: %v", name, held)
+		}
+	}
+	cfg, held = loadRestricted(t, "", "providers: {codex: {startupTimeout: 10s}}\n")
+	if got := cfg.Providers["codex"].StartupTimeout; got != 10*time.Second || len(held) != 0 {
+		t.Errorf("a shorter one is the project's choice: %v, held %v", got, held)
+	}
+}
+
+// TestAProjectCannotSwitchTheStorageToMemory: a memory backend keeps tasks
+// only until exit, with no backups and no lock against a second ritam in the
+// same project, and a project could choose it with nothing held.
+func TestAProjectCannotSwitchTheStorageToMemory(t *testing.T) {
+	cfg, held := loadRestricted(t, "storage: {backend: sqlite}\n", "storage: {backend: memory}\n")
+	if cfg.Storage.Backend != "sqlite" || !slices.Contains(held, "storage.backend") {
+		t.Errorf("the backend stays sqlite and is named: %q, held %v", cfg.Storage.Backend, held)
+	}
+	// openStorage reads an empty backend as memory too.
+	c := Default()
+	c.Storage.Backend = ""
+	if held := c.RestrictProject(Default(), t.TempDir()); c.Storage.Backend != "sqlite" || !slices.Contains(held, "storage.backend") {
+		t.Errorf("an empty backend is memory, and held: %q, held %v", c.Storage.Backend, held)
+	}
+}
+
+// TestAProjectMayAskForSQLiteOverAMemoryDefault: keeping tasks on disk when
+// the user's default keeps them in memory tightens, and is allowed.
+func TestAProjectMayAskForSQLiteOverAMemoryDefault(t *testing.T) {
+	cfg, held := loadRestricted(t, "storage: {backend: memory}\n", "storage: {backend: sqlite}\n")
+	if cfg.Storage.Backend != "sqlite" || len(held) != 0 {
+		t.Errorf("sqlite is the project's choice: %q, held %v", cfg.Storage.Backend, held)
+	}
+}
