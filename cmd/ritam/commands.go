@@ -372,6 +372,11 @@ func cmdConfig(args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	// The approvals decide which of the project's hooks run, as at start-up;
+	// without them every approved hook would be listed as held back.
+	if msg := trustHooks(all, pl.home, root); msg != "" {
+		fmt.Fprintf(out, "note: %s\n\n", msg)
+	}
 	held := all.RestrictProject(global, root)
 
 	adjusted := map[string]string{}

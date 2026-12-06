@@ -114,12 +114,9 @@ func prepare(configPath string) (*config.Config, place, error) {
 		return nil, pl, err
 	}
 	// A project's review hooks run only once approved on this machine.
-	approvals, err := config.LoadHookApprovals(filepath.Join(home.Root, config.HookApprovalsFile))
-	if err != nil {
-		pl.notices = append(pl.notices, fmt.Sprintf("the review's hook approvals could not be read (%v): this project's hooks are held", err))
-		approvals = config.HookApprovals{}
+	if msg := trustHooks(cfg, home, root); msg != "" {
+		pl.notices = append(pl.notices, msg)
 	}
-	cfg.Runtime.HookApproved, cfg.Runtime.HookRoot = approvals.Approved, root
 	if msg := config.HeldNotice(cfg.RestrictProject(global, root), home.ConfigPath()); msg != "" {
 		pl.notices = append(pl.notices, msg)
 	}
@@ -149,6 +146,20 @@ func prepare(configPath string) (*config.Config, place, error) {
 	return cfg, pl, nil
 }
 
+// trustHooks tells cfg which of the project's review hooks the human
+// approved on this machine, for RestrictProject to decide which run.
+// prepare and `config check` both call it, so the two cannot disagree. An
+// approvals file that cannot be read approves none, and the notice says so.
+func trustHooks(cfg *config.Config, home layout.Home, root string) (notice string) {
+	approvals, err := config.LoadHookApprovals(filepath.Join(home.Root, config.HookApprovalsFile))
+	if err != nil {
+		notice = fmt.Sprintf("the review's hook approvals could not be read (%v): this project's hooks are held", err)
+		approvals = config.HookApprovals{}
+	}
+	cfg.Runtime.HookApproved, cfg.Runtime.HookRoot = approvals.Approved, root
+	return notice
+}
+
 // resolveWorkspace settles the workspace's root (relative to the project)
 // and ritam's own folder, and resolves it.
 func resolveWorkspace(cfg *config.Config, root string, home layout.Home) (config.Workspace, error) {
@@ -163,21 +174,16 @@ func resolveWorkspace(cfg *config.Config, root string, home layout.Home) (config
 }
 
 // place points the run's files at the app home and the project. A path a
-// settings file gives explicitly is kept, relative to the project.
+// settings file gives explicitly is kept, relative to the project. It sets
+// the paths only: cfg.Runtime already holds what RestrictProject decided
+// about the project's hooks, which replacing the struct would drop.
 func (pl *place) place(cfg *config.Config, root string) {
 	h, p := pl.home, pl.proj
-	cfg.Runtime = config.Runtime{
-		HomeDir:       h.Root,
-		ModelsFile:    h.ModelsFile(),
-		OwnWorkspace:  h.OwnWorkspace(),
-		ProjectID:     p.ID,
-		ProjectName:   p.Name,
-		BackupDir:     h.BackupDir(p),
-		ScratchDir:    p.TmpDir(),
-		TeamFile:      p.TeamFile(),
-		ProjectConfig: p.ConfigPath(),
-		CanaryDir:     h.CanaryDir(),
-	}
+	rt := &cfg.Runtime
+	rt.HomeDir, rt.ModelsFile, rt.OwnWorkspace = h.Root, h.ModelsFile(), h.OwnWorkspace()
+	rt.ProjectID, rt.ProjectName = p.ID, p.Name
+	rt.BackupDir, rt.ScratchDir, rt.TeamFile = h.BackupDir(p), p.TmpDir(), p.TeamFile()
+	rt.ProjectConfig, rt.CanaryDir = p.ConfigPath(), h.CanaryDir()
 	set := func(field *string, fallback string) {
 		switch {
 		case *field == "":

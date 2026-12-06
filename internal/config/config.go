@@ -174,6 +174,13 @@ type BackupConfig struct {
 // Runtime is where this run keeps its files, worked out at start from the
 // app home and the project (see package layout). It is never read from or
 // written to a settings file.
+//
+// It also carries the trust decisions start-up makes: HookApproved and
+// HookRoot are set before RestrictProject, which fills in HeldHooks and
+// ProjectHooks. The later start-up steps set their own fields one by one
+// and never assign the struct whole, which would drop those decisions: an
+// approved hook would then run without its fingerprint check and with its
+// script unprotected.
 type Runtime struct {
 	// HomeDir is the app home; empty in tests and wherever no home is used.
 	HomeDir string
