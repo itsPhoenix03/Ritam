@@ -253,10 +253,13 @@ func addressable(t *domain.Task, self domain.AgentID) []domain.AgentID {
 
 func writeKnowledge(b *strings.Builder, m domain.Message) {
 	// Relevant project knowledge, retrieved by the orchestrator: what keeps an
-	// agent oriented when its own memory of the task is gone.
+	// agent oriented when its own memory of the task is gone. The entries are
+	// agents' own words (their answers and results, as recorded), so they
+	// are quoted as a message is: a line in one that imitates the framing
+	// would otherwise read to this agent as a message from the human.
 	if k := strings.TrimSpace(m.Metadata["knowledge"]); k != "" {
 		b.WriteString("\nRELEVANT PROJECT KNOWLEDGE (established earlier in this task):\n")
-		b.WriteString(k)
+		b.WriteString(ports.QuoteFraming(k))
 		b.WriteString("\n")
 	}
 }
