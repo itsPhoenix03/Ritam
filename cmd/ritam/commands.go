@@ -128,7 +128,7 @@ func cmdBackups(args []string, out io.Writer) error {
 		}
 		fmt.Fprintf(out, "backups of %s, newest first (%s):\n", pl.proj.Name, pl.home.BackupDir(pl.proj))
 		for _, s := range list {
-			fmt.Fprintf(out, "  %s  %-16s %8s  %s\n", s.Taken.Format("2006-01-02 15:04:05"), s.Reason, size(s.Size), filepath.Base(s.Path))
+			fmt.Fprintf(out, "  %s  %-16s %8s  %s\n", s.Taken.Local().Format("2006-01-02 15:04:05"), s.Reason, size(s.Size), filepath.Base(s.Path))
 		}
 	case "now":
 		db, err := openDatabase(cfg)
@@ -231,7 +231,7 @@ func cmdRestore(args []string, out io.Writer) error {
 		}
 		fmt.Fprintf(out, "pick one: `%s restore latest` or `%s restore <file>`\n", brand.Name, brand.Name)
 		for _, s := range list {
-			fmt.Fprintf(out, "  %s  %-16s  %s\n", s.Taken.Format("2006-01-02 15:04:05"), s.Reason, filepath.Base(s.Path))
+			fmt.Fprintf(out, "  %s  %-16s  %s\n", s.Taken.Local().Format("2006-01-02 15:04:05"), s.Reason, filepath.Base(s.Path))
 		}
 		return nil
 	}

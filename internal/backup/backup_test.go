@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -48,7 +49,7 @@ func TestSnapshotsAreTakenOnlyWhenSomethingChanged(t *testing.T) {
 		t.Fatalf("nothing changed, so no snapshot: %q %v", p, err)
 	}
 	addTask(t, db, "one")
-	first, err := m.Snapshot(ctx, "task done")
+	first, err := m.Snapshot(ctx, "task-finished")
 	if err != nil || first == "" {
 		t.Fatalf("a change should be backed up: %q %v", first, err)
 	}
@@ -103,6 +104,149 @@ func TestPruneNeverDeletesTheNewestWhateverKeepSays(t *testing.T) {
 				t.Errorf("only the newest is kept: %+v", list)
 			}
 		})
+	}
+}
+
+// TestSafetySnapshotsSurvivePruning: Prune kept the newest N whatever their
+// reason, so an hour of periodic snapshots removed the safety copies.
+func TestSafetySnapshotsSurvivePruning(t *testing.T) {
+	dir := t.TempDir()
+	names := []string{"20260101-090000.000-before-upgrade-v3", "20260101-091000.000-before-restore",
+		"20260101-092000.000-manual"}
+	for i := 0; i < 7; i++ {
+		names = append(names, fmt.Sprintf("20260101-1%d0000.000-periodic", i))
+	}
+	for _, n := range names {
+		if err := os.WriteFile(filepath.Join(dir, n+suffix), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := Prune(dir, 5); err != nil {
+		t.Fatal(err)
+	}
+	list, _ := List(dir)
+	var reasons []string
+	for _, s := range list {
+		reasons = append(reasons, s.Reason)
+	}
+	for _, want := range []string{"before-upgrade-v3", "before-restore", "manual"} {
+		if !slices.Contains(reasons, want) {
+			t.Errorf("the %s snapshot was pruned: %v", want, reasons)
+		}
+	}
+	if len(list) != 8 {
+		t.Errorf("5 periodic and 3 safety snapshots are kept: %v", reasons)
+	}
+}
+
+// TestPruneKeepsKeepPerSafetyClass: a kind of safety copy has keep of its
+// own, and routine snapshots do not count against it.
+func TestPruneKeepsKeepPerSafetyClass(t *testing.T) {
+	dir := t.TempDir()
+	var names []string
+	for i := range 7 {
+		names = append(names, fmt.Sprintf("20260101-1%d0000.000-manual", i))
+	}
+	names = append(names, "20260102-100000.000-periodic", "20260102-110000.000Z-periodic")
+	for _, n := range names {
+		if err := os.WriteFile(filepath.Join(dir, n+suffix), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := Prune(dir, 5); err != nil {
+		t.Fatal(err)
+	}
+	list, _ := List(dir)
+	var manual []string
+	periodic := 0
+	for _, s := range list {
+		switch s.Reason {
+		case "manual":
+			manual = append(manual, filepath.Base(s.Path))
+		case "periodic":
+			periodic++
+		}
+	}
+	if len(manual) != 5 || manual[4] != "20260101-120000.000-manual"+suffix || periodic != 2 {
+		t.Errorf("the newest five manual and both periodic snapshots are kept: %v, %d periodic", manual, periodic)
+	}
+}
+
+// TestSnapshotClasses: routine snapshots replace each other, every upgrade's
+// copy is one kind, and a reason not known is a kind of its own.
+func TestSnapshotClasses(t *testing.T) {
+	for reason, want := range map[string]string{
+		"periodic": "routine", "task-finished": "routine", "exit": "routine",
+		"before-upgrade-v3": "before-upgrade", "before-upgrade-v12": "before-upgrade",
+		"manual": "manual", "before-restore": "before-restore", "task-done": "task-done",
+	} {
+		if got := class(reason); got != want {
+			t.Errorf("class(%q) = %q, want %q", reason, got, want)
+		}
+	}
+}
+
+// TestNewSnapshotsAreNamedInUTC: a name in local time repeats an hour when
+// the clocks go back.
+func TestNewSnapshotsAreNamedInUTC(t *testing.T) {
+	awayFromUTC(t)
+	dir := t.TempDir()
+	db := openDB(t, filepath.Join(dir, "p.db"))
+	defer db.Close()
+	path, err := Take(context.Background(), db, filepath.Join(dir, "backups"), "manual")
+	if err != nil {
+		t.Fatal(err)
+	}
+	list, _ := List(filepath.Join(dir, "backups"))
+	if len(list) != 1 || list[0].Reason != "manual" {
+		t.Fatalf("the snapshot lists with its reason: %+v", list)
+	}
+	if d := time.Since(list[0].Taken); d < -time.Second || d > time.Second {
+		t.Errorf("the time read back is %v off", d)
+	}
+	if want := list[0].Taken.UTC().Format(stamp) + "Z-manual" + suffix; filepath.Base(path) != want {
+		t.Errorf("name %s, want %s", filepath.Base(path), want)
+	}
+}
+
+// TestOldLocalNamesStillList: names written before, in local time, list and
+// restore as they did.
+func TestOldLocalNamesStillList(t *testing.T) {
+	awayFromUTC(t)
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "20260101-100000.000-before-upgrade-v3"+suffix), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	want := time.Date(2026, 1, 1, 4, 30, 0, 0, time.UTC) // 10:00 at UTC+5:30
+	list, _ := List(dir)
+	if len(list) != 1 || !list[0].Taken.Equal(want) || list[0].Reason != "before-upgrade-v3" {
+		t.Errorf("an old name lists as before: %+v, want %v", list, want)
+	}
+}
+
+// TestSnapshotsListInTimeOrderWhateverTheirNames: names in local time and in
+// UTC do not sort together by name.
+func TestSnapshotsListInTimeOrderWhateverTheirNames(t *testing.T) {
+	awayFromUTC(t)
+	dir := t.TempDir()
+	// 12:00 there is 06:30 UTC: older than 09:00 UTC, though its name sorts
+	// after it.
+	older := filepath.Join(dir, "20260101-120000.000-periodic"+suffix)
+	newer := filepath.Join(dir, "20260101-090000.000Z-periodic"+suffix)
+	for _, p := range []string{older, newer} {
+		if err := os.WriteFile(p, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	list, _ := List(dir)
+	if len(list) != 2 || list[0].Path != newer {
+		t.Errorf("newest first by time: %+v", list)
+	}
+	if err := Prune(dir, 1); err != nil {
+		t.Fatal(err)
+	}
+	if list, _ := List(dir); len(list) != 1 || list[0].Path != newer {
+		t.Errorf("pruning keeps the newest by time: %+v", list)
 	}
 }
 
@@ -305,4 +449,13 @@ func TestAnArchiveRestoresTheProject(t *testing.T) {
 	if tasks, _ := db2.Storage().Tasks.List(ctx); len(tasks) != 1 || tasks[0].Title != "archived" {
 		t.Errorf("the archive should bring back the tasks: %+v", tasks)
 	}
+}
+
+// awayFromUTC sets the local time zone to UTC+5:30 for the test, so a time
+// read or written in the wrong zone shows whatever the machine's own zone
+// is.
+func awayFromUTC(t *testing.T) {
+	saved := time.Local
+	time.Local = time.FixedZone("UTC+5:30", 5*3600+1800)
+	t.Cleanup(func() { time.Local = saved })
 }

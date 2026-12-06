@@ -6,7 +6,8 @@
 // finishes, when the app exits, every so often while work is going on, and
 // before the database is upgraded. A snapshot is skipped when nothing has
 // changed since the last one, so an idle project costs nothing, and only the
-// newest few are kept.
+// newest few routine ones, and of each kind of safety copy, are kept (see
+// Prune).
 //
 // Snapshots are taken with SQLite's VACUUM INTO, never by copying the file:
 // a copy of a live database misses whatever is still in its write-ahead log.
@@ -34,8 +35,10 @@ import (
 // suffix ends every snapshot's file name.
 const suffix = ".db.gz"
 
-// stamp is the time format that starts a snapshot's name, so names sort in
-// time order.
+// stamp is the time format that starts a snapshot's name. Names are written
+// in UTC with a Z after the stamp, so the clocks going back cannot make an
+// hour of names repeat; names without the Z, written before, are in local
+// time.
 const stamp = "20060102-150405.000"
 
 // Manager takes and prunes one project's snapshots.
@@ -50,7 +53,7 @@ type Manager struct {
 }
 
 // New makes a manager writing to dir and keeping the newest keep snapshots
-// (at least one).
+// of each class (at least one; see Prune).
 func New(db *storage.SQLite, dir string, keep int, log *logging.Logger) *Manager {
 	if keep < 1 {
 		keep = 1
@@ -118,7 +121,7 @@ func Take(ctx context.Context, db *storage.SQLite, dir, reason string) (string, 
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", fmt.Errorf("backup: %w", err)
 	}
-	name := time.Now().Format(stamp) + "-" + cleanReason(reason)
+	name := time.Now().UTC().Format(stamp) + "Z-" + cleanReason(reason)
 	raw := filepath.Join(dir, "."+name+".db.tmp")
 	_ = os.Remove(raw)
 	if err := db.Snapshot(ctx, raw); err != nil {
@@ -152,11 +155,11 @@ func List(dir string) ([]Snapshot, error) {
 	var out []Snapshot
 	for _, e := range entries {
 		name := e.Name()
-		if e.IsDir() || !strings.HasSuffix(name, suffix) || len(name) < len(stamp) {
+		if e.IsDir() || !strings.HasSuffix(name, suffix) {
 			continue
 		}
-		taken, err := time.ParseInLocation(stamp, name[:len(stamp)], time.Local)
-		if err != nil {
+		taken, rest, ok := parseName(name)
+		if !ok {
 			continue
 		}
 		info, _ := e.Info()
@@ -164,11 +167,35 @@ func List(dir string) ([]Snapshot, error) {
 		if info != nil {
 			size = info.Size()
 		}
-		reason := strings.TrimSuffix(strings.TrimPrefix(name[len(stamp):], "-"), suffix)
+		reason := strings.TrimSuffix(strings.TrimPrefix(rest, "-"), suffix)
 		out = append(out, Snapshot{Path: filepath.Join(dir, name), Taken: taken, Reason: reason, Size: size})
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Path > out[j].Path })
+	// In time order: names in local time and in UTC do not sort together.
+	sort.Slice(out, func(i, j int) bool {
+		if !out[i].Taken.Equal(out[j].Taken) {
+			return out[i].Taken.After(out[j].Taken)
+		}
+		return out[i].Path > out[j].Path
+	})
 	return out, nil
+}
+
+// parseName reads the time a snapshot's name starts with, and what follows
+// it: in UTC when a Z follows the stamp, else in local time, as names were
+// written before.
+func parseName(name string) (taken time.Time, rest string, ok bool) {
+	if len(name) < len(stamp) {
+		return time.Time{}, "", false
+	}
+	head, rest := name[:len(stamp)], name[len(stamp):]
+	var err error
+	if after, utc := strings.CutPrefix(rest, "Z"); utc {
+		taken, err = time.Parse(stamp, head)
+		rest = after
+	} else {
+		taken, err = time.ParseInLocation(stamp, head, time.Local)
+	}
+	return taken, rest, err == nil
 }
 
 // BeforeRestore is the reason of the copy a restore keeps of what it
@@ -187,22 +214,41 @@ func Latest(list []Snapshot) (Snapshot, bool) {
 	return Snapshot{}, false
 }
 
-// Prune deletes all but the newest keep snapshots in dir, and never the ones
-// named in spare. The newest is always kept, whatever keep says: a keep of 0
-// or less, from a bad setting, would otherwise delete every backup, the one
-// just taken included.
+// class groups snapshots for pruning. Routine ones (on a timer, when a task
+// finishes, at exit) replace each other; each kind of safety copy (manual,
+// before a restore, before an upgrade) is counted apart, so routine
+// snapshots never push one out. A reason not known here counts as its own
+// class: unknown means keep.
+func class(reason string) string {
+	switch {
+	case reason == "periodic", reason == "task-finished", reason == "exit":
+		return "routine"
+	case strings.HasPrefix(reason, "before-upgrade"):
+		return "before-upgrade"
+	}
+	return reason
+}
+
+// Prune deletes the snapshots in dir that have keep newer ones of their
+// class (see class), never the ones named in spare. The newest of each
+// class is always kept, whatever keep says: a keep of 0 or less, from a bad
+// setting, would otherwise delete every backup, the one just taken included.
 func Prune(dir string, keep int, spare ...string) error {
 	keep = max(keep, 1)
 	list, err := List(dir)
 	if err != nil {
 		return err
 	}
+	newer := map[string]int{}
 	var errs []error
-	for i := keep; i < len(list); i++ {
-		if slices.ContainsFunc(spare, func(p string) bool { return samePath(p, list[i].Path) }) {
+	for _, s := range list {
+		c := class(s.Reason)
+		n := newer[c]
+		newer[c]++
+		if n < keep || slices.ContainsFunc(spare, func(p string) bool { return samePath(p, s.Path) }) {
 			continue
 		}
-		if err := os.Remove(list[i].Path); err != nil {
+		if err := os.Remove(s.Path); err != nil {
 			errs = append(errs, err)
 		}
 	}

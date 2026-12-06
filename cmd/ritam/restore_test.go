@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"ritam/internal/backup"
 	"ritam/internal/brand"
@@ -279,6 +280,44 @@ func TestTheOfferToRestoreNamesTheBackupRestoreLatestPicks(t *testing.T) {
 	notices := strings.Join(pl.notices, "\n")
 	if !strings.Contains(notices, "2026-01-01 10:00") || strings.Contains(notices, "2026-01-02") {
 		t.Errorf("the offer names the backup `restore latest` picks: %v", pl.notices)
+	}
+}
+
+// TestBackupTimesAreShownInLocalTime: snapshots are named in UTC, and every
+// place that shows one gives its time in the human's own.
+func TestBackupTimesAreShownInLocalTime(t *testing.T) {
+	saved := time.Local
+	time.Local = time.FixedZone("UTC+5:30", 5*3600+1800)
+	t.Cleanup(func() { time.Local = saved })
+	_, project := inProject(t)
+	_, pl, err := prepare("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := pl.home.BackupDir(pl.proj)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "20260101-090000.000Z-manual.db.gz"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"backups", "list"}, {"restore"}} {
+		var out bytes.Buffer
+		if _, err := runCommand(args, &out); err != nil {
+			t.Fatalf("%v: %v", args, err)
+		}
+		if !strings.Contains(out.String(), "2026-01-01 14:30:00") {
+			t.Errorf("%v shows the time in local time:\n%s", args, out.String())
+		}
+	}
+	if err := os.RemoveAll(filepath.Join(project, brand.HiddenDir())); err != nil {
+		t.Fatal(err)
+	}
+	if _, pl, err = prepare(""); err != nil {
+		t.Fatal(err)
+	}
+	if notices := strings.Join(pl.notices, "\n"); !strings.Contains(notices, "2026-01-01 14:30") {
+		t.Errorf("the offer to restore shows the time in local time: %v", pl.notices)
 	}
 }
 

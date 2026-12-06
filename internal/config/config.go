@@ -153,7 +153,8 @@ type StorageConfig struct {
 type BackupConfig struct {
 	// Enabled turns backups on (the default).
 	Enabled bool `yaml:"enabled"`
-	// Keep is how many snapshots are kept per project, at least one.
+	// Keep is how many routine snapshots are kept per project, and how many
+	// of each kind of safety copy, at least one (see backup.Prune).
 	Keep int `yaml:"keep"`
 	// Interval is how often a snapshot is taken while work is going on.
 	// Nothing is written while the project is idle. 0 turns the periodic

@@ -281,7 +281,7 @@ func (pl *place) offerRestore() []string {
 	}
 	return []string{fmt.Sprintf("this project's %s folder was missing; a backup from %s exists. "+
 		"Quit and run `%s restore latest` to bring its tasks back.",
-		brand.HiddenDir(), s.Taken.Format("2006-01-02 15:04"), brand.Name)}
+		brand.HiddenDir(), s.Taken.Local().Format("2006-01-02 15:04"), brand.Name)}
 }
 
 // handleMissing applies the backups setting to projects whose folder is
