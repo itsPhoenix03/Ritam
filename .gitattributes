@@ -1,0 +1,4 @@
+# Text files are LF in the repository and in every checkout, whatever
+# core.autocrlf says, so gofmt, golden files and diffs see the same bytes
+# on every machine. Git detects binary files itself (text=auto).
+* text=auto eol=lf
