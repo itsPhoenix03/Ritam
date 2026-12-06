@@ -14,3 +14,7 @@
 
 # Local configuration (copy ritam.example.yaml to ritam.yaml)
 ritam.yaml
+
+# Editor settings and local scratch folders
+.vscode/
+.test_/
