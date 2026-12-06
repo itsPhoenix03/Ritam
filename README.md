@@ -419,13 +419,13 @@ An agent working on its turn has a `thinking…` entry in the conversation; the 
 ```yaml
 providers:
   claude-code:
-    executable: claude         # on PATH, or an absolute path
+    executable: claude         # on PATH, or a path: the program or its shim
     responseTimeout: 5m        # one turn of a read-only agent
     writeResponseTimeout: 20m  # one turn of an agent that may write or run commands
     allowWrites: true          # false: this provider's agents are read-only
     allowedCommands: []        # extra commands, besides access.commands
   codex:
-    executable: codex
+    executable: codex          # the same
 ```
 
 Both entries are optional. The team is recruited in the TUI and kept in `.ritam/team.json`; an older `agents:` section still loads. No API key is read from the settings, the environment or anywhere else by ritam: the CLIs use their own logins.
@@ -556,4 +556,4 @@ ritam.example.yaml        example settings
 - **Local-first.** No cloud services are used or assumed, other than the ones the agent CLIs themselves call. Settings are local YAML files; there is no remote config source.
 - **No database server.** SQLite, embedded and file-based (pure Go, no cgo).
 - **No credentials in configuration.** Claude Code and Codex authenticate through their own CLI logins; neither the settings nor the proxy carry API keys.
-- **Windows is the primary target.** Executables are resolved on `PATH` (Windows commonly uses shims), prompts go on stdin because `.cmd` shims re-parse the command line, and a turn's whole process tree is killed when it is stopped.
+- **Windows is the primary target.** Executables are resolved on `PATH`. A `.cmd` shim that npm wrote is resolved to the program it starts, which gets ritam's arguments unchanged; any other `.cmd` or `.bat` runs through cmd.exe with a command line ritam builds, and an argument holding `"`, `%`, `!` or a line break is refused for it. Prompts go on stdin. Every program ritam starts (an agent's turn, a model check, the canary, a review hook) runs in a job object, so whatever it started is ended with it.

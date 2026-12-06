@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 )
@@ -268,52 +267,6 @@ func TestATimedOutTurnIsStillATimeout(t *testing.T) {
 	}
 }
 
-// TestACleanExitAfterTheDeadlineIsNotATimeout: a CLI that exited 0 by itself
-// finished its turn, even when the clock ran out while its output was being
-// drained; one that had not exited 0 by then timed out. A clean exit also
-// wins over a cancel, as it always has.
-func TestACleanExitAfterTheDeadlineIsNotATimeout(t *testing.T) {
-	exe, err := os.Executable()
-	if err != nil {
-		t.Skipf("cannot locate the test binary: %v", err)
-	}
-	exited := func(mode string) *os.ProcessState {
-		c := exec.Command(exe, "-test.run=TestHelperHandshake", "--", mode)
-		c.Env = append(os.Environ(), helperEnv+"=1")
-		_ = c.Run()
-		if c.ProcessState == nil {
-			t.Fatalf("the helper did not run in mode %s", mode)
-		}
-		return c.ProcessState
-	}
-	ok, failed := exited("echo"), exited("silentfail")
-	if !ok.Success() || failed.Success() {
-		t.Fatalf("helper exits: echo %v, silentfail %v", ok, failed)
-	}
-
-	r := &OneShotRunner{AgentID: "helper", Executable: "cli"}
-	classify := func(parent, runCtx context.Context, state *os.ProcessState, runErr error) error {
-		return r.classify(parent, runCtx, state, runErr, &OneShotResult{}, nil, time.Minute)
-	}
-	parent := context.Background()
-	expired, stop := context.WithDeadline(parent, time.Now().Add(-time.Second))
-	defer stop()
-	if err := classify(parent, expired, ok, exec.ErrWaitDelay); err != nil {
-		t.Errorf("a CLI that exited 0 by itself finished its turn: %v", err)
-	}
-	if err := classify(parent, expired, failed, &exec.ExitError{ProcessState: failed}); !errors.Is(err, ErrTimeout) {
-		t.Errorf("a CLI that had not exited 0 by the deadline timed out, got %v", err)
-	}
-	cancelled, cancel := context.WithCancel(parent)
-	cancel()
-	if err := classify(cancelled, cancelled, ok, nil); err != nil {
-		t.Errorf("a clean exit wins over a cancel: %v", err)
-	}
-	if err := classify(cancelled, cancelled, failed, &exec.ExitError{ProcessState: failed}); !errors.Is(err, ErrCancelled) {
-		t.Errorf("a cancelled CLI that did not exit 0 was cancelled, got %v", err)
-	}
-}
-
 // TestALastLineWithoutANewlineIsDelivered: the stream's last line counts even
 // when the CLI ended it without a newline, short or longer than the reader's
 // buffer.
@@ -343,74 +296,6 @@ func TestCRLFLinesLoseTheirCarriageReturn(t *testing.T) {
 	}
 	if strings.Join(got, "|") != "one|two|three" || res.Stdout != "one\ntwo\nthree\n" {
 		t.Errorf("lines %q, stdout %q", got, res.Stdout)
-	}
-}
-
-// TestTheLineLimitIsTodays: the longest line kept is one byte under maxLine:
-// the newline counts towards the limit, as it did with the scanner the
-// reader replaced, whose 8 MB buffer had to hold it.
-func TestTheLineLimitIsTodays(t *testing.T) {
-	for _, tc := range []struct{ n, lines, dropped int }{
-		{maxLine - 1, 2, 0},
-		{maxLine, 1, 1},
-	} {
-		r := helperRunner(t, 20*time.Second)
-		var got []string
-		res, err := r.RunStreaming(context.Background(), []string{"repeat", strconv.Itoa(tc.n), "lf"}, "", func(l string) { got = append(got, l) })
-		if err != nil {
-			t.Fatalf("%d bytes: %v", tc.n, err)
-		}
-		if len(got) != tc.lines || got[len(got)-1] != "end" || res.DroppedLines != tc.dropped {
-			t.Errorf("a line of %d bytes: %d lines, %d dropped; want %d and %d", tc.n, len(got), res.DroppedLines, tc.lines, tc.dropped)
-		} else if tc.lines == 2 && len(got[0]) != tc.n {
-			t.Errorf("the kept line has %d bytes, want %d", len(got[0]), tc.n)
-		}
-	}
-}
-
-// TestAStoppedReaderKeepsAndDeliversNothingMore: once the runner has given up
-// on a pipe that a process beyond its reach still holds, what comes through
-// the pipe later is neither kept nor handed to onLine.
-func TestAStoppedReaderKeepsAndDeliversNothingMore(t *testing.T) {
-	outR, outW, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	errR, errW, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	var mu sync.Mutex
-	var got []string
-	stdout := readLines(outR, func(l string) { mu.Lock(); got = append(got, l); mu.Unlock() })
-	stderr := readAll(errR)
-	_, _ = outW.WriteString("before\n")
-	_, _ = errW.WriteString("before\n")
-	read := func(o *outputReader) string { o.mu.Lock(); defer o.mu.Unlock(); return o.text.String() }
-	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
-		if read(stdout) != "" && read(stderr) != "" {
-			break
-		}
-	}
-	outText, _, _ := stdout.stop()
-	errText, _, _ := stderr.stop()
-	if outText != "before\n" || errText != "before\n" {
-		t.Fatalf("before the stop: stdout %q, stderr %q", outText, errText)
-	}
-
-	_, _ = outW.WriteString("after\n")
-	_, _ = errW.WriteString("after\n")
-	_ = outW.Close()
-	_ = errW.Close()
-	<-stdout.done
-	<-stderr.done
-	if read(stdout) != "before\n" || read(stderr) != "before\n" {
-		t.Errorf("kept after the stop: stdout %q, stderr %q", read(stdout), read(stderr))
-	}
-	mu.Lock()
-	defer mu.Unlock()
-	if len(got) != 1 {
-		t.Errorf("onLine was called after the stop: %q", got)
 	}
 }
 
@@ -448,7 +333,7 @@ func TestCancelKillsTheWholeProcessTree(t *testing.T) {
 		if !errors.Is(err, ErrCancelled) {
 			t.Errorf("cancelled run returned %v, want ErrCancelled", err)
 		}
-	case <-time.After(killWait + 5*time.Second):
+	case <-time.After(returnBound):
 		t.Fatal("RunStreaming did not return after cancel: a grandchild is holding the pipe open")
 	}
 
@@ -456,44 +341,6 @@ func TestCancelKillsTheWholeProcessTree(t *testing.T) {
 	time.Sleep(4 * time.Second)
 	if _, err := os.Stat(marker); err == nil {
 		t.Error("the grandchild outlived the cancel: only the direct child was killed")
-	}
-}
-
-// TestACancelEndsTheWholeTreeAtOnce: a cancel kills the CLI and what it
-// started together, through the tree, so the turn returns at once instead
-// of after the grace a process left holding the output would get.
-func TestACancelEndsTheWholeTreeAtOnce(t *testing.T) {
-	marker := filepath.Join(t.TempDir(), "grandchild-survived")
-	r := helperRunner(t, 2*time.Minute)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	spawned := make(chan struct{}, 1)
-	done := make(chan error, 1)
-	go func() {
-		_, err := r.RunStreaming(ctx, []string{"spawner", marker}, "", func(line string) {
-			if line == "spawned" {
-				spawned <- struct{}{}
-			}
-		})
-		done <- err
-	}()
-	select {
-	case <-spawned:
-	case <-time.After(20 * time.Second):
-		t.Fatal("helper never reported spawning its grandchild")
-	}
-	cancel()
-	start := time.Now()
-	select {
-	case err := <-done:
-		if !errors.Is(err, ErrCancelled) {
-			t.Errorf("cancelled run returned %v, want ErrCancelled", err)
-		}
-		if d := time.Since(start); d >= drainGrace {
-			t.Errorf("returned %s after the cancel: the grandchild was not killed with the CLI", d)
-		}
-	case <-time.After(killWait + 5*time.Second):
-		t.Fatal("RunStreaming did not return after cancel")
 	}
 }
 
@@ -511,6 +358,10 @@ func TestNothingAnInvocationStartedOutlivesIt(t *testing.T) {
 		t.Error("a process the invocation left behind kept running after it")
 	}
 }
+
+// returnBound is how long a killed CLI may keep the runner waiting before a
+// test calls it stuck: the kill, then proc's wait for what it left.
+const returnBound = 8 * time.Second
 
 // helperRunner builds a runner whose executable is this test binary.
 func helperRunner(t *testing.T, timeout time.Duration) *OneShotRunner {
@@ -632,7 +483,7 @@ func TestRunHonoursContextCancellation(t *testing.T) {
 
 	select {
 	case <-done:
-	case <-time.After(killWait + 5*time.Second):
+	case <-time.After(returnBound):
 		t.Fatal("cancelling the context must kill the child process")
 	}
 }
@@ -650,6 +501,49 @@ func TestResolveReportsMissingExecutable(t *testing.T) {
 	}
 	if !errors.Is(err, exec.ErrNotFound) {
 		t.Errorf("error should wrap exec.ErrNotFound, got: %v", err)
+	}
+}
+
+// TestARelativeExecutableIsTakenFromTheWorkingDir: a relative path with a
+// folder in it is found from the CLI's working folder, both when Start
+// checks it and when it runs, as exec would find it.
+func TestARelativeExecutableIsTakenFromTheWorkingDir(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Skip(err)
+	}
+	data, err := os.ReadFile(exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	name := filepath.Join("bin", "cli"+filepath.Ext(exe))
+	if err := os.MkdirAll(filepath.Join(dir, "bin"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, name), data, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	r := helperRunner(t, 30*time.Second)
+	r.Executable, r.WorkingDir = name, dir
+	if p, err := r.Resolve(); err != nil || p != filepath.Join(dir, name) {
+		t.Errorf("Resolve: got %q, %v", p, err)
+	}
+	res, err := r.Run(context.Background(), []string{"echo", "found"}, "")
+	if err != nil || !strings.Contains(res.Stdout, "found") {
+		t.Fatalf("got %+v, %v", res, err)
+	}
+}
+
+// TestACancelledContextNeverStartsTheCLI: a turn whose context is already
+// cancelled is cancelled, with nothing started and so no result.
+func TestACancelledContextNeverStartsTheCLI(t *testing.T) {
+	r := helperRunner(t, 30*time.Second)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	res, err := r.RunStreaming(ctx, []string{"echo", "hi"}, "", nil)
+	if res != nil || !errors.Is(err, ErrCancelled) {
+		t.Errorf("want no result and ErrCancelled, got %+v, %v", res, err)
 	}
 }
 

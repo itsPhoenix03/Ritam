@@ -1,10 +1,12 @@
 package review
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -40,8 +42,76 @@ func TestHelperHook(t *testing.T) {
 		time.Sleep(5 * time.Second)
 	case "capture":
 		_ = os.WriteFile(os.Args[i+2], in, 0o600)
+	case "flood":
+		// An answer that starts past the most of a hook's output kept.
+		fmt.Print(strings.Repeat(" ", maxHookOutput) + `{"decision":"deny","reason":"too late"}`)
+	case "where":
+		wd, _ := os.Getwd()
+		_ = os.WriteFile(os.Args[i+2], []byte(wd), 0o600)
+	case "leave":
+		// Starts a process of its own, which writes the file named next
+		// once it has run for two seconds, and then hangs.
+		c := exec.Command(os.Args[0], "-test.run=^TestHelperHook$", "--", "linger", os.Args[i+2])
+		if err := c.Start(); err != nil {
+			os.Exit(4)
+		}
+		time.Sleep(30 * time.Second)
+	case "linger":
+		time.Sleep(2 * time.Second)
+		_ = os.WriteFile(os.Args[i+2], []byte("outlived the hook"), 0o600)
+		time.Sleep(30 * time.Second)
 	}
 	os.Exit(0)
+}
+
+// TestOnlyTheStartOfAHooksOutputIsKept: a hook's output is kept up to
+// maxHookOutput, so a hook cannot make ritam hold all it writes; an answer
+// that starts past that is not seen.
+func TestOnlyTheStartOfAHooksOutputIsKept(t *testing.T) {
+	if res := runUserHook(context.Background(), helperHook("chatty", "flood"), []byte("{}")); res.deny || res.ask {
+		t.Errorf("an answer past %d bytes was read: %+v", maxHookOutput, res)
+	}
+}
+
+// TestAHookRunsInItsFolder: a hook runs in the folder it is given, the
+// workspace.
+func TestAHookRunsInItsFolder(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "where")
+	h := helperHook("here", "where", out)
+	h.Dir = t.TempDir()
+	if res := runUserHook(context.Background(), h, []byte("{}")); res.deny || res.ask {
+		t.Fatalf("the hook objected: %+v", res)
+	}
+	data, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err1 := os.Stat(string(data))
+	want, err2 := os.Stat(h.Dir)
+	if err1 != nil || err2 != nil || !os.SameFile(got, want) {
+		t.Errorf("the hook ran in %q, want %s", data, h.Dir)
+	}
+}
+
+// TestAHookIsEndedWithWhatItStartedAtItsTimeout: a hook that gives no
+// answer is killed at its timeout, and so is a process it started, which
+// would otherwise go on running after the call was decided.
+func TestAHookIsEndedWithWhatItStartedAtItsTimeout(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "outlived")
+	h := helperHook("leaver", "leave", marker)
+	h.Timeout = 500 * time.Millisecond
+	start := time.Now()
+	res := runUserHook(context.Background(), h, []byte("{}"))
+	if !res.deny || !strings.Contains(res.reason, "no answer within") {
+		t.Errorf("a hook that does not answer fails, and a failing hook refuses: %+v", res)
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Errorf("took %s with a timeout of %s", d, h.Timeout)
+	}
+	time.Sleep(3 * time.Second)
+	if _, err := os.Stat(marker); err == nil {
+		t.Error("a process the hook started outlived it")
+	}
 }
 
 func helperHook(name, mode string, extra ...string) Hook {

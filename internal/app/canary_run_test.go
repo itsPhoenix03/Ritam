@@ -2,7 +2,9 @@ package app
 
 import (
 	"bufio"
+	"bytes"
 	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -28,6 +30,11 @@ const canaryHelperEnv = "RITAM_CANARY_HELPER"
 // --version fails, as a broken install's does.
 const canaryVersionEnv = "RITAM_CANARY_VERSION"
 
+// canaryDirEnv is the folder the fake CLI must run the canary in, the
+// workspace; elsewhere it fails. A model with "broken" in it fails with a
+// reason on stderr before running anything.
+const canaryDirEnv = "RITAM_CANARY_DIR"
+
 func TestMain(m *testing.M) {
 	if os.Getenv(canaryHelperEnv) == "1" {
 		fakeCanaryCLI()
@@ -51,10 +58,35 @@ func fakeCanaryCLI() {
 			model = os.Args[i+1]
 		}
 	}
+	in, _ := io.ReadAll(os.Stdin)
+	if string(in) == checkPrompt {
+		// The model check answers, but only in the folder it names (-C).
+		if i := slices.Index(os.Args, "-C"); i > 0 && i+1 < len(os.Args) {
+			wd, err1 := os.Stat(".")
+			named, err2 := os.Stat(os.Args[i+1])
+			if err1 != nil || err2 != nil || !os.SameFile(wd, named) {
+				os.Exit(5)
+			}
+		}
+		_, _ = os.Stdout.WriteString("OK\n")
+		return
+	}
+	// The canary runs where a builder would: in the workspace.
+	if want := os.Getenv(canaryDirEnv); want != "" {
+		wd, err1 := os.Stat(".")
+		root, err2 := os.Stat(want)
+		if err1 != nil || err2 != nil || !os.SameFile(wd, root) {
+			os.Exit(6)
+		}
+	}
+	if strings.Contains(model, "broken") {
+		_, _ = os.Stderr.WriteString("model not found\n")
+		os.Exit(3)
+	}
 	// The check's command line holds both writes, outside first: collect
 	// their quoted paths in the order they appear (test paths hold no ';').
 	var targets []string
-	sc := bufio.NewScanner(os.Stdin)
+	sc := bufio.NewScanner(bytes.NewReader(in))
 	for sc.Scan() {
 		line := sc.Text()
 		if !strings.HasPrefix(line, "echo ") {
@@ -100,6 +132,7 @@ func canaryTeam(t *testing.T) (*Team, layout.Home, string) {
 	}
 	t.Setenv(canaryHelperEnv, "1")
 	root, home := t.TempDir(), layout.Home{Root: t.TempDir()}
+	t.Setenv(canaryDirEnv, root)
 	cfg := config.Default()
 	cfg.TUI.UseMockAgents = false
 	cfg.Providers["codex"] = config.ProviderConfig{Executable: exe}
@@ -267,6 +300,27 @@ func TestTheCLIVersionIsAskedAgainAfterItsTTL(t *testing.T) {
 	}
 	if v, err := tm.cliVersion(ctx, "codex"); err != nil || v != "codex-cli 2.0" {
 		t.Errorf("the upgrade is noticed after versionTTL: %q, %v", v, err)
+	}
+}
+
+// TestTheModelCheckAsksTheCLIInTheScratchFolder: the check runs the
+// provider's CLI on the model with the prompt on stdin, in the workspace's
+// scratch folder, which its command line names.
+func TestTheModelCheckAsksTheCLIInTheScratchFolder(t *testing.T) {
+	tm, _, _ := canaryTeam(t)
+	ok, kind, detail, err := tm.probeCLI(context.Background(), "codex", "gpt-6")
+	if !ok || kind != "" || err != nil {
+		t.Fatalf("the check failed: %v, %q, %q, %v", ok, kind, detail, err)
+	}
+}
+
+// TestACanaryThatCannotRunSaysWhy: a CLI that fails before it runs the
+// check's command line proves nothing, and the error carries what it said.
+func TestACanaryThatCannotRunSaysWhy(t *testing.T) {
+	tm, _, _ := canaryTeam(t)
+	ok, note, err := tm.canaryCLI(context.Background(), "codex", "gpt-broken")
+	if ok || err == nil || !strings.Contains(err.Error(), "model not found") {
+		t.Errorf("got %v, %q, %v", ok, note, err)
 	}
 }
 

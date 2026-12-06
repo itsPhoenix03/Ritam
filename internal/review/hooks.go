@@ -6,12 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os/exec"
 	"strings"
 	"sync"
 	"time"
 
 	"ritam/internal/domain"
+	"ritam/internal/proc"
 	"ritam/internal/review/facts"
 	"ritam/internal/review/rules"
 )
@@ -85,7 +85,7 @@ type hookResult struct {
 	reason string
 }
 
-// maxHookOutput is the most of a hook's output read.
+// maxHookOutput is the most of each of a hook's outputs kept.
 const maxHookOutput = 64 << 10
 
 // runHooks runs the hooks that want the call, all at once, and returns
@@ -157,32 +157,31 @@ func runUserHook(ctx context.Context, h Hook, input []byte) hookResult {
 	if timeout <= 0 {
 		timeout = 10 * time.Second
 	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, h.Run[0], h.Run[1:]...)
-	cmd.Dir = h.Dir
-	cmd.Stdin = bytes.NewReader(input)
-	var stdout, stderr limitedBuffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	cmd.WaitDelay = time.Second
-	err := cmd.Run()
+	// Through proc, so the timeout ends the hook and whatever it started,
+	// and nothing it left running outlives the decision.
+	out, err := proc.Run(ctx, proc.Command{Name: h.Run[0], Args: h.Run[1:], Dir: h.Dir,
+		Stdin: bytes.NewReader(input), Timeout: timeout, MaxOutput: maxHookOutput})
 	fail := func(why string) hookResult {
 		if h.Block {
 			res.deny, res.reason = true, "it failed ("+why+"), and a failing hook refuses the call"
 		}
 		return res
 	}
-	var exit *exec.ExitError
+	stderr := ""
+	if out != nil {
+		stderr = out.Stderr
+	}
+	var exit *proc.ExitError
 	switch {
-	case ctx.Err() != nil:
+	case errors.Is(err, proc.ErrTimeout), errors.Is(err, proc.ErrCancelled):
 		return fail(fmt.Sprintf("no answer within %s", timeout))
-	case errors.As(err, &exit) && exit.ExitCode() == blockExit:
-		res.deny, res.reason = true, firstLine(stderr.String(), "refused")
+	case errors.As(err, &exit) && exit.Code == blockExit:
+		res.deny, res.reason = true, firstLine(stderr, "refused")
 		return res
 	case err != nil:
-		return fail(firstLine(stderr.String(), err.Error()))
+		return fail(firstLine(stderr, err.Error()))
 	}
-	decision, reason := hookDecision(stdout.Bytes())
+	decision, reason := hookDecision([]byte(out.Stdout))
 	switch decision {
 	case "deny", "block":
 		res.deny, res.reason = true, firstLine(reason, "refused")
@@ -231,20 +230,6 @@ func firstLine(s, fallback string) string {
 		return fallback
 	}
 	return clip(s, 300)
-}
-
-// limitedBuffer keeps the first maxHookOutput bytes written to it.
-type limitedBuffer struct{ bytes.Buffer }
-
-func (b *limitedBuffer) Write(p []byte) (int, error) {
-	if room := maxHookOutput - b.Len(); room > 0 {
-		if len(p) > room {
-			b.Buffer.Write(p[:room])
-		} else {
-			b.Buffer.Write(p)
-		}
-	}
-	return len(p), nil
 }
 
 // applyHooks folds the hooks' objections into the decision: a refusal

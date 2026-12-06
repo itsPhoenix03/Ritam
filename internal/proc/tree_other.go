@@ -1,6 +1,6 @@
 //go:build !windows
 
-package core
+package proc
 
 import (
 	"crypto/rand"
@@ -14,8 +14,8 @@ import (
 	"syscall"
 )
 
-// treeEnv names the variable that marks every process of one invocation:
-// the CLI is started with it, and whatever it starts inherits it.
+// treeEnv names the variable that marks every process of one run: the
+// program is started with it, and whatever it starts inherits it.
 const treeEnv = "RITAM_INVOCATION"
 
 // prepareTree puts the child in its own process group, so kill can signal
@@ -31,14 +31,14 @@ func prepareTree(cmd *exec.Cmd) {
 	cmd.Env = append(cmd.Env, treeEnv+"="+hex.EncodeToString(id[:]))
 }
 
-// processTree is one invocation's process group and environment mark.
+// processTree is one run's process group and environment mark.
 type processTree struct {
 	pid  int
 	mark string
 }
 
 // startTree records the just-started cmd's group and mark. It cannot fail:
-// the group and the mark were set before the CLI started.
+// the group and the mark were set before the program started.
 func startTree(cmd *exec.Cmd) (*processTree, error) {
 	t := &processTree{pid: cmd.Process.Pid}
 	for _, kv := range cmd.Env {
@@ -51,19 +51,19 @@ func startTree(cmd *exec.Cmd) (*processTree, error) {
 
 // kill ends every process in the group at once, for a cancel or a timeout.
 // See the Windows variant for why killing only the direct child is not
-// enough: a wrapper script's real CLI would survive and keep the output
-// pipes open. A process that left the group is ended by end, once the CLI
-// has exited.
+// enough: a wrapper script's real program would survive and keep the output
+// pipes open. A process that left the group is ended by end, once the
+// program has exited.
 func (t *processTree) kill() error {
 	return syscall.Kill(-t.pid, syscall.SIGKILL)
 }
 
-// end ends whatever the invocation left running once the CLI itself has
+// end ends whatever the run left running once the program itself has
 // exited: a command it put in the background, a process a command started.
-// Left running, such a process could change files after the guard checked
-// them, or keep working after the turn. The group is killed first; then
-// any process still carrying the invocation's mark, which is one that made
-// itself a new session and so left the group.
+// Left running, such a process could change files after the caller checked
+// them, or keep working after the run. The group is killed first; then any
+// process still carrying the run's mark, which is one that made itself a
+// new session and so left the group.
 func (t *processTree) end() {
 	if t == nil {
 		return
@@ -102,7 +102,8 @@ func markedProcesses(mark string) []int {
 		return out
 	}
 	// macOS and the BSDs: ps shows the environment of the user's own
-	// processes after the command (-E).
+	// processes after the command (-E). It is started directly, not through
+	// Run: it is part of ending a run, and starts nothing of its own.
 	data, err := exec.Command("ps", "-E", "-ww", "-x", "-o", "pid=,command=").Output()
 	if err != nil {
 		return nil

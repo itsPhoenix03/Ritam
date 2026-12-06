@@ -385,10 +385,11 @@ func readReply(agent domain.AgentID, reply string) ([]domain.Message, *domain.Ag
 // one with the short standing brief. It returns the thread id Codex announced
 // (only a new thread announces one).
 //
-// The prompt goes in on stdin, not as an argument. On Windows the `codex`
-// executable on PATH is a .cmd shim, so Windows runs it through cmd.exe, which
-// re-parses the command line and truncates a multi-line argument at its first
-// newline. Codex reads the prompt from stdin when the prompt argument is `-`.
+// The prompt goes in on stdin, not as an argument: Codex reads it from stdin
+// when the prompt argument is `-`. As an argument it would meet Windows'
+// limit on a command line's length, and for a batch file that is not an npm
+// shim, proc refuses an argument holding a line break, a quote or a %, which
+// cmd.exe would act on.
 func (a *CodexAdapter) runTurn(ctx context.Context, t *domain.Task, m domain.Message, sess core.Session, resuming bool) (res *core.OneShotResult, reply string, readErr, runErr error, thread string, rep turnReport) {
 	lastMessage, cleanup, err := newLastMessageFile(a.cfg.ScratchDir, a.id)
 	if err != nil {

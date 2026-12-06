@@ -46,9 +46,11 @@
 # approve it (:team approve <name|all>).
 providers:
   claude-code:
-    # Resolved on PATH when not an absolute path. Never hard-code an install
-    # location: Claude Code and Codex are installed differently per machine,
-    # and on Windows these are usually shims on PATH.
+    # Resolved on PATH when not a path; a relative path is taken from the
+    # agent's working folder. Never hard-code an install location:
+    # Claude Code and Codex are installed differently per machine. On Windows
+    # this may be the .cmd shim npm installs, which ritam resolves to the
+    # program it starts, or the program itself.
     executable: claude
     startupTimeout: 30s
     # Each CLI invocation (one turn) is bounded: responseTimeout for an agent

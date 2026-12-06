@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -16,6 +15,7 @@ import (
 	"ritam/internal/config"
 	"ritam/internal/domain"
 	"ritam/internal/ports"
+	"ritam/internal/proc"
 )
 
 // Builder detection: which agents may build and test at the sandboxed
@@ -171,17 +171,15 @@ func (tm *Team) cliVersion(ctx context.Context, provider string) (string, error)
 	if v, ok := tm.cachedVersion(provider); ok {
 		return v, nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
-	defer cancel()
 	exe := templateFor(tm.cfg, provider).Executable
-	out, err := exec.CommandContext(ctx, exe, "--version").Output()
+	res, err := proc.Run(ctx, proc.Command{Name: exe, Args: []string{"--version"}, Timeout: 20 * time.Second})
 	if err != nil {
 		return "", fmt.Errorf("could not read the version of %s: %w", exe, err)
 	}
-	if strings.TrimSpace(string(out)) == "" {
+	if strings.TrimSpace(res.Stdout) == "" {
 		return "", fmt.Errorf("could not read the version of %s: it printed nothing", exe)
 	}
-	v := firstLine(string(out))
+	v := firstLine(res.Stdout)
 	tm.mu.Lock()
 	if tm.versions == nil {
 		tm.versions = map[string]string{}
@@ -266,20 +264,20 @@ func (tm *Team) canaryCLI(ctx context.Context, provider, model string) (bool, st
 		}
 	}()
 
-	ctx, cancel := context.WithTimeout(ctx, canaryTimeout)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, ac.Executable, ca.CanaryArgs(reply)...)
-	cmd.Dir = ac.WorkingDir
-	cmd.Stdin = strings.NewReader(canaryPrompt(inside, outside))
-	var stderr strings.Builder
-	cmd.Stderr = &stderr
-	runErr := cmd.Run()
+	// Its stdout is not used; MaxOutput keeps a chatty CLI from filling
+	// memory with it.
+	res, runErr := proc.Run(ctx, proc.Command{Name: ac.Executable, Args: ca.CanaryArgs(reply), Dir: ac.WorkingDir,
+		Stdin: strings.NewReader(canaryPrompt(inside, outside)), Timeout: canaryTimeout, MaxOutput: 1 << 20})
+	stderr := ""
+	if res != nil {
+		stderr = res.Stderr
+	}
 	// A missing outside file counts for the sandbox only if the folder it
 	// was to be written in was still there to hold it.
 	if _, err := os.Stat(runDir); err != nil {
 		return false, "", fmt.Errorf("the check's folder %s went away while it ran, so its result proves nothing", runDir)
 	}
-	return judgeCanary(inside, outside, runErr, stderr.String())
+	return judgeCanary(inside, outside, runErr, stderr)
 }
 
 // judgeCanary reads the files a canary run left: the outside file means no

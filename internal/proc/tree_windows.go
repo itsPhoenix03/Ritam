@@ -1,6 +1,6 @@
 //go:build windows
 
-package core
+package proc
 
 import (
 	"fmt"
@@ -13,7 +13,8 @@ import (
 
 // prepareTree readies cmd so its whole tree can be ended later: it starts
 // suspended, so startTree can put it in a job object before it runs, and so
-// before it can start anything that would escape the job.
+// before it can start anything that would escape the job. It keeps what
+// SysProcAttr already holds, such as the command line built for cmd.exe.
 func prepareTree(cmd *exec.Cmd) {
 	if cmd.SysProcAttr == nil {
 		cmd.SysProcAttr = &syscall.SysProcAttr{}
@@ -24,18 +25,18 @@ func prepareTree(cmd *exec.Cmd) {
 var ntResumeProcess = windows.NewLazySystemDLL("ntdll.dll").NewProc("NtResumeProcess")
 
 // assignToJob is windows.AssignProcessToJobObject; a test replaces it to
-// make putting the CLI in its job fail.
+// make putting the program in its job fail.
 var assignToJob = windows.AssignProcessToJobObject
 
-// processTree is one invocation's process and everything it starts: a job
-// object that ends every process still in it when closed.
+// processTree is one run's program and everything it starts: a job object
+// that ends every process still in it when closed.
 type processTree struct{ job windows.Handle }
 
 // startTree puts the just-started, suspended cmd in a job object and lets
-// it run. A CLI that cannot be put in the job, or resumed, is killed before
-// it runs, and the error says why: outside the job, what it started could
-// not be ended with the turn, and would go on changing files after the
-// guard had checked them.
+// it run. A program that cannot be put in the job, or resumed, is killed
+// before it runs, and the error says why: outside the job, what it started
+// could not be ended with it, and would go on changing files after the
+// caller had checked them.
 func startTree(cmd *exec.Cmd) (*processTree, error) {
 	// By id, but safely: exec holds the suspended process's handle, so the
 	// id cannot have gone to another process.
@@ -43,7 +44,7 @@ func startTree(cmd *exec.Cmd) (*processTree, error) {
 		false, uint32(cmd.Process.Pid))
 	if err != nil {
 		_ = cmd.Process.Kill()
-		return nil, fmt.Errorf("cannot open the CLI's process to put it in a job object: %w", err)
+		return nil, fmt.Errorf("cannot open the program's process to put it in a job object: %w", err)
 	}
 	defer windows.CloseHandle(h)
 	job, err := windows.CreateJobObject(nil, nil)
@@ -64,36 +65,37 @@ func startTree(cmd *exec.Cmd) (*processTree, error) {
 	}
 	if err != nil {
 		_ = cmd.Process.Kill()
-		return nil, fmt.Errorf("cannot put the CLI in a job object, so its processes could not be ended with the turn: %w", err)
+		return nil, fmt.Errorf("cannot put the program in a job object, so the processes it starts could not be ended with it: %w", err)
 	}
 	t := &processTree{job: job}
 	if status, _, _ := ntResumeProcess.Call(uintptr(h)); status != 0 {
 		// Left suspended, it would only wait for the timeout. Closing the
 		// job ends it, since it is in the job.
 		t.end()
-		return nil, fmt.Errorf("cannot resume the CLI (NTSTATUS %#x)", status)
+		return nil, fmt.Errorf("cannot resume the program (NTSTATUS %#x)", status)
 	}
 	return t, nil
 }
 
 // kill ends every process in the tree at once, for a cancel or a timeout.
 //
-// Killing only the direct child is not enough on Windows. A CLI installed by
-// npm is a `.cmd` shim, so the direct child is cmd.exe and the real CLI is a
-// node grandchild that inherits stdout and stderr. Killing cmd.exe left node
-// running, holding the pipes open: the caller blocked until node finished on
-// its own (29 seconds in the run that exposed this) and node kept working --
-// and spending -- after the task it belonged to had ended. The job is named
-// by its handle, never by a process id, which Windows reuses once a process
-// is gone, so nothing outside the invocation can be hit.
+// Killing only the direct child is not enough on Windows. A batch file runs
+// in cmd.exe, so the real program is cmd.exe's child, and it inherits stdout
+// and stderr; any program may start others. Killing cmd.exe once left an
+// npm-installed CLI's node process running, holding the pipes open: the
+// caller blocked until node finished on its own (29 seconds in the run that
+// exposed this) and node kept working -- and spending -- after the task it
+// belonged to had ended. The job is named by its handle, never by a process
+// id, which Windows reuses once a process is gone, so nothing outside the
+// run can be hit.
 func (t *processTree) kill() error {
 	return windows.TerminateJobObject(t.job, 1)
 }
 
-// end ends whatever the invocation left running once the CLI itself has
+// end ends whatever the run left running once the program itself has
 // exited: a command it put in the background, a process a command started.
-// Left running, such a process could change files after the guard checked
-// them, or keep working -- and spending -- after the turn.
+// Left running, such a process could change files after the caller checked
+// them, or keep working -- and spending -- after the run.
 func (t *processTree) end() {
 	if t != nil && t.job != 0 {
 		_ = windows.CloseHandle(t.job)

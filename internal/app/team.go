@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -24,6 +23,7 @@ import (
 	"ritam/internal/domain"
 	"ritam/internal/logging"
 	"ritam/internal/ports"
+	"ritam/internal/proc"
 )
 
 // The team: the agents from ritam.yaml plus the ones the human recruits.
@@ -476,15 +476,12 @@ func (tm *Team) probeCLI(ctx context.Context, provider, model string) (bool, dom
 	if provider == "codex" {
 		args = append(args, "-")
 	}
-	ctx, cancel := context.WithTimeout(ctx, checkTimeout)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, exe, args...)
-	cmd.Dir = dir
-	cmd.Stdin = strings.NewReader(checkPrompt)
-	var stdout, stderr strings.Builder
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	runErr := cmd.Run()
-	return judgeCheck(provider, stdout.String(), stderr.String(), runErr)
+	res, runErr := proc.Run(ctx, proc.Command{Name: exe, Args: args, Dir: dir,
+		Stdin: strings.NewReader(checkPrompt), Timeout: checkTimeout})
+	if res == nil {
+		return judgeCheck(provider, "", "", runErr)
+	}
+	return judgeCheck(provider, res.Stdout, res.Stderr, runErr)
 }
 
 // judgeCheck reads a check call's outcome. Only a failure is classified:

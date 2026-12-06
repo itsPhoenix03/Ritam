@@ -57,6 +57,12 @@ func runFakeCLI(mode string) {
 	case "hang":
 		fakeLog("start")
 		time.Sleep(2 * time.Minute)
+	case "catalog":
+		// `codex debug models` prints the catalog; anything else fails.
+		if strings.Join(os.Args[1:], " ") != "debug models" {
+			os.Exit(2)
+		}
+		_, _ = os.Stdout.WriteString(catalogJSON)
 	case "fail":
 		os.Exit(3)
 	case "session":

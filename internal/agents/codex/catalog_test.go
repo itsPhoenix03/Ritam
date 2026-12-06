@@ -26,6 +26,20 @@ func TestTheCatalogListsEveryModelAndMarksHiddenOnes(t *testing.T) {
 	}
 }
 
+// TestTheCatalogAsksTheCLIForItsModels: the list comes from `codex debug
+// models` when the CLI answers it.
+func TestTheCatalogAsksTheCLIForItsModels(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Skip(err)
+	}
+	t.Setenv(fakeModeEnv, "catalog")
+	ms, err := Catalog{Executable: exe, CacheFile: filepath.Join(t.TempDir(), "none.json")}.Models(context.Background())
+	if err != nil || len(ms) != 3 || ms[0].ID != "gpt-6.1-sol" {
+		t.Fatalf("got %+v, %v", ms, err)
+	}
+}
+
 // TestTheCatalogFallsBackToTheCLIsCache: without a working `codex debug
 // models` the copy the CLI cached is used.
 func TestTheCatalogFallsBackToTheCLIsCache(t *testing.T) {

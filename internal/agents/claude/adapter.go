@@ -811,9 +811,11 @@ func hookSettings(cmd ports.HookCommand) map[string]any {
 // settingsArg is the --settings value: a file in the workspace's scratch
 // folder, rewritten when it changes, or "" when there is nothing to set.
 //
-// A file rather than inline JSON: on Windows an npm-installed CLI is a .cmd
-// shim, and cmd.exe re-parses the command line, quotes included. Without a
-// scratch folder (tests) the JSON is passed inline.
+// A file rather than inline JSON: JSON is full of double quotes, and for a
+// batch file that is not an npm shim, proc refuses an argument holding one,
+// since cmd.exe would read it (an npm shim is resolved to the program it
+// starts, which would get the JSON whole). Without a scratch folder (tests)
+// the JSON is passed inline.
 func (a *ClaudeCodeAdapter) settingsArg() string {
 	s := a.settings()
 	if len(s) == 0 {

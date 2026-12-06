@@ -8,10 +8,11 @@ import (
 
 // Names read from a project folder reach CLI command lines and file paths,
 // and the folder travels with clones, so each is checked before use. On
-// Windows an npm-installed CLI is a .cmd shim that cmd.exe re-reads, quotes
-// and & included: a model name like `gpt" & <command> & rem "` ran the
-// command. These are the identifier rules; check a name here rather than
-// with a pattern of your own.
+// Windows, cmd.exe once re-read the arguments to an npm-installed CLI, quotes
+// and & included, and a model name like `gpt" & <command> & rem "` ran the
+// command. proc now keeps arguments from cmd.exe; these checks stop such a
+// name before it gets that far. These are the identifier rules; check a name
+// here rather than with a pattern of your own.
 var (
 	// modelName allows what the providers' model ids use: Bedrock ids and
 	// ARNs (. : /), dated versions (@), context sizes ([1m]) and local tags

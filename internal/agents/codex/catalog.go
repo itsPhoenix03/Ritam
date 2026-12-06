@@ -5,11 +5,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"time"
 
 	"ritam/internal/ports"
+	"ritam/internal/proc"
 )
 
 // Catalog lists the models Codex can run, from the CLI's own catalog:
@@ -35,11 +35,12 @@ func (c Catalog) Models(ctx context.Context) ([]ports.ModelInfo, error) {
 	if exe == "" {
 		exe = "codex"
 	}
-	ctx, cancel := context.WithTimeout(ctx, catalogTimeout)
-	defer cancel()
-	out, err := exec.CommandContext(ctx, exe, "debug", "models").Output()
+	// Through proc, so the timeout ends the CLI and whatever it started: a
+	// codex.cmd shim's program would otherwise hold the output open until
+	// it gave up on its own.
+	res, err := proc.Run(ctx, proc.Command{Name: exe, Args: []string{"debug", "models"}, Timeout: catalogTimeout})
 	if err == nil {
-		if models, perr := parseCatalog(out); perr == nil && len(models) > 0 {
+		if models, perr := parseCatalog([]byte(res.Stdout)); perr == nil && len(models) > 0 {
 			return models, nil
 		}
 	}
