@@ -89,8 +89,15 @@ const (
 	// EvtProtectedFileRestored records that an agent's turn changed a
 	// guarded file -- one of ritam's own (its settings, sessions or team) or
 	// one that runs code later (a git hook, an editor task) -- and ritam put
-	// it back. Details: file, kept (where the agent's version was kept).
+	// it back. Details: file, kept (where the agent's version was kept),
+	// found (what was there when it was no file: a folder, a link).
 	EvtProtectedFileRestored EventType = "ProtectedFileRestored"
+	// EvtProtectedFileNotRestored records that an agent's turn changed a
+	// guarded file and ritam could not put it back: what is there may be the
+	// agent's version, so the agent's tasks are paused, and the guard tries
+	// again after the next turn. Details: file, kept, found (what was there
+	// when it was no file: a folder, a link), error.
+	EvtProtectedFileNotRestored EventType = "ProtectedFileNotRestored"
 	// EvtToolCall records a tool call an agent's CLI was about to make, as
 	// ritam's hook saw it before the call ran: the tool, what it does (the
 	// summary: a command, a file, an address) and what ritam answered.

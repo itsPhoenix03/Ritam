@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -350,23 +351,7 @@ func Build(cfg *config.Config, log *logging.Logger) (*System, error) {
 	// A task that was running when ritam last exited has no run loop behind
 	// it now; pause it so it says so and can be resumed.
 	access.publish = func(e domain.Event) { orch.Events.Publish(context.Background(), e) }
-	guard.OnRestore = func(path string, agent domain.AgentID, kept string) {
-		summary := fmt.Sprintf("%s changed %s, a protected file; it was put back", agent, path)
-		if kept != "" {
-			summary += "; the changed version is kept in " + kept
-		}
-		log.Warn("an agent changed a protected file; put back", "agent", string(agent), "file", path, "kept", kept)
-		ev := domain.Event{Type: domain.EvtProtectedFileRestored, AgentID: agent, Summary: summary,
-			Details: map[string]string{"file": path, "kept": kept}}
-		tasks := orch.TasksOf(agent)
-		if len(tasks) == 0 {
-			orch.Events.Publish(context.Background(), ev)
-		}
-		for _, id := range tasks {
-			ev.TaskID = id
-			orch.Events.Publish(context.Background(), ev)
-		}
-	}
+	guard.OnRestore = guardReport(orch, log)
 	access.openTasks = func(ctx context.Context) []domain.TaskID {
 		tasks, err := store.Tasks.List(ctx)
 		if err != nil {
@@ -576,6 +561,73 @@ func newGuard(cfg *config.Config, ws config.Workspace) *core.FileGuard {
 		}
 	}
 	return g
+}
+
+// guardReport tells the human of each protected file the guard found
+// changed after an agent's turn, on each running task of the agent's. A file
+// the guard could not put back may still hold the agent's version, which
+// runs later (a git hook, an editor task) or decides how agents run next
+// time, so the agent's tasks are paused too, for the human to look before
+// any more turns. The guard tries again after the next turn and says so
+// again.
+func guardReport(orch *orchestrator.Orchestrator, log *logging.Logger) func(core.Restore) {
+	return func(r core.Restore) {
+		names := make([]string, len(r.Agents))
+		var tasks []domain.TaskID
+		for i, a := range r.Agents {
+			names[i] = string(a)
+			for _, id := range orch.TasksOf(a) {
+				if !slices.Contains(tasks, id) {
+					tasks = append(tasks, id)
+				}
+			}
+		}
+		who := strings.Join(names, " or ")
+		ev := domain.Event{Type: domain.EvtProtectedFileRestored,
+			Details: map[string]string{"file": r.Path, "kept": r.Kept}}
+		if len(r.Agents) > 0 {
+			ev.AgentID = r.Agents[0]
+		}
+		var after string
+		if r.Found != "" {
+			ev.Details["found"] = r.Found
+			after += "; " + r.Found + " was in its place"
+		}
+		if r.Kept != "" {
+			after += "; the changed version is kept in " + r.Kept
+		}
+		if r.Err == nil {
+			ev.Summary = fmt.Sprintf("%s changed %s, a protected file; it was put back%s", who, r.Path, after)
+			log.Warn("an agent changed a protected file; put back", "agent", who, "file", r.Path,
+				"found", r.Found, "kept", r.Kept)
+		} else {
+			ev.Type = domain.EvtProtectedFileNotRestored
+			ev.Details["error"] = r.Err.Error()
+			ev.Summary = fmt.Sprintf("%s changed %s, a protected file, and %s could not put it back: %v%s",
+				who, r.Path, brand.Name, r.Err, after)
+			if len(tasks) > 0 {
+				ev.Summary += "; the task is paused"
+			}
+			log.Error("an agent changed a protected file that could not be put back", "agent", who, "file", r.Path,
+				"found", r.Found, "kept", r.Kept, "error", r.Err)
+		}
+		if len(tasks) == 0 {
+			orch.Events.Publish(context.Background(), ev)
+		}
+		for _, id := range tasks {
+			ev.TaskID = id
+			orch.Events.Publish(context.Background(), ev)
+		}
+		if r.Err == nil {
+			return
+		}
+		reason := fmt.Sprintf("%s could not put back %s, a protected file %s changed: %v", brand.Name, r.Path, who, r.Err)
+		for _, id := range tasks {
+			if err := orch.Pause(context.Background(), id, reason); err != nil {
+				log.Error("pausing a task after a protected file was not put back", "task", string(id), "error", err)
+			}
+		}
+	}
 }
 
 // startReview starts the review server, with ritam's own executable, by its

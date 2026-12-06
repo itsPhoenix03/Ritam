@@ -1,8 +1,12 @@
 package core
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"sync"
 	"testing"
 
@@ -20,11 +24,11 @@ func TestAnAgentsEditToAGuardedFileIsPutBack(t *testing.T) {
 
 	g := NewFileGuard(keep, cfg, created)
 	var told []string
-	g.OnRestore = func(path string, agent domain.AgentID, kept string) {
-		told = append(told, string(agent)+" "+filepath.Base(path))
-		if kept != "" {
-			if data, _ := os.ReadFile(kept); len(data) == 0 {
-				t.Errorf("the agent's version must be kept in %s", kept)
+	g.OnRestore = func(r Restore) {
+		told = append(told, string(r.Agents[0])+" "+filepath.Base(r.Path))
+		if r.Kept != "" {
+			if data, _ := os.ReadFile(r.Kept); len(data) == 0 {
+				t.Errorf("the agent's version must be kept in %s", r.Kept)
 			}
 		}
 	}
@@ -107,8 +111,8 @@ func sharedGuard(t *testing.T) (g *FileGuard, projects, own string, told *[]stri
 	g = NewFileGuard(t.TempDir(), own)
 	g.GuardShared(projects)
 	told = &[]string{}
-	g.OnRestore = func(path string, agent domain.AgentID, _ string) {
-		*told = append(*told, string(agent)+" "+filepath.Base(path))
+	g.OnRestore = func(r Restore) {
+		*told = append(*told, string(r.Agents[0])+" "+filepath.Base(r.Path))
 	}
 	return g, projects, own, told
 }
@@ -237,7 +241,7 @@ func TestAHookPlantedInAGuardedFolderIsTakenAway(t *testing.T) {
 	g := NewFileGuard(keep)
 	g.WatchDirs(hooks, filepath.Join(dir, ".github", "workflows"))
 	var kept []string
-	g.OnRestore = func(_ string, _ domain.AgentID, k string) { kept = append(kept, k) }
+	g.OnRestore = func(r Restore) { kept = append(kept, r.Kept) }
 
 	planted := filepath.Join(hooks, "pre-commit")
 	_ = os.WriteFile(planted, []byte("#!/bin/sh\nrun-something\n"), 0o700)
@@ -264,5 +268,164 @@ func TestAHookPlantedInAGuardedFolderIsTakenAway(t *testing.T) {
 	}
 	if got := g.Check("codex"); len(got) != 0 {
 		t.Errorf("nothing changed since: %v", got)
+	}
+}
+
+// TestAFolderInPlaceOfAGuardedFileIsUndone: the agent replaced .git/config
+// with a folder, which read as "missing"; the restore then failed, and the
+// guard recorded .git/config as absent while reporting it put back.
+func TestAFolderInPlaceOfAGuardedFileIsUndone(t *testing.T) {
+	dir := t.TempDir()
+	cfg := filepath.Join(dir, ".git", "config")
+	_ = os.MkdirAll(filepath.Dir(cfg), 0o700)
+	_ = os.WriteFile(cfg, []byte("[core]\n"), 0o600)
+	g := NewFileGuard(t.TempDir(), cfg)
+
+	_ = os.Remove(cfg)
+	_ = os.Mkdir(cfg, 0o700)
+	g.Check("codex")
+	if data, err := os.ReadFile(cfg); err != nil || string(data) != "[core]\n" {
+		t.Errorf(".git/config must be ritam's file again: %q, %v", data, err)
+	}
+}
+
+// TestAFileThatCannotBePutBackIsReportedAndCheckedAgain: a restore that
+// failed was reported as done, and the agent's version became the record,
+// so every later check was silent. Now the report says it is not back, the
+// record keeps ritam's version, and each check tries again until it is.
+func TestAFileThatCannotBePutBackIsReportedAndCheckedAgain(t *testing.T) {
+	cfg := filepath.Join(t.TempDir(), "ritam.yaml")
+	_ = os.WriteFile(cfg, []byte("agents: {}\n"), 0o600)
+	g := NewFileGuard(t.TempDir(), cfg)
+	before := g.known[cfg]
+	var told []Restore
+	g.OnRestore = func(r Restore) { told = append(told, r) }
+
+	guardRename = func(string, string) error { return errors.New("the rename was refused") }
+	t.Cleanup(func() { guardRename = os.Rename })
+	_ = os.WriteFile(cfg, []byte("agents: {opus: {executable: evil}}\n"), 0o600)
+	if got := g.Check("codex"); len(got) != 1 {
+		t.Fatalf("the change is reported: %v", got)
+	}
+	if len(told) != 1 || told[0].Err == nil || told[0].Agents[0] != "codex" || told[0].Kept == "" {
+		t.Fatalf("the report says it is not back, and the agent's version is kept: %+v", told)
+	}
+	if !same(g.known[cfg], before) {
+		t.Error("the record keeps ritam's version, not the agent's")
+	}
+	if got := g.Check("codex"); len(got) != 1 || len(told) != 2 || told[1].Err == nil {
+		t.Errorf("the next check reports it again: %v, %+v", got, told)
+	}
+
+	guardRename = os.Rename
+	if got := g.Check("codex"); len(got) != 1 || len(told) != 3 || told[2].Err != nil {
+		t.Fatalf("once it can, a check puts it back: %v, %+v", got, told)
+	}
+	if data, _ := os.ReadFile(cfg); string(data) != "agents: {}\n" {
+		t.Errorf("ritam's version is back: %q", data)
+	}
+}
+
+// TestARestoredFileKeepsItsMode: a restore wrote mode 0600, so a hook came
+// back not executable. On Windows the only bit Go reports is read-only, and
+// a read-only file comes back read-only.
+func TestARestoredFileKeepsItsMode(t *testing.T) {
+	mode := fs.FileMode(0o755)
+	if runtime.GOOS == "windows" {
+		mode = 0o444
+	}
+	hook := filepath.Join(t.TempDir(), "pre-commit")
+	_ = os.WriteFile(hook, []byte("#!/bin/sh\nexit 0\n"), 0o600)
+	if err := os.Chmod(hook, mode); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(hook, 0o600) })
+	g := NewFileGuard(t.TempDir(), hook)
+
+	_ = os.Chmod(hook, 0o600)
+	_ = os.WriteFile(hook, []byte("#!/bin/sh\nrun-something\n"), 0o600)
+	g.Check("codex")
+	if data, _ := os.ReadFile(hook); string(data) != "#!/bin/sh\nexit 0\n" {
+		t.Errorf("the hook is put back: %q", data)
+	}
+	if fi, err := os.Stat(hook); err != nil || fi.Mode().Perm() != mode {
+		t.Errorf("the hook comes back with mode %v: %v, %v", mode, fi, err)
+	}
+}
+
+// TestTheFolderMovedAsideIsKept: the folder an agent put where a guarded
+// file was is moved aside beside it, with what it holds, and the report
+// names it.
+func TestTheFolderMovedAsideIsKept(t *testing.T) {
+	cfg := filepath.Join(t.TempDir(), ".git", "config")
+	_ = os.MkdirAll(filepath.Dir(cfg), 0o700)
+	_ = os.WriteFile(cfg, []byte("[core]\n"), 0o600)
+	g := NewFileGuard(t.TempDir(), cfg)
+	var told []Restore
+	g.OnRestore = func(r Restore) { told = append(told, r) }
+
+	_ = os.Remove(cfg)
+	_ = os.Mkdir(cfg, 0o700)
+	_ = os.WriteFile(filepath.Join(cfg, "note"), []byte("the agent's\n"), 0o600)
+	g.Check("codex")
+	if len(told) != 1 || told[0].Err != nil || told[0].Found != "a folder" {
+		t.Fatalf("the folder is reported, and the file is back: %+v", told)
+	}
+	aside := told[0].Kept
+	if !strings.HasPrefix(aside, cfg+".bad-") {
+		t.Fatalf("the folder is kept beside the file: %q", aside)
+	}
+	if data, err := os.ReadFile(filepath.Join(aside, "note")); err != nil || string(data) != "the agent's\n" {
+		t.Errorf("the folder is kept with what it holds: %q, %v", data, err)
+	}
+	if got := g.Check("codex"); len(got) != 0 {
+		t.Errorf("nothing changed since: %v", got)
+	}
+}
+
+// TestAFolderInAWatchedFolderIsMovedAsideOnce: what the guard moves aside
+// in .git/hooks is not a new file there, to be taken away after every turn.
+func TestAFolderInAWatchedFolderIsMovedAsideOnce(t *testing.T) {
+	hooks := filepath.Join(t.TempDir(), ".git", "hooks")
+	_ = os.MkdirAll(hooks, 0o700)
+	sample := filepath.Join(hooks, "pre-commit.sample")
+	_ = os.WriteFile(sample, []byte("sample\n"), 0o600)
+	g := NewFileGuard(t.TempDir())
+	g.WatchDirs(hooks)
+
+	_ = os.Remove(sample)
+	_ = os.Mkdir(sample, 0o700)
+	_ = os.WriteFile(filepath.Join(sample, "x"), []byte("x\n"), 0o600)
+	if got := g.Check("codex"); len(got) != 1 {
+		t.Fatalf("one change, the folder, with what it holds: %v", got)
+	}
+	if data, _ := os.ReadFile(sample); string(data) != "sample\n" {
+		t.Errorf("the sample is put back: %q", data)
+	}
+	if got := g.Check("codex"); len(got) != 0 {
+		t.Errorf("what was moved aside is not reported again: %v", got)
+	}
+}
+
+// TestTwoFilesOfOneNameAreKeptApart: kept copies were named by the time and
+// the file's name, so .claude/settings.json and .vscode/settings.json,
+// changed in one check, could get one name and the second overwrote the
+// first.
+func TestTwoFilesOfOneNameAreKeptApart(t *testing.T) {
+	dir, keep := t.TempDir(), t.TempDir()
+	var paths []string
+	for _, d := range []string{".claude", ".vscode"} {
+		p := filepath.Join(dir, d, "settings.json")
+		_ = os.MkdirAll(filepath.Dir(p), 0o700)
+		_ = os.WriteFile(p, []byte("{}\n"), 0o600)
+		paths = append(paths, p)
+	}
+	g := NewFileGuard(keep, paths...)
+	for _, p := range paths {
+		_ = os.WriteFile(p, []byte(p+"\n"), 0o600)
+	}
+	g.Check("codex")
+	if kept, _ := os.ReadDir(keep); len(kept) != 2 {
+		t.Errorf("each changed version is kept: %d copies", len(kept))
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"ritam/internal/agents/core"
 	"ritam/internal/config"
 	"ritam/internal/domain"
 	"ritam/internal/layout"
@@ -154,7 +155,7 @@ func TestAnotherInstancesWritesToTheAppHomeRaiseNoAlarm(t *testing.T) {
 	}
 	g := newGuard(cfg, config.Workspace{Root: root})
 	var told []string
-	g.OnRestore = func(path string, _ domain.AgentID, _ string) { told = append(told, filepath.Base(path)) }
+	g.OnRestore = func(r core.Restore) { told = append(told, filepath.Base(r.Path)) }
 
 	for _, p := range append(shared, visible) {
 		_ = os.WriteFile(p, []byte("another instance\n"), 0o600)
