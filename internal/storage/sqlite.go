@@ -70,7 +70,7 @@ func OpenSQLiteWith(path string, opts Options) (*SQLite, error) {
 	for _, p := range []string{"busy_timeout(5000)", "journal_mode(WAL)", "synchronous(NORMAL)", "foreign_keys(1)"} {
 		q.Add("_pragma", p)
 	}
-	db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(path)+"?"+q.Encode())
+	db, err := sql.Open("sqlite", fileURI(path)+"?"+q.Encode())
 	if err != nil {
 		unlock()
 		return nil, fmt.Errorf("sqlite: open %s: %w", path, err)
@@ -80,6 +80,13 @@ func OpenSQLiteWith(path string, opts Options) (*SQLite, error) {
 	// can never hit SQLITE_BUSY against itself.
 	db.SetMaxOpenConns(1)
 	db.SetConnMaxLifetime(0)
+	// The lock is on path, so a database opened anywhere else would be
+	// shared with another project under two different locks.
+	if err := checkMainFile(db, path); err != nil {
+		_ = db.Close()
+		unlock()
+		return nil, err
+	}
 
 	s := &SQLite{db: db, path: path, unlock: unlock, opts: opts}
 	if err := s.migrate(context.Background()); err != nil {
@@ -88,6 +95,44 @@ func OpenSQLiteWith(path string, opts Options) (*SQLite, error) {
 		return nil, err
 	}
 	return s, nil
+}
+
+// fileURI is path as a file: URI that SQLite reads back as exactly path.
+// The driver parses the DSN as a URI, where '#' starts a fragment, '?' the
+// query and '%' an escape: a project folder called C#App would otherwise
+// open a database called C, shared with every C#-something project beside
+// it. The replacer makes a single pass, so the '%' an escape adds is never
+// escaped again. A UNC path (\\server\share\...) is given an empty
+// authority: as file://server/share/... SQLite refused the server ("invalid
+// uri authority"), or dropped it when it was localhost, so a project on a
+// network share never opened.
+func fileURI(path string) string {
+	p := strings.NewReplacer("%", "%25", "?", "%3f", "#", "%23").Replace(filepath.ToSlash(path))
+	if strings.HasPrefix(p, "//") {
+		return "file://" + p
+	}
+	return "file:" + p
+}
+
+// checkMainFile makes sure the main database db opened is the file at path,
+// so a path SQLite reads differently from the OS is refused rather than
+// opening another file. It compares with os.SameFile, not the strings: on
+// macOS /var is a link to /private/var, and Windows paths differ in case
+// and in 8.3 short names.
+func checkMainFile(db *sql.DB, path string) error {
+	var file string
+	if err := db.QueryRow(`SELECT file FROM pragma_database_list WHERE name = 'main'`).Scan(&file); err != nil {
+		return fmt.Errorf("sqlite: open %s: %w", path, err)
+	}
+	opened, err := os.Stat(file)
+	if err != nil {
+		return fmt.Errorf("sqlite: opened %s instead of %s: %w", file, path, err)
+	}
+	want, err := os.Stat(path)
+	if err != nil || !os.SameFile(opened, want) {
+		return fmt.Errorf("sqlite: opened %s instead of %s", file, path)
+	}
+	return nil
 }
 
 // Snapshot writes a consistent copy of the database to path, which must not
