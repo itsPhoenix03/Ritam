@@ -693,6 +693,13 @@ func agentFactory(id domain.AgentID, ac config.AgentConfig, role domain.AgentRol
 // exercised end to end without any provider access. hooks may be nil: the
 // agent's tool calls then go through no hook of ritam's.
 func buildAdapter(id domain.AgentID, ac config.AgentConfig, role domain.AgentRole, forceMock bool, sessions *core.SessionRegistry, acc *core.Access, guard *core.FileGuard, hooks ports.HookMonitor, log *logging.Logger) (ports.AgentAdapter, domain.AgentKind, error) {
+	// Every adapter is built here (ritam.yaml's agents, recruits, the
+	// sandbox check), and the model goes on the CLI's command line. Mock
+	// agents are checked too, so a name that a real start would refuse is
+	// refused in a mock run as well.
+	if err := domain.CheckModelName(ac.Model); err != nil {
+		return nil, "", fmt.Errorf("agent %s: %w", id, err)
+	}
 	if forceMock || ac.Type == "mock" {
 		// A mock plays whichever part it has on the task: the task's
 		// authority can be any participant, and can change mid-task.

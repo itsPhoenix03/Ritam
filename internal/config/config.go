@@ -565,6 +565,14 @@ func (c *Config) Validate() error {
 	}
 	for _, name := range slices.Sorted(maps.Keys(c.Agents)) {
 		a := c.Agents[name]
+		// The name reaches file paths and the model the CLI's command line,
+		// and a project's ritam.yaml travels with clones.
+		if err := domain.CheckAgentName(name); err != nil {
+			bad("agents: %v", err)
+		}
+		if err := domain.CheckModelName(a.Model); err != nil {
+			bad("agents.%s: %v", name, err)
+		}
 		switch a.Type {
 		case "claude-code", "codex", "mock":
 		default:

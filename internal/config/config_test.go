@@ -360,3 +360,34 @@ func TestATurnThatMayBuildGetsLongerThanOneThatOnlyReads(t *testing.T) {
 		t.Error("an unset limit falls back to the defaults")
 	}
 }
+
+// TestValidateRefusesUnsafeAgentNamesAndModels: an agent's name reaches file
+// paths and its model the CLI's command line, and a project's ritam.yaml
+// travels with clones. Names the system uses for itself are not agents'.
+func TestValidateRefusesUnsafeAgentNamesAndModels(t *testing.T) {
+	agent := AgentConfig{Type: "codex", Role: "IMPLEMENTER", Enabled: true}
+	for _, name := range []string{"../x", "a b", "human", "orchestrator", "*"} {
+		cfg := Default()
+		cfg.Agents = map[string]AgentConfig{name: agent}
+		if err := cfg.Validate(); err == nil {
+			t.Errorf("an agent named %q must fail validation", name)
+		}
+	}
+	for _, model := range []string{`gpt" & echo pwned & rem "`, "--dangerously-bypass-approvals-and-sandbox", "gpt 6", "gpt%x%"} {
+		cfg := Default()
+		a := agent
+		a.Model = model
+		cfg.Agents = map[string]AgentConfig{"helper": a}
+		err := cfg.Validate()
+		if err == nil || !strings.Contains(err.Error(), "agents.helper") {
+			t.Errorf("model %q: Validate = %v, want an error naming agents.helper", model, err)
+		}
+	}
+	cfg := Default()
+	a := agent
+	a.Model = "us.anthropic.claude-sonnet-4-5-20250929-v1:0"
+	cfg.Agents = map[string]AgentConfig{"Reviewer.A": a}
+	if err := cfg.Validate(); err != nil {
+		t.Errorf("a usual name and model pass: %v", err)
+	}
+}

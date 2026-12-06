@@ -256,6 +256,10 @@ func (tm *Team) setAvailability(provider, model string, a availability) {
 // model, and remembers the answer.
 func (tm *Team) CheckModel(ctx context.Context, provider, model string) (ports.ModelInfo, error) {
 	info := ports.ModelInfo{Provider: provider, ID: model}
+	// The check runs the CLI with the model on its command line.
+	if err := domain.CheckModelName(model); err != nil {
+		return info, err
+	}
 	if tm.cfg.TUI.UseMockAgents {
 		// Nothing was asked of the account: a mock run proves nothing about
 		// the real provider and model. Recording "OK" here used to replace a
@@ -491,6 +495,11 @@ func (tm *Team) register(r recruitRecord) (domain.Agent, error) {
 	}
 	if _, exists := tm.reg.Get(id); exists {
 		return domain.Agent{}, fmt.Errorf("an agent called %s already exists", id)
+	}
+	// Recruit and load both come here, so a record team.json brought from a
+	// clone is checked like one the human typed.
+	if err := domain.CheckModelName(r.Model); err != nil {
+		return domain.Agent{}, err
 	}
 	if r.Provider != "claude-code" && r.Provider != "codex" {
 		return domain.Agent{}, fmt.Errorf("unknown provider %q (claude-code or codex)", r.Provider)

@@ -2,6 +2,9 @@ package app_test
 
 import (
 	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -128,5 +131,47 @@ func TestATeamRecruitedFromNothing(t *testing.T) {
 	}
 	if got, _ := sys.Service.GetTask(ctx, task.ID); got.State != domain.TaskCompleted {
 		t.Errorf("a task run by recruits should complete: %s (%s)", got.State, got.PauseReason)
+	}
+}
+
+// TestAHostileModelNameNeverJoinsTheTeam: a model name reaches the CLI's
+// command line, which cmd.exe re-reads for an npm shim, and team.json
+// travels with clones.
+func TestAHostileModelNameNeverJoinsTheTeam(t *testing.T) {
+	cfg := mockConfig(t)
+	hostile := `gpt" & echo pwned & rem "`
+	data, _ := json.Marshal([]map[string]any{{"name": "planted", "provider": "codex", "model": hostile, "role": "IMPLEMENTER"}})
+	if err := os.WriteFile(filepath.Join(filepath.Dir(cfg.Storage.Path), "team.json"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sys, err := build(t, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if agents, _ := sys.Service.Agents(ctx); hasAgent(agents, "planted") {
+		t.Error("a team.json recruit with a hostile model name joined the team")
+	}
+	for _, model := range []string{hostile, "--dangerously-bypass-approvals-and-sandbox", "gpt 6", "gpt\n6"} {
+		if _, err := sys.Service.Recruit(ctx, ports.RecruitInput{Name: "r1", Provider: "codex", Model: model}); err == nil {
+			t.Errorf("recruiting model %q must be refused", model)
+			_ = sys.Service.Dismiss(ctx, "r1")
+		}
+		if _, err := sys.Service.CheckModel(ctx, "codex", model); err == nil {
+			t.Errorf("checking model %q must be refused", model)
+		}
+	}
+}
+
+// TestAHostileModelNameInTheSettingsStopsTheBuild: an agent a project's
+// ritam.yaml defines reaches the same command line; its model is refused
+// where every adapter is built.
+func TestAHostileModelNameInTheSettingsStopsTheBuild(t *testing.T) {
+	cfg := mockConfig(t)
+	a := cfg.Agents["codex"]
+	a.Model = `gpt" & echo pwned & rem "`
+	cfg.Agents["codex"] = a
+	if _, err := build(t, cfg); err == nil || !strings.Contains(err.Error(), "model") {
+		t.Fatalf("Build with a hostile model = %v, want a model error", err)
 	}
 }
