@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
@@ -321,6 +322,195 @@ func TestHeldNavigationKeysAreNotTyping(t *testing.T) {
 	}
 	if m.convSel != 20 || m.typing() || strings.Contains(m.statusLine, "looked like typing") {
 		t.Errorf("twenty presses of j 30 ms apart: selection %d, typing %v, status %q", m.convSel, m.typing(), m.statusLine)
+	}
+}
+
+// TestAPasteBehindSlowFramesIsStillAPaste: on Windows each pasted key waits
+// in Bubble Tea's channel while the previous key's frame is drawn. A slow
+// frame spaces the keys out, but they are still one paste.
+func TestAPasteBehindSlowFramesIsStillAPaste(t *testing.T) {
+	svc := newFakeService()
+	m, clk := clockOn(populatedModel(svc))
+	m, _ = key(m, "i")
+	if m.mode != modePrompt {
+		t.Fatalf("setup: mode %v", m.mode)
+	}
+	clk.step = 0
+	clk.at = clk.at.Add(time.Second)
+	var cmds []tea.Cmd
+	for _, k := range pasteKeys("run the tests\nok, carefully") {
+		n, cmd := m.Update(k)
+		m = n.(Model)
+		cmds = append(cmds, cmd)
+		clk.at = clk.at.Add(80 * time.Millisecond) // the frame takes 80 ms
+		_ = m.View()
+		clk.at = clk.at.Add(200 * time.Microsecond) // the next key was already waiting
+	}
+	for _, c := range cmds {
+		runAll(c)
+	}
+	if s, c := svc.callCount("SendInstruction"), svc.callCount("Cancel"); s+c != 0 || m.mode != modePrompt {
+		t.Errorf("the paste sent %d instruction(s) and %d cancel(s); mode %v, prompt %q", s, c, m.mode, m.prompt.input)
+	}
+}
+
+// pasteBehindFrames sends keys through Update the way the Windows console
+// hands a paste over: each key is read 200 µs after the previous key's
+// frame, which takes frame. clk must not move by itself (step 0).
+func pasteBehindFrames(m Model, clk *fakeClock, keys []tea.KeyMsg, frame time.Duration) (Model, []tea.Cmd) {
+	var cmds []tea.Cmd
+	for _, k := range keys {
+		n, cmd := m.Update(k)
+		m = n.(Model)
+		cmds = append(cmds, cmd)
+		clk.at = clk.at.Add(frame)
+		_ = m.View()
+		clk.at = clk.at.Add(200 * time.Microsecond)
+	}
+	return m, cmds
+}
+
+// promptOpenOn opens the instruction prompt on a task with a decision
+// waiting, and stops the clock a second later for the test to move.
+func promptOpenOn(t *testing.T, svc *fakeService) (Model, *fakeClock) {
+	t.Helper()
+	m := populatedModel(svc)
+	m.decisions = []*domain.Decision{{ID: "DEC-1", TaskID: "TASK-001", Status: domain.DecisionProposed}}
+	m, clk := clockOn(m)
+	m, _ = key(m, "i")
+	if m.mode != modePrompt {
+		t.Fatalf("setup: mode %v", m.mode)
+	}
+	clk.step = 0
+	clk.at = clk.at.Add(time.Second)
+	return m, clk
+}
+
+// TestPastesUnderEveryFrameTimeAreHeld: however long the frames take, a
+// paste into the instruction prompt sends nothing and runs no command.
+func TestPastesUnderEveryFrameTimeAreHeld(t *testing.T) {
+	texts := []struct{ name, text string }{
+		{"instruction then cancel", "run the tests\nok, carefully"},
+		{"hotkeys on their own lines", "check the cache\nq\nc\na\nx\nthen quit"},
+		{"yes and blank lines", "yes\n\ny"},
+	}
+	for _, frame := range []time.Duration{0, 20 * time.Millisecond, 80 * time.Millisecond} {
+		for _, p := range texts {
+			t.Run(frame.String()+"/"+p.name, func(t *testing.T) {
+				svc := newFakeService()
+				m, clk := promptOpenOn(t, svc)
+				m, cmds := pasteBehindFrames(m, clk, pasteKeys(p.text), frame)
+				for _, c := range cmds {
+					runAll(c)
+				}
+				for _, call := range []string{"SendInstruction", "Cancel", "Approve", "Reject"} {
+					if n := svc.callCount(call); n != 0 {
+						t.Errorf("the paste called %s %d time(s)", call, n)
+					}
+				}
+				if m.quitting || m.mode != modePrompt {
+					t.Errorf("the paste left the prompt: mode %v, quitting %v, prompt %q", m.mode, m.quitting, m.prompt.input)
+				}
+			})
+		}
+	}
+}
+
+// TestAKeyTypedAfterAFrameIsNotABurst: a key read 100 ms after a key's frame
+// ended was typed after it, not queued behind it, so enter sends.
+func TestAKeyTypedAfterAFrameIsNotABurst(t *testing.T) {
+	svc := newFakeService()
+	m, clk := promptOpenOn(t, svc)
+	m, _ = key(m, "hello")
+	clk.at = clk.at.Add(80 * time.Millisecond)
+	_ = m.View()
+	clk.at = clk.at.Add(100 * time.Millisecond)
+	m, cmd := key(m, "enter")
+	if m.burst || m.mode != modeNormal || cmd == nil {
+		t.Errorf("enter 100 ms after a frame: burst %v, mode %v", m.burst, m.mode)
+	}
+}
+
+// TestAFrameForAnEventDoesNotStartABurst: a key typed just after the frame
+// of an event is not a paste, since nothing was queued behind that frame.
+func TestAFrameForAnEventDoesNotStartABurst(t *testing.T) {
+	svc := newFakeService()
+	m, clk := promptOpenOn(t, svc)
+	m, _ = key(m, "hello")
+	clk.at = clk.at.Add(time.Second)
+	n, _ := m.Update(domainEventMsg(domain.Event{Type: domain.EvtToolCall, TaskID: "TASK-001", AgentID: "opus",
+		Timestamp: clk.at, Summary: "opus Bash: go test ./..."}))
+	m = n.(Model)
+	clk.at = clk.at.Add(80 * time.Millisecond)
+	_ = m.View()
+	clk.at = clk.at.Add(time.Millisecond)
+	m, cmd := key(m, "enter")
+	if m.burst || m.mode != modeNormal || cmd == nil {
+		t.Errorf("enter 1 ms after an event's frame: burst %v, mode %v", m.burst, m.mode)
+	}
+}
+
+// TestAnEventInsideAPasteDoesNotEndIt: an event handled and drawn between
+// two keys of a paste does not make the next key look typed.
+func TestAnEventInsideAPasteDoesNotEndIt(t *testing.T) {
+	svc := newFakeService()
+	m, clk := promptOpenOn(t, svc)
+	m, _ = pasteBehindFrames(m, clk, pasteKeys("ab"), 80*time.Millisecond)
+	if !m.burst {
+		t.Fatal("setup: the second key of the paste is a burst")
+	}
+	n, _ := m.Update(domainEventMsg(domain.Event{Type: domain.EvtToolCall, TaskID: "TASK-001", AgentID: "opus",
+		Timestamp: clk.at, Summary: "opus Bash: go test ./..."}))
+	m = n.(Model)
+	clk.at = clk.at.Add(80 * time.Millisecond)
+	_ = m.View()
+	clk.at = clk.at.Add(200 * time.Microsecond)
+	m, cmd := key(m, "enter")
+	runAll(cmd)
+	if !m.burst || m.mode != modePrompt || svc.callCount("SendInstruction") != 0 {
+		t.Errorf("the enter after the event is still pasted: burst %v, mode %v", m.burst, m.mode)
+	}
+}
+
+// TestABracketedPasteIsABurst: a bracketed paste arrives as one message, so
+// no gap shows it; it is a burst itself, and an enter queued behind its
+// frame types a space rather than sending the prompt.
+func TestABracketedPasteIsABurst(t *testing.T) {
+	svc := newFakeService()
+	m, clk := promptOpenOn(t, svc)
+	n, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("check the cache"), Paste: true})
+	m = n.(Model)
+	if !m.burst {
+		t.Error("a bracketed paste is a burst")
+	}
+	clk.at = clk.at.Add(80 * time.Millisecond)
+	_ = m.View()
+	clk.at = clk.at.Add(200 * time.Microsecond)
+	m, cmd := key(m, "enter")
+	runAll(cmd)
+	if m.mode != modePrompt || svc.callCount("SendInstruction") != 0 || m.prompt.input != "check the cache " {
+		t.Errorf("the enter behind the paste sent the prompt: mode %v, prompt %q", m.mode, m.prompt.input)
+	}
+}
+
+// TestAModelWithoutFramesHasNoFrameRule: a Model built without newModel has
+// no frame clock. Keys and frames still work, and only the gap between keys,
+// or a bracketed paste, makes a burst.
+func TestAModelWithoutFramesHasNoFrameRule(t *testing.T) {
+	m, clk := clockOn(Model{ctx: context.Background(), svc: newFakeService(), width: 100, height: 40})
+	clk.step = 0
+	for _, k := range []string{"j", "k"} {
+		m, _ = key(m, k)
+		clk.at = clk.at.Add(80 * time.Millisecond)
+		_ = m.View()
+		clk.at = clk.at.Add(200 * time.Microsecond)
+	}
+	if m.burst {
+		t.Error("with no frame clock a key behind a frame is not a burst")
+	}
+	n, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("pasted"), Paste: true})
+	if !n.(Model).burst {
+		t.Error("a bracketed paste is a burst with no frame clock too")
 	}
 }
 

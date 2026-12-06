@@ -29,19 +29,27 @@ import (
 // message and is typed as text. The native Windows console does not: it
 // delivers a paste as one key event per character, each newline an Enter, so
 // a multi-line paste into the instruction prompt used to send its first line
-// and run the rest as hotkeys (q quits, c cancels). Two rules stop that:
+// and run the rest as hotkeys (q quits, c cancels). These rules stop that:
 //
 //   - keys arriving closer together than burstGap are a paste, not typing:
 //     in a text field Enter and Tab type a space instead of submitting or
 //     moving on, and destructive commands are ignored;
+//   - so is a key read less than burstGap after a frame that followed a key
+//     or a paste: it had been queued behind that frame, however long the
+//     frame took (queuedBehindFrame);
 //   - for textGuard after a text mode is left, the destructive single-key
 //     commands (quit, cancel, approve, reject) are ignored, in case the text
 //     ended early and what follows was meant as text.
+//
+// They are R1 and R2 of the key gate, below, which adds typing runs and
+// arming.
 const (
 	// burstGap is far below the gap between two keys typed by hand (tens of
 	// milliseconds at the fastest) and well above the gap between the key
-	// events of one paste, which are handled back to back: only an Update
-	// and a View (a few milliseconds on a busy screen) separate them.
+	// events of one paste, which are handled back to back. While frames are
+	// fast, the gap between two pasted keys stays under it; while they are
+	// slow, every pasted key waits a whole frame, and the frame rule
+	// (queuedBehindFrame) catches what the gap no longer shows.
 	burstGap = 15 * time.Millisecond
 	// textGuard is about the time it takes to notice a prompt has closed.
 	textGuard = 150 * time.Millisecond
@@ -61,8 +69,9 @@ const (
 // The key gate. Every key is classified before it is handled, by these
 // rules:
 //
-//   - R1, a burst: a key less than burstGap after the previous one is part
-//     of a paste (above).
+//   - R1, a burst: a bracketed paste, a key less than burstGap after the
+//     previous one, or a key read less than burstGap after a frame that
+//     followed a key or a burst, is part of a paste (above).
 //   - R2: for textGuard after a text field closes, quit, cancel, approve and
 //     reject are ignored (guarded).
 //   - R3, a typing run: two typed keys less than typingGap apart start a
@@ -108,9 +117,27 @@ func (m Model) clock() time.Time {
 // of a burst (R1), and tracks typing runs (R3).
 func (m Model) noteKey(msg tea.KeyMsg) Model {
 	now := m.clock()
-	m.burst = within(m.lastKeyAt, now, burstGap) // R1
+	// A bracketed paste arrives as one message, so no gap shows it; it is
+	// a burst itself, and the keys queued behind its frame join it.
+	prev := m.burst
+	m.burst = msg.Paste || within(m.lastKeyAt, now, burstGap) || m.queuedBehindFrame(now, prev)
 	m.lastKeyAt, m.keyAt = now, now
 	return m.noteTyping(msg)
+}
+
+// queuedBehindFrame reports whether a key read at now had been waiting while
+// the last frame was drawn: it is read less than burstGap after that frame
+// finished, and that frame followed a key, or a burst was already under way.
+//
+// The Windows console hands a paste over one key at a time, and each key
+// waits in Bubble Tea's unbuffered channel while the previous key's Update
+// and View run. A slow frame spaces the keys of a paste by the frame's
+// length, far more than burstGap; only the end of the frame shows that they
+// were queued. A frame that followed anything else (an event, a tick) proves
+// nothing on its own: a key typed by hand often lands just after one.
+func (m Model) queuedBehindFrame(now time.Time, inBurst bool) bool {
+	f := m.frames
+	return f != nil && (f.lastWasKey || inBurst) && within(f.done, now, burstGap)
 }
 
 // within reports whether now is less than d after t. A zero t, or a clock
