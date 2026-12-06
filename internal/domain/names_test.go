@@ -82,3 +82,27 @@ func TestAgentNames(t *testing.T) {
 		}
 	}
 }
+
+// TestSessionIDs: a resumed session's id is on the CLI's command line, so
+// the ids both CLIs use pass, and one an option parser or a shell could
+// read as anything but an id does not.
+func TestSessionIDs(t *testing.T) {
+	for _, id := range []string{
+		"3f2c7b9e-1d4a-4c1e-9b2a-0f6d5e4c3b2a", // a Claude session UUID
+		"0199a213-81c0-7800-8aa1-bbab2a035a53", // a Codex thread id
+		"thread-1", "a", "x.y:z_1", strings.Repeat("a", 128),
+	} {
+		if err := CheckSessionID(id); err != nil {
+			t.Errorf("CheckSessionID(%q) = %v, want nil", id, err)
+		}
+	}
+	for _, id := range []string{
+		"", "-", "--dangerously-bypass-approvals-and-sandbox", `x" & calc & rem "`,
+		"a b", "a\nb", "a/b", `a\b`, "a&b", "a%b", "a^b", "a|b", "a<b", "a>b", `a"b`, "a'b",
+		".x", "_x", ":x", "é", strings.Repeat("a", 129),
+	} {
+		if err := CheckSessionID(id); err == nil {
+			t.Errorf("CheckSessionID(%q) = nil, want an error", id)
+		}
+	}
+}

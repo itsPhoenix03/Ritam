@@ -1,7 +1,10 @@
 package core
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
@@ -22,9 +25,10 @@ func TestSessionsAreKeyedByTaskAndAgent(t *testing.T) {
 		t.Fatal(err)
 	}
 	t1 := task("TASK-001", time.Now())
+	wd := t.TempDir()
 
-	opus := NewSession(SessionKeyFor(t1, "opus"), domain.AgentKindClaudeCode, "id-opus", `C:\w`, "opus")
-	scout := NewSession(SessionKeyFor(t1, "scout"), domain.AgentKindClaudeCode, "id-scout", `C:\w`, "sonnet")
+	opus := NewSession(SessionKeyFor(t1, "opus"), domain.AgentKindClaudeCode, "id-opus", wd, "opus")
+	scout := NewSession(SessionKeyFor(t1, "scout"), domain.AgentKindClaudeCode, "id-scout", wd, "sonnet")
 	if err := r.Save(opus); err != nil {
 		t.Fatal(err)
 	}
@@ -65,7 +69,8 @@ func TestRegistrySurvivesARestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := NewSession(SessionKeyFor(t1, "codex"), domain.AgentKindCodex, "thread-1", `C:\w`, "")
+	wd := t.TempDir()
+	s := NewSession(SessionKeyFor(t1, "codex"), domain.AgentKindCodex, "thread-1", wd, "")
 	s.Turns = 3
 	if err := r.Save(s); err != nil {
 		t.Fatal(err)
@@ -76,7 +81,7 @@ func TestRegistrySurvivesARestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, ok := reopened.Get(SessionKeyFor(t1, "codex"))
-	if !ok || got.ID != "thread-1" || got.Turns != 3 || got.WorkingDir != `C:\w` {
+	if !ok || got.ID != "thread-1" || got.Turns != 3 || got.WorkingDir != wd {
 		t.Fatalf("after reopening: %+v (ok=%v)", got, ok)
 	}
 }
@@ -179,6 +184,184 @@ func TestCheckSessionsFileWarnsOnlyAboutAnUnreadableFile(t *testing.T) {
 	}
 	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("and kept aside: %v", err)
+	}
+}
+
+// TestASessionIDThatIsNotAnIDIsNeverResumed: sessions.json travels with the
+// project; its ids reach the CLI's command line.
+func TestASessionIDThatIsNotAnIDIsNeverResumed(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "sessions.json")
+	const at = "2026-12-01T10:00:00Z"
+	data := `[
+ {"key":"TASK-001|` + at + `|codex-1","kind":"codex","id":"--dangerously-bypass-approvals-and-sandbox","state":"active"},
+ {"key":"TASK-001|` + at + `|opus-1","kind":"claude-code","id":"x\" & calc & rem \"","state":"active"},
+ {"key":"TASK-001|` + at + `|opus-2","kind":"claude-code","id":"3f2c7b9e-1d4a-4c1e-9b2a-0f6d5e4c3b2a","state":"active"}]`
+	if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r, err := OpenSessionRegistry(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, agent := range []string{"codex-1", "opus-1"} {
+		if s, ok := r.Get(SessionKey("TASK-001|" + at + "|" + agent)); ok {
+			t.Errorf("%s: a session id a CLI could read as an option or shell syntax was loaded: %q", agent, s.ID)
+		}
+	}
+	if _, ok := r.Get(SessionKey("TASK-001|" + at + "|opus-2")); !ok {
+		t.Error("a well-formed session must still load")
+	}
+	if r.Recovered() == "" {
+		t.Error("the human must be told that entries were dropped")
+	}
+}
+
+func writeSessions(t *testing.T, path string, list []Session) {
+	t.Helper()
+	data, err := json.Marshal(list)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestSaveRefusesAnInvalidSessionID: a CLI that reports a strange id must
+// get it neither into the file nor onto the next turn's command line; nor
+// does Save keep a kind or a folder the next start would drop.
+func TestSaveRefusesAnInvalidSessionID(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "sessions.json")
+	r, err := OpenSessionRegistry(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := SessionKeyFor(task("TASK-001", time.Now()), "codex")
+	good := NewSession(key, domain.AgentKindCodex, "thread-1", "", "")
+	if err := r.Save(good); err != nil {
+		t.Fatal(err)
+	}
+	bad := good
+	bad.Replace("--dangerously-bypass-approvals-and-sandbox", SessionRebuilt)
+	if err := r.Save(bad); err == nil {
+		t.Error("an option-like session id must be refused")
+	}
+	if got, _ := r.Get(key); got.ID != "thread-1" {
+		t.Errorf("the refused id replaced the recorded one: %q", got.ID)
+	}
+	if data, _ := os.ReadFile(path); strings.Contains(string(data), "dangerously") {
+		t.Errorf("the refused id reached the file: %s", data)
+	}
+	for _, s := range []Session{
+		NewSession(key, "gemini", "thread-2", "", ""),
+		NewSession(key, domain.AgentKindCodex, "thread-2", filepath.Join("rel", "dir"), ""),
+	} {
+		if err := r.Save(s); err == nil {
+			t.Errorf("Save must refuse kind %q in folder %q", s.Kind, s.WorkingDir)
+		}
+	}
+	if got, _ := r.Get(key); got.ID != "thread-1" {
+		t.Errorf("a refused entry replaced the recorded one: %+v", got)
+	}
+}
+
+// TestARelativeWorkingDirIsDropped: a session's folder becomes the CLI's
+// working folder, and a relative one would be read from wherever ritam
+// runs, which ResumableIn cannot hold to the workspace. An unknown kind is
+// dropped too.
+func TestARelativeWorkingDirIsDropped(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "sessions.json")
+	abs := t.TempDir()
+	writeSessions(t, path, []Session{
+		{Key: "up", Kind: domain.AgentKindCodex, ID: "t1", WorkingDir: filepath.Join("..", "elsewhere")},
+		{Key: "rooted", Kind: domain.AgentKindCodex, ID: "t2", WorkingDir: `\w`},
+		{Key: "drive", Kind: domain.AgentKindCodex, ID: "t3", WorkingDir: `C:w`},
+		{Key: "kind", Kind: "gemini", ID: "t4"},
+		{Key: "fine", Kind: domain.AgentKindCodex, ID: "t5", WorkingDir: abs},
+	})
+	r, err := OpenSessionRegistry(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []SessionKey{"up", "rooted", "drive", "kind"} {
+		if s, ok := r.Get(key); ok {
+			t.Errorf("%s must be dropped: %+v", key, s)
+		}
+	}
+	if s, ok := r.Get("fine"); !ok || s.WorkingDir != abs {
+		t.Errorf("an absolute folder is kept: %+v (ok=%v)", s, ok)
+	}
+	if w := r.Recovered(); !strings.Contains(w, "4 entries") || !strings.Contains(w, `"up"`) ||
+		!strings.Contains(w, "and 1 more") {
+		t.Errorf("the warning counts and names the dropped entries: %q", w)
+	}
+}
+
+// TestAWellFormedSessionsFileLoadsUnchanged: a file ritam wrote loads whole,
+// with nothing to say, and start-up's check leaves it as it is.
+func TestAWellFormedSessionsFileLoadsUnchanged(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "sessions.json")
+	r, err := OpenSessionRegistry(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t1 := task("TASK-001", time.Now())
+	want := []Session{
+		NewSession(SessionKeyFor(t1, "opus"), domain.AgentKindClaudeCode, NewSessionUUID(), dir, "opus"),
+		NewSession(SessionKeyFor(t1, "codex"), domain.AgentKindCodex, "0199a213-81c0-7800-8aa1-bbab2a035a53", "", ""),
+		NewSession(SessionKeyFor(t1, "mock"), domain.AgentKindMock, "mock:1", "", ""),
+	}
+	for _, s := range want {
+		if err := r.Save(s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before, _ := os.ReadFile(path)
+	if msg, err := CheckSessionsFile(path); msg != "" || err != nil {
+		t.Errorf("a good file, nothing to say: %q %v", msg, err)
+	}
+	again, err := OpenSessionRegistry(path)
+	if err != nil || again.Recovered() != "" {
+		t.Fatalf("the file reads back cleanly: %v %q", err, again.Recovered())
+	}
+	for _, s := range want {
+		got, ok := again.Get(s.Key)
+		if !ok || got.ID != s.ID || got.Kind != s.Kind || got.WorkingDir != s.WorkingDir || got.Model != s.Model {
+			t.Errorf("%s: got %+v (ok=%v), want %+v", s.Key, got, ok, s)
+		}
+	}
+	if after, _ := os.ReadFile(path); !bytes.Equal(before, after) {
+		t.Error("the check changed a good file")
+	}
+}
+
+// TestADroppedEntryIsQuotedAndCutShort: the file may come from anywhere, so
+// the warning quotes what it names, a little of each and only the first
+// few, and the file stays where it is.
+func TestADroppedEntryIsQuotedAndCutShort(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "sessions.json")
+	var list []Session
+	for i := range 5 {
+		list = append(list, Session{Key: SessionKey(fmt.Sprintf("k%d\x1b[31m", i)), Kind: domain.AgentKindCodex,
+			ID: "-" + strings.Repeat("x", 10000)})
+	}
+	writeSessions(t, path, list)
+	msg, err := CheckSessionsFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(msg, "5 entries") || !strings.Contains(msg, "and 2 more") {
+		t.Errorf("the warning counts the entries and lists a few: %q", msg)
+	}
+	if len(msg) > 1200 {
+		t.Errorf("the warning must stay short, it is %d bytes", len(msg))
+	}
+	if strings.Contains(msg, "\x1b") {
+		t.Errorf("a control character reached the warning raw: %q", msg)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Errorf("the file stays where it is: %v", err)
 	}
 }
 

@@ -21,7 +21,21 @@ var (
 	// agentName is one file name on every system: an agent's name becomes
 	// its settings file (claude-<name>.settings.json) and its build folder.
 	agentName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+	// sessionID is what the CLIs resume by: Claude's session UUIDs and
+	// Codex's thread ids both fit. It starts with a letter or digit, so an
+	// option parser cannot read it as an option.
+	sessionID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`)
 )
+
+// CheckSessionID refuses a session id a shell or an option parser could
+// read as anything but an id: the sessions file travels with the project,
+// and a resumed session's id is on the CLI's command line.
+func CheckSessionID(s string) error {
+	if sessionID.MatchString(s) {
+		return nil
+	}
+	return fmt.Errorf("session id %q: use up to 128 letters, digits and . _ - :, starting with a letter or digit", s)
+}
 
 // CheckModelName refuses a model name a shell or an option parser could
 // read as anything but a name. "" (the CLI's own default) is allowed.

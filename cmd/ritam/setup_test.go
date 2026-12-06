@@ -214,6 +214,29 @@ func TestAnEmptySessionsFileDoesNotStopStartUp(t *testing.T) {
 	}
 }
 
+// TestADroppedSessionIsNamedAtStartUp: a session a cloned project's
+// sessions.json brings with an id a CLI could read as an option is dropped,
+// and start-up says so with its other notices.
+func TestADroppedSessionIsNamedAtStartUp(t *testing.T) {
+	_, project := inProject(t)
+	hidden := filepath.Join(project, brand.HiddenDir())
+	if err := os.MkdirAll(hidden, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	data := `[{"key":"TASK-001|2026-12-01T10:00:00Z|codex-1","kind":"codex",` +
+		`"id":"--dangerously-bypass-approvals-and-sandbox","state":"active"}]`
+	if err := os.WriteFile(filepath.Join(hidden, "sessions.json"), []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, pl, err := prepare("")
+	if err != nil {
+		t.Fatalf("ritam must start: %v", err)
+	}
+	if !strings.Contains(strings.Join(pl.notices, "\n"), "1 entry of the agents' session record") {
+		t.Errorf("the human is told an entry was dropped: %v", pl.notices)
+	}
+}
+
 // TestTheDataCommandsWorkTogether: archive -clear empties the project, and
 // restore brings the archive back.
 func TestTheDataCommandsWorkTogether(t *testing.T) {

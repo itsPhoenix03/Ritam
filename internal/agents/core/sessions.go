@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -109,6 +110,26 @@ func (s *Session) Replace(id string, state SessionState) {
 	s.ReportedInputTokens, s.ReportedCachedTokens, s.ReportedOutputTokens = 0, 0, 0
 }
 
+// check refuses an entry no agent may resume. Its id goes on the CLI's
+// command line and its folder becomes the CLI's working folder, and the
+// sessions file travels with the project, so a clone can bring either.
+func (s Session) check() error {
+	if err := domain.CheckSessionID(s.ID); err != nil {
+		return err
+	}
+	switch s.Kind {
+	case domain.AgentKindClaudeCode, domain.AgentKindCodex, domain.AgentKindMock:
+	default:
+		return fmt.Errorf("kind %q: not claude-code, codex or mock", s.Kind)
+	}
+	// A relative folder would be read from wherever ritam runs, which
+	// ResumableIn cannot hold to the workspace.
+	if s.WorkingDir != "" && !filepath.IsAbs(s.WorkingDir) {
+		return fmt.Errorf("working folder %q is not an absolute path", s.WorkingDir)
+	}
+	return nil
+}
+
 // CostSince returns how much the session's reported running cost grew since
 // the last report, and records total as the new baseline.
 func (s *Session) CostSince(total float64) float64 { return since(total, &s.ReportedCostUSD) }
@@ -161,6 +182,10 @@ func (r *SessionRegistry) UseGuard(g *FileGuard) {
 // Recovered saying so. Refusing to start would leave the human nothing to do
 // but delete it by hand; keeping it lets a human still find the sessions it
 // recorded. Only a file that can be neither read nor moved is an error.
+//
+// An entry no agent may resume (see check) is dropped, and Recovered says
+// which; those agents start new conversations. The file keeps it until the
+// next save.
 func OpenSessionRegistry(path string) (*SessionRegistry, error) {
 	r := &SessionRegistry{path: path, entries: map[SessionKey]Session{}}
 	if path == "" {
@@ -178,9 +203,10 @@ func OpenSessionRegistry(path string) (*SessionRegistry, error) {
 }
 
 // CheckSessionsFile keeps an unreadable sessions file at path aside, as
-// OpenSessionRegistry would, and returns the warning for the human ("" when
-// the file is fine or absent). Start-up calls it so the warning is shown
-// and logged with the other start-up notices.
+// OpenSessionRegistry would, and returns the warning for the human: where
+// the file went, or which entries the registry will drop ("" when the file
+// is fine or absent). Start-up calls it so the warning is shown and logged
+// with the other start-up notices.
 func CheckSessionsFile(path string) (string, error) {
 	if path == "" {
 		return "", nil
@@ -191,6 +217,7 @@ func CheckSessionsFile(path string) (string, error) {
 
 // loadSessions reads the sessions file at path. One that does not parse is
 // renamed to <path>.bad-<time> and reported in notice, with no sessions.
+// Entries that check refuses are left out and named in notice.
 func loadSessions(path string) (list []Session, notice string, err error) {
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -208,11 +235,51 @@ func loadSessions(path string) (list []Session, notice string, err error) {
 		return nil, fmt.Sprintf("warning: the agents' session record %s could not be read (%v); it was kept as %s "+
 			"and agents start new conversations", path, err, keptAs), nil
 	}
-	return list, "", nil
+	kept := list[:0]
+	var why []string
+	for _, s := range list {
+		if err := s.check(); err != nil {
+			// The entry is quoted, so nothing it holds reaches the screen
+			// raw, and cut short, as it may be any size.
+			why = append(why, clip(fmt.Sprintf("%q: %v", s.Key, err), 160))
+			continue
+		}
+		kept = append(kept, s)
+	}
+	if len(why) == 0 {
+		return kept, "", nil
+	}
+	return kept, droppedNotice(path, why), nil
 }
 
-// Recovered is the warning about an unreadable sessions file found when the
-// registry was opened, "" when there was none.
+// droppedNotice tells the human that entries of the sessions file at path
+// were dropped, and why: the first few reasons, and how many more.
+func droppedNotice(path string, why []string) string {
+	what := "1 entry of the agents' session record " + path + " was dropped"
+	if len(why) > 1 {
+		what = fmt.Sprintf("%d entries of the agents' session record %s were dropped", len(why), path)
+	}
+	const listed = 3
+	if len(why) > listed {
+		why = append(why[:listed], fmt.Sprintf("and %d more", len(why)-listed))
+	}
+	return fmt.Sprintf("warning: %s (not valid: %s); those agents start new conversations", what, strings.Join(why, "; "))
+}
+
+// clip cuts s to at most n characters, marking the cut.
+func clip(s string, n int) string {
+	for i := range s {
+		if n == 0 {
+			return s[:i] + "..."
+		}
+		n--
+	}
+	return s
+}
+
+// Recovered is the warning about the sessions file found when the registry
+// was opened: an unreadable file kept aside, or entries dropped. "" when
+// there was none.
 func (r *SessionRegistry) Recovered() string { return r.recovered }
 
 // Path reports where the registry is stored, "" when in memory only.
@@ -226,8 +293,13 @@ func (r *SessionRegistry) Get(key SessionKey) (Session, bool) {
 	return s, ok
 }
 
-// Save records s and writes the registry to disk.
+// Save records s and writes the registry to disk. It refuses an entry the
+// next start would drop (see check): a CLI that reports a strange id must
+// get it neither into the file nor onto the next turn's command line.
 func (r *SessionRegistry) Save(s Session) error {
+	if err := s.check(); err != nil {
+		return fmt.Errorf("sessions: %s not recorded: %w", s.Key, err)
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.entries[s.Key] = s
