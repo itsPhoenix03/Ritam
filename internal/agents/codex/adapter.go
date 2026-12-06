@@ -398,11 +398,17 @@ func (a *CodexAdapter) runTurn(ctx context.Context, t *domain.Task, m domain.Mes
 	defer cleanup()
 
 	runner := *a.runner
+	// The turn's start for the review is taken before the grant is read, so
+	// a narrowing of the access between the two still reaches this turn. The
+	// grant is read once: the brief and the build folder must agree.
+	began := time.Now()
+	var g core.Grant
 	// The write rules go inside the brief, before the reply format, which
 	// must be the last thing the model reads.
 	rules := ""
 	if a.cfg.AllowWrites {
-		rules = core.WriteRules(core.ResolveWorkingDir(a.cfg.WorkingDir), a.access.GrantFor(t, a.id, a.cfg.AllowedCommands))
+		g = a.access.GrantFor(t, a.id, a.cfg.AllowedCommands)
+		rules = core.WriteRules(core.ResolveWorkingDir(a.cfg.WorkingDir), g)
 	}
 	prompt := renderPrompt(t, m, rules)
 	args := a.buildArgs(lastMessage)
@@ -424,11 +430,8 @@ func (a *CodexAdapter) runTurn(ctx context.Context, t *domain.Task, m domain.Mes
 		if t != nil {
 			task = t.ID
 		}
-		scope := ports.TurnScope{Task: task, Agent: a.id, Kind: domain.AgentKindCodex}
-		if a.cfg.AllowWrites {
-			scope.BuildDir = a.access.GrantFor(t, a.id, a.cfg.AllowedCommands).BuildDir
-		}
-		hook = a.hooks.BeginTurn(scope)
+		hook = a.hooks.BeginTurn(ports.TurnScope{Task: task, Agent: a.id, Kind: domain.AgentKindCodex,
+			BuildDir: g.BuildDir, Began: began})
 		env := maps.Clone(runner.Env)
 		if env == nil {
 			env = map[string]string{}

@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"ritam/internal/domain"
 )
@@ -186,4 +187,70 @@ func TestAnAgentWithNoSandboxRunsNoCommandsUnlessAllowed(t *testing.T) {
 			t.Errorf("level %s: allowed, every agent builds: %+v", level, g)
 		}
 	}
+}
+
+// TestNarrowedSince: what takes something from an agent's grant counts
+// against a turn that read its grant at or before that moment; what adds to
+// it, or touches only another agent or one that runs no commands, does not.
+func TestNarrowedSince(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		who    domain.AgentID
+		change func(a *Access)
+		want   bool
+	}{
+		{"a lower level", "opus", func(a *Access) { a.Set(domain.AccessSandboxedBuilder, []string{"go build", "go test"}) }, true},
+		{"a command taken off the list", "opus", func(a *Access) { a.Set(domain.AccessBuildAndTest, []string{"go build"}) }, true},
+		{"a command added", "opus", func(a *Access) { a.Set(domain.AccessBuildAndTest, []string{"go build", "go test", "make"}) }, false},
+		{"a higher level", "opus", func(a *Access) { a.Set(domain.AccessAnyCommand, []string{"go build", "go test"}) }, false},
+		{"the same settings again", "opus", func(a *Access) { a.Set(domain.AccessBuildAndTest, []string{" go  build", "go test"}) }, false},
+		{"unsandboxed agents no longer allowed", "opus", func(a *Access) { a.SetAllowUnsandboxed(false) }, true},
+		{"unsandboxed agents still allowed", "opus", func(a *Access) { a.SetAllowUnsandboxed(true) }, false},
+		{"its sandbox lost", "opus", func(a *Access) { a.SetSandboxed("opus", false) }, true},
+		{"its sandbox confirmed", "opus", func(a *Access) { a.SetSandboxed("opus", true) }, false},
+		{"another agent's sandbox lost", "opus", func(a *Access) { a.SetSandboxed("codex", false) }, false},
+		{"its sandbox still missing", "gpt", func(a *Access) { a.SetSandboxed("gpt", false) }, false},
+		{"its write access lost", "opus", func(a *Access) { a.SetWrites("opus", false) }, true},
+		{"it left the team", "opus", func(a *Access) { a.Forget("opus") }, true},
+		{"still read-only", "sonnet", func(a *Access) { a.SetWrites("sonnet", false) }, false},
+		{"a lower level, for an agent that does not write", "sonnet",
+			func(a *Access) { a.Set(domain.AccessFilesOnly, nil) }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := NewAccess(domain.AccessBuildAndTest, []string{"go build", "go test"})
+			a.SetAllowUnsandboxed(true)
+			for _, id := range []domain.AgentID{"opus", "codex"} {
+				a.SetWrites(id, true)
+				a.SetSandboxed(id, true)
+			}
+			a.SetWrites("gpt", true) // writes, with no sandbox
+			a.SetWrites("sonnet", false)
+			began := time.Now()
+			tc.change(a)
+			if got := a.NarrowedSince(tc.who, began); got != tc.want {
+				t.Errorf("NarrowedSince(%s) = %v, want %v", tc.who, got, tc.want)
+			}
+		})
+	}
+
+	t.Run("at the same moment", func(t *testing.T) {
+		a := NewAccess(domain.AccessBuildAndTest, nil)
+		a.SetWrites("opus", true)
+		at := time.Now()
+		a.narrowed = at
+		a.narrowedFor["codex"] = at
+		if !a.NarrowedSince("opus", at) || !a.NarrowedSince("codex", at) {
+			t.Error("a narrowing in the same clock tick as the read must count")
+		}
+	})
+	t.Run("before the turn read its grant", func(t *testing.T) {
+		a := NewAccess(domain.AccessBuildAndTest, nil)
+		a.SetWrites("opus", true)
+		began := time.Now()
+		a.narrowed = began.Add(-time.Millisecond)
+		a.narrowedFor["opus"] = began.Add(-time.Millisecond)
+		if a.NarrowedSince("opus", began) {
+			t.Error("a narrowing before the read is already in the turn's grant")
+		}
+	})
 }

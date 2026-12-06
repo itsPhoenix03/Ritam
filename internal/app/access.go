@@ -13,14 +13,17 @@ import (
 	"ritam/internal/domain"
 	"ritam/internal/layout"
 	"ritam/internal/ports"
+	"ritam/internal/review/facts"
 )
 
 // The workspace's access level: what agents may run beyond editing files.
 //
-// One policy is shared by every adapter and read on every turn, so the
-// human's change applies from each agent's next turn. A change is saved to
-// the project's settings file (which overrides the global one) and recorded
-// in the events of every open task. A global launch stays at level 0.
+// One policy is shared by every adapter and read when each turn starts, so
+// a raise applies from each agent's next turn. A narrowing applies at once:
+// a turn already running may run no more commands (grantCheck), since its
+// CLI keeps the flags it started with. A change is saved to the project's
+// settings file (which overrides the global one) and recorded in the events
+// of every open task. A global launch stays at level 0.
 
 // accessControl owns the live policy and its settings file.
 type accessControl struct {
@@ -71,6 +74,14 @@ func newAccessControl(cfg *config.Config, ws config.Workspace) *accessControl {
 
 // info reports the policy as the settings tab shows it.
 func (c *accessControl) info() ports.AccessInfo {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.infoLocked()
+}
+
+// infoLocked is info for a caller holding c.mu, which set holds while it
+// changes held.
+func (c *accessControl) infoLocked() ports.AccessInfo {
 	level, cmds := c.live.Get()
 	_, blocked := core.SafeCommands(cmds)
 	return ports.AccessInfo{Level: level, Commands: cmds, Blocked: blocked, Locked: c.locked,
@@ -83,35 +94,35 @@ func (c *accessControl) set(ctx context.Context, in ports.AccessChange) (ports.A
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if !in.Level.Valid() {
-		return c.info(), fmt.Errorf("access level %d: use 0 to 3", int(in.Level))
+		return c.infoLocked(), fmt.Errorf("access level %d: use 0 to 3", int(in.Level))
 	}
 	cmds := core.CleanCommands(in.Commands)
 	if _, blocked := core.SafeCommands(cmds); len(blocked) > 0 {
-		return c.info(), fmt.Errorf("%s: always blocked, at every level (destructive, or a bare interpreter "+
+		return c.infoLocked(), fmt.Errorf("%s: always blocked, at every level (destructive, or a bare interpreter "+
 			"or shell that would run anything: name the tool instead, such as python -m pytest)",
 			strings.Join(blocked, ", "))
 	}
 	from, before := c.live.Get()
 	if in.Level != from && c.locked != "" {
-		return c.info(), fmt.Errorf("access cannot change: %s", c.locked)
+		return c.infoLocked(), fmt.Errorf("access cannot change: %s", c.locked)
 	}
 	if in.Level == from && slices.Equal(cmds, before) {
-		return c.info(), nil
+		return c.infoLocked(), nil
 	}
 	// The approval is recorded on this machine first: a project file that
 	// says more than was approved here is held back at the next start.
 	approved := config.AccessConfig{Level: int(in.Level), Commands: cmds}
 	if c.saveGrant != nil {
 		if err := c.guard.Write(c.projectsFile, func() error { return c.saveGrant(approved) }); err != nil {
-			return c.info(), err
+			return c.infoLocked(), err
 		}
 	}
 	if c.file != "" {
 		if err := c.guard.Write(c.file, func() error { return config.SaveAccess(c.file, approved) }); err != nil {
-			return c.info(), err
+			return c.infoLocked(), err
 		}
 	}
-	c.live.Set(in.Level, cmds)
+	narrowed := c.live.Set(in.Level, cmds)
 	c.held = ""
 
 	summary := "access commands: " + listOrNone(cmds)
@@ -120,6 +131,11 @@ func (c *accessControl) set(ctx context.Context, in ports.AccessChange) (ports.A
 		if w := unsandboxedWarning(in.Level, c.live.Unsandboxed(), c.live.AllowsUnsandboxed()); w != "" {
 			summary += "; " + w
 		}
+	}
+	// A running turn's CLI keeps the flags it started with, so the review
+	// refuses its commands instead (grantCheck), and the record says so.
+	if narrowed {
+		summary += "; a running turn may run no more commands, and each agent's next turn starts with this"
 	}
 	details := map[string]string{"level": fmt.Sprint(int(in.Level)), "from": fmt.Sprint(int(from)),
 		"commands": strings.Join(cmds, ", ")}
@@ -132,7 +148,7 @@ func (c *accessControl) set(ctx context.Context, in ports.AccessChange) (ports.A
 			c.publish(domain.Event{Type: domain.EvtAccessLevel, TaskID: id, Summary: summary, Details: details})
 		}
 	}
-	return c.info(), nil
+	return c.infoLocked(), nil
 }
 
 // recordStart notes in a new task's events the level it starts at and who
@@ -261,6 +277,19 @@ func listOrNone(cmds []string) string {
 		return "none"
 	}
 	return strings.Join(cmds, ", ")
+}
+
+// grantCheck refuses the shell calls of a turn whose grant was narrowed
+// after the turn read it: its CLI still runs with the old grant's flags.
+// The narrowing may be the human's (a lower level, a command taken off the
+// list) or the agent's own standing (a lost sandbox or write access), so
+// the reason names neither.
+func (c *accessControl) grantCheck(scope ports.TurnScope, _ facts.Call) (bool, string) {
+	if c.live.NarrowedSince(scope.Agent, scope.Began) {
+		return false, "it was narrowed after this turn began; finish the turn without running commands, " +
+			"or ask the human"
+	}
+	return true, ""
 }
 
 // sandboxDeclarer is an adapter that says whether its CLI runs the agent's

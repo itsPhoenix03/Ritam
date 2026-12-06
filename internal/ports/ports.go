@@ -649,8 +649,10 @@ type Service interface {
 	// Access reports the workspace's access level and command list.
 	Access(ctx context.Context) (AccessInfo, error)
 	// SetAccess changes them, saves them to the project's settings, and
-	// records the change in the events of every open task. It applies from
-	// each agent's next turn.
+	// records the change in the events of every open task. A raise applies
+	// from each agent's next turn. A narrowing applies at once: a turn
+	// already running may run no more commands, since its CLI keeps the
+	// flags it started with.
 	SetAccess(ctx context.Context, in AccessChange) (AccessInfo, error)
 
 	// Review reports how the agents' tool calls are approved.

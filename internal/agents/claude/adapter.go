@@ -490,6 +490,9 @@ func (a *ClaudeCodeAdapter) openSession(t *domain.Task) (core.Session, bool) {
 // runTurn sends one message in sess: the full brief when the session is new,
 // the short standing brief when it is being resumed.
 func (a *ClaudeCodeAdapter) runTurn(ctx context.Context, t *domain.Task, m domain.Message, sess core.Session, resuming bool) (*core.OneShotResult, string, error, error) {
+	// The turn's start for the review is taken before the grant is read, so
+	// a narrowing of the access between the two still reaches this turn.
+	began := time.Now()
 	g := a.grant(t)
 	// The write rules go inside the brief, before the reply format, which
 	// must be the last thing the model reads.
@@ -520,7 +523,8 @@ func (a *ClaudeCodeAdapter) runTurn(ctx context.Context, t *domain.Task, m domai
 		if t != nil {
 			task = t.ID
 		}
-		hook = a.hooks.BeginTurn(ports.TurnScope{Task: task, Agent: a.id, Kind: domain.AgentKindClaudeCode, BuildDir: g.BuildDir})
+		hook = a.hooks.BeginTurn(ports.TurnScope{Task: task, Agent: a.id, Kind: domain.AgentKindClaudeCode,
+			BuildDir: g.BuildDir, Began: began})
 		env := maps.Clone(runner.Env)
 		if env == nil {
 			env = map[string]string{}

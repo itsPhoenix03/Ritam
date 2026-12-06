@@ -4,13 +4,18 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"ritam/internal/domain"
 )
 
 // Access is a workspace's access level and command list, shared by every
-// adapter. Adapters read it on each turn, so a change the human makes in the
-// settings tab applies from every agent's next turn, mid-task included.
+// adapter. An adapter reads it when a turn starts and gives it to the CLI,
+// as flags and in the brief, so a raise applies from each agent's next turn.
+// A narrowing reaches running turns too: Access remembers when it happened
+// (NarrowedSince), and the review refuses the shell calls of a turn that
+// read its grant before then, since that turn's CLI still has the old
+// flags.
 //
 // It also knows which agents run their CLI in a sandbox: at the sandboxed
 // builder level only those may build and test.
@@ -26,14 +31,43 @@ type Access struct {
 	// levels 2 and 3. Off, every level builds the way level 1 does: only
 	// sandboxed agents run commands.
 	allowUnsandboxed bool
+	// narrowed is when the level, the command list or allowUnsandboxed last
+	// took something away; narrowedFor is when one agent's own standing
+	// (its sandbox, its write access, its place on the team) last did.
+	narrowed    time.Time
+	narrowedFor map[domain.AgentID]time.Time
 }
 
 // SetAllowUnsandboxed says whether agents with no verified sandbox may run
-// commands at levels 2 and 3.
+// commands at levels 2 and 3. Turning it off is a narrowing.
 func (a *Access) SetAllowUnsandboxed(allow bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.allowUnsandboxed && !allow {
+		a.narrowed = time.Now()
+	}
 	a.allowUnsandboxed = allow
+}
+
+// NarrowedSince reports whether agent id's grant was narrowed at or after
+// t, so a turn that read its grant at t runs with more than the policy now
+// allows. "At" counts too: a change in the same clock tick is not missed,
+// and on Windows a tick can be half a millisecond or longer.
+func (a *Access) NarrowedSince(id domain.AgentID, t time.Time) bool {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	if n := a.narrowedFor[id]; !n.IsZero() && !n.Before(t) {
+		return true
+	}
+	// The level and the command list reach only agents that write: a
+	// read-only agent's CLI gets read-only tools at every level.
+	return a.writers[id] && !a.narrowed.IsZero() && !a.narrowed.Before(t)
+}
+
+// narrowForLocked records that agent id's own standing lost something now.
+// The caller holds a.mu for writing.
+func (a *Access) narrowForLocked(id domain.AgentID) {
+	a.narrowedFor[id] = time.Now()
 }
 
 // AllowsUnsandboxed reports whether agents with no verified sandbox may run
@@ -46,7 +80,8 @@ func (a *Access) AllowsUnsandboxed() bool {
 
 // NewAccess builds the policy at a level with a command list.
 func NewAccess(level domain.AccessLevel, commands []string) *Access {
-	a := &Access{sandboxed: map[domain.AgentID]bool{}, writers: map[domain.AgentID]bool{}}
+	a := &Access{sandboxed: map[domain.AgentID]bool{}, writers: map[domain.AgentID]bool{},
+		narrowedFor: map[domain.AgentID]time.Time{}}
 	a.Set(level, commands)
 	return a
 }
@@ -60,36 +95,51 @@ func (a *Access) Get() (domain.AccessLevel, []string) {
 
 // Set changes the level and the command list. Blank and repeated commands
 // are dropped; destructive ones are kept here (so the settings tab can show
-// them as blocked) and filtered out of every grant.
-func (a *Access) Set(level domain.AccessLevel, commands []string) {
+// them as blocked) and filtered out of every grant. It reports whether the
+// change is a narrowing: a lower level, or a command taken off the list.
+func (a *Access) Set(level domain.AccessLevel, commands []string) (narrowed bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	cmds := CleanCommands(commands)
+	narrowed = level < a.level || slices.ContainsFunc(a.commands, func(c string) bool { return !slices.Contains(cmds, c) })
+	if narrowed {
+		a.narrowed = time.Now()
+	}
 	a.level = level
-	a.commands = CleanCommands(commands)
+	a.commands = cmds
+	return narrowed
 }
 
 // SetSandboxed records whether an agent's CLI runs its commands in a
-// sandbox.
+// sandbox. Losing the sandbox is a narrowing for that agent.
 func (a *Access) SetSandboxed(id domain.AgentID, sandboxed bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.sandboxed[id] && !sandboxed {
+		a.narrowForLocked(id)
+	}
 	a.sandboxed[id] = sandboxed
 }
 
 // SetWrites records whether an agent may write, and so run what the level
-// grants.
+// grants. Losing write access is a narrowing for that agent.
 func (a *Access) SetWrites(id domain.AgentID, writes bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.writers[id] && !writes {
+		a.narrowForLocked(id)
+	}
 	a.writers[id] = writes
 }
 
-// Forget drops an agent that left the team.
+// Forget drops an agent that left the team, which is a narrowing for it: a
+// turn of its that is still running may run no more commands.
 func (a *Access) Forget(id domain.AgentID) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	delete(a.sandboxed, id)
 	delete(a.writers, id)
+	a.narrowForLocked(id)
 }
 
 // Unsandboxed lists, sorted, the agents among ids (every writer when ids is

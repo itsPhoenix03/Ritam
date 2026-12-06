@@ -474,7 +474,7 @@ A call put to you opens a prompt at the bottom of the screen once no key has com
 | 2 | Build and test | every agent runs the listed commands (`:allow cmake`, `:disallow cmake`) |
 | 3 | Any command | anything inside the workspace except the always-blocked list |
 
-Raising the level asks you to type `yes`; lowering applies at once, from each agent's next turn. A level a project's own settings ask for is granted only once you approved it on this machine for that folder (recorded in the app home's `projects.json`); a clone, a copy or a moved project starts at 0. A global launch stays at 0.
+Raising the level asks you to type `yes`; lowering applies at once: a running turn may run no more commands, and each agent's next turn starts with the new level. The same holds when an agent loses its sandbox or its write access. A level a project's own settings ask for is granted only once you approved it on this machine for that folder (recorded in the app home's `projects.json`); a clone, a copy or a moved project starts at 0. A global launch stays at 0.
 
 Claude Code's sandbox exists on macOS, Linux and WSL2, and ritam turns it on there (no network, nothing retried outside it). On native Windows it has none, so by default **an agent with no verified sandbox runs no commands at any level**: at levels 2 and 3, as at level 1, only agents whose sandbox passed the check build and test. `access.allowUnsandboxed: true` in your global settings lets them run commands directly on this machine. Codex always runs its commands in its own sandbox, at level 0 too.
 

@@ -204,3 +204,25 @@ func TestByDefaultTheSettingsSayUnsandboxedAgentsRunNothing(t *testing.T) {
 		t.Errorf("the tab must say claude runs nothing, and how to allow it:\n%s", view)
 	}
 }
+
+// TestTheStatusSaysWhatALoweringDoes: after a lowering, or a command taken
+// off the list, the status line says that a running turn may run no more
+// commands; after an added command it says nothing of it.
+func TestTheStatusSaysWhatALoweringDoes(t *testing.T) {
+	m, _ := settingsModel(t, ports.AccessInfo{Level: domain.AccessBuildAndTest, Commands: []string{"cmake"}})
+	const stops = "a running turn may run no more commands"
+	for _, step := range []struct {
+		cmd     string
+		narrows bool
+	}{
+		{"allow ctest", false},
+		{"disallow cmake", true},
+		{"access 0", true},
+	} {
+		next, cmd := m.runCommand(step.cmd)
+		m = runAccess(t, next, cmd)
+		if got := strings.Contains(m.statusLine, stops); got != step.narrows {
+			t.Errorf(":%s: status %q", step.cmd, m.statusLine)
+		}
+	}
+}

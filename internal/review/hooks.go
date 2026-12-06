@@ -93,14 +93,14 @@ const maxHookOutput = 64 << 10
 func runHooks(ctx context.Context, hooks []Hook, t *Turn, call *Call, fc *facts.Call, raw []byte, d decision) []hookResult {
 	var want []Hook
 	for _, h := range hooks {
-		if h.Wants == nil || h.Wants(call.Tool, fc.Kind, t.kind) {
+		if h.Wants == nil || h.Wants(call.Tool, fc.Kind, t.scope.Kind) {
 			want = append(want, h)
 		}
 	}
 	if len(want) == 0 {
 		return nil
 	}
-	ours := hookPayload{Event: preTool, Task: string(t.task), Agent: string(t.agent), CLI: string(t.kind),
+	ours := hookPayload{Event: preTool, Task: string(t.scope.Task), Agent: string(t.scope.Agent), CLI: string(t.scope.Kind),
 		Tool: call.Tool, Kind: string(fc.Kind), Cwd: call.Cwd, Summary: call.Summary, Severity: d.severity.String()}
 	var p payload
 	if json.Unmarshal(raw, &p) == nil {

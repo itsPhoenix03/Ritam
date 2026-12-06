@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -117,6 +118,134 @@ func TestARefusedToolCallSaysWhy(t *testing.T) {
 }
 
 // hookRun sends one tool call through the real hook for a turn.
+// TestLoweringTheLevelReachesARunningTurn: a turn's CLI keeps the flags of
+// the level it started with, so the review must apply the lower one.
+func TestLoweringTheLevelReachesARunningTurn(t *testing.T) {
+	sys := realAgentsSystem(t, false)
+	ctx := context.Background()
+	if _, err := sys.Service.SetAccess(ctx, ports.AccessChange{Level: domain.AccessAnyCommand}); err != nil {
+		t.Fatal(err)
+	}
+	sys.Access.SetWrites("opus", true) // the level reaches only agents that write
+	turn := sys.Review.BeginTurn(ports.TurnScope{Task: "TASK-001", Agent: "opus", Kind: domain.AgentKindClaudeCode})
+	defer turn.End(ports.ToolCalls{})
+	if _, err := sys.Service.SetAccess(ctx, ports.AccessChange{Level: domain.AccessFilesOnly}); err != nil {
+		t.Fatal(err)
+	}
+	if code, msg := hookRun(t, turn, "Bash", `{"command":"go build ./..."}`); code != 2 || !strings.Contains(msg, "access") {
+		t.Errorf("a shell call from a turn that began before the level dropped must be refused: exit %d: %s", code, msg)
+	}
+}
+
+// waitForTheClock returns once the clock reads later than when it was
+// called, so a turn begun after it begins strictly after anything before:
+// on Windows the clock can stand still for half a millisecond or more, and
+// a narrowing in the same tick as a turn's start counts against the turn.
+func waitForTheClock() {
+	t0 := time.Now()
+	for !time.Now().After(t0) {
+		time.Sleep(100 * time.Microsecond)
+	}
+}
+
+// TestATurnThatBeganAfterTheLevelDroppedRunsItsCommands: a turn that began
+// after the narrowing has the new level's flags, so the review leaves its
+// commands to them.
+func TestATurnThatBeganAfterTheLevelDroppedRunsItsCommands(t *testing.T) {
+	sys := realAgentsSystem(t, false)
+	ctx := context.Background()
+	if _, err := sys.Service.SetAccess(ctx, ports.AccessChange{Level: domain.AccessAnyCommand}); err != nil {
+		t.Fatal(err)
+	}
+	sys.Access.SetWrites("opus", true)
+	if _, err := sys.Service.SetAccess(ctx, ports.AccessChange{Level: domain.AccessBuildAndTest, Commands: []string{"go build"}}); err != nil {
+		t.Fatal(err)
+	}
+	waitForTheClock()
+	turn := sys.Review.BeginTurn(ports.TurnScope{Task: "TASK-001", Agent: "opus", Kind: domain.AgentKindClaudeCode})
+	defer turn.End(ports.ToolCalls{})
+	if code, msg := hookRun(t, turn, "Bash", `{"command":"go build ./..."}`); code != 0 {
+		t.Errorf("a turn begun after the narrowing runs its commands: exit %d: %s", code, msg)
+	}
+}
+
+// TestRaisingTheLevelChangesNoRunningTurn: a raise takes nothing away, so
+// a running turn's calls are decided as before.
+func TestRaisingTheLevelChangesNoRunningTurn(t *testing.T) {
+	sys := realAgentsSystem(t, false)
+	sys.Access.SetWrites("opus", true)
+	turn := sys.Review.BeginTurn(ports.TurnScope{Task: "TASK-001", Agent: "opus", Kind: domain.AgentKindClaudeCode})
+	defer turn.End(ports.ToolCalls{})
+	if _, err := sys.Service.SetAccess(context.Background(), ports.AccessChange{Level: domain.AccessAnyCommand}); err != nil {
+		t.Fatal(err)
+	}
+	if code, msg := hookRun(t, turn, "Bash", `{"command":"go build ./..."}`); code != 0 {
+		t.Errorf("a raise is not a narrowing: exit %d: %s", code, msg)
+	}
+}
+
+// TestLosingTheSandboxMidTurnStopsItsCommands: an agent whose sandbox no
+// longer counts while its turn runs (a failed check, a new CLI version)
+// may run no more commands in that turn.
+func TestLosingTheSandboxMidTurnStopsItsCommands(t *testing.T) {
+	sys := realAgentsSystem(t, false)
+	if _, err := sys.Service.SetAccess(context.Background(), ports.AccessChange{Level: domain.AccessSandboxedBuilder,
+		Commands: []string{"go build"}}); err != nil {
+		t.Fatal(err)
+	}
+	sys.Access.SetWrites("opus", true)
+	sys.Access.SetSandboxed("opus", true)
+	turn := sys.Review.BeginTurn(ports.TurnScope{Task: "TASK-001", Agent: "opus", Kind: domain.AgentKindClaudeCode})
+	defer turn.End(ports.ToolCalls{})
+	sys.Access.SetSandboxed("opus", false)
+	if code, msg := hookRun(t, turn, "Bash", `{"command":"go build ./..."}`); code != 2 || !strings.Contains(msg, "access") {
+		t.Errorf("a turn whose agent lost its sandbox must not build: exit %d: %s", code, msg)
+	}
+}
+
+// TestANarrowingLeavesReadOnlyAgentsAlone: the level reaches only agents
+// that write; a read-only agent's CLI has read-only tools at every level.
+func TestANarrowingLeavesReadOnlyAgentsAlone(t *testing.T) {
+	sys := realAgentsSystem(t, false)
+	ctx := context.Background()
+	if _, err := sys.Service.SetAccess(ctx, ports.AccessChange{Level: domain.AccessAnyCommand}); err != nil {
+		t.Fatal(err)
+	}
+	turn := sys.Review.BeginTurn(ports.TurnScope{Task: "TASK-001", Agent: "opus", Kind: domain.AgentKindClaudeCode})
+	defer turn.End(ports.ToolCalls{})
+	if _, err := sys.Service.SetAccess(ctx, ports.AccessChange{Level: domain.AccessFilesOnly}); err != nil {
+		t.Fatal(err)
+	}
+	if code, msg := hookRun(t, turn, "Bash", `{"command":"go build ./..."}`); code != 0 {
+		t.Errorf("a read-only agent's call is not the level's to refuse: exit %d: %s", code, msg)
+	}
+}
+
+// TestAccessInfoWhileItChanges: the settings tab reads the access while the
+// human changes it; run under -race, nothing is read unlocked.
+func TestAccessInfoWhileItChanges(t *testing.T) {
+	sys := realAgentsSystem(t, false)
+	ctx := context.Background()
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for i := range 50 {
+			_, _ = sys.Service.SetAccess(ctx, ports.AccessChange{Level: domain.AccessLevel(i % 4)})
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for range 50 {
+			if _, err := sys.Service.Access(ctx); err != nil {
+				t.Error(err)
+				return
+			}
+		}
+	}()
+	wg.Wait()
+}
+
 func hookRun(t *testing.T, turn ports.HookTurn, tool string, input string) (int, string) {
 	t.Helper()
 	env := turn.Env()

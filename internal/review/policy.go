@@ -29,7 +29,8 @@ import (
 //
 // A call the human is asked about is refused when nobody answers in time,
 // or nobody is there to answer. A passed call still meets the CLI's own
-// permission rules and the access level.
+// permission rules and the access level its CLI was started with; Grant
+// covers what those flags no longer reflect.
 type Policy struct {
 	Rules *rules.Set
 	// Settings are read on every call, so a change from the settings tab
@@ -41,6 +42,11 @@ type Policy struct {
 	// Hooks are the human's own programs to run on each call, read on every
 	// call; nil or empty: none.
 	Hooks func() []Hook
+	// Grant checks a shell call against what the turn's agent may run now.
+	// A turn's CLI keeps the flags of the grant it started with, so a
+	// narrowing of the access since reaches the turn only here. nil: no
+	// check.
+	Grant func(scope ports.TurnScope, call facts.Call) (ok bool, reason string)
 	// Asker asks the human; nil when nobody can be asked.
 	Asker Asker
 	// OnStop is told when a critical call stops a turn, after its hook has
@@ -156,7 +162,7 @@ func decide(findings []rules.Finding, s Settings, kind facts.ToolKind) decision 
 // the agent on a refusal.
 func (s *Server) review(ctx context.Context, t *Turn, p payload, raw []byte, call *Call) string {
 	pol := s.Policy
-	in := facts.Input{Provider: string(t.kind), Tool: p.ToolName, ToolInput: p.ToolInput, Cwd: p.Cwd}
+	in := facts.Input{Provider: string(t.scope.Kind), Tool: p.ToolName, ToolInput: p.ToolInput, Cwd: p.Cwd}
 	fc := facts.Build(in, t.env)
 	t.addWritten(fc)
 	findings := pol.Rules.Check(fc, t.env)
@@ -181,11 +187,24 @@ func (s *Server) review(ctx context.Context, t *Turn, p payload, raw []byte, cal
 			hookRefusal, hookAsks = applyHooks(&d, runHooks(ctx, hooks, t, call, fc, raw, d), call)
 		}
 	}
+	// What the agent may run now, which its CLI's flags may no longer
+	// reflect. It comes before the human is asked: a call the access refuses
+	// anyway is never put to them.
+	var grantRefusal string
+	if d.decision != Deny && pol.Grant != nil && fc.Kind == facts.ToolShell {
+		if ok, why := pol.Grant(t.scope, *fc); !ok {
+			d.decision = Deny
+			grantRefusal = "not allowed by your access: " + why
+		}
+	}
 	call.Severity = d.severity.String()
 	reason := ""
 	switch d.decision {
 	case Deny:
 		reason = hookRefusal
+		if reason == "" {
+			reason = grantRefusal
+		}
 		if reason == "" {
 			reason = refusal(d.findings)
 		}
@@ -237,7 +256,7 @@ func refusal(findings []rules.Finding) string {
 // ask puts the call to the human and waits. It returns "" when the human
 // approved, otherwise why the call is refused.
 func (s *Server) ask(parent context.Context, t *Turn, call *Call, d decision, set Settings, extra []string) string {
-	q := Question{ID: newToken()[:16], Task: t.task, Agent: t.agent, Kind: t.kind, Tool: call.Tool,
+	q := Question{ID: newToken()[:16], Task: t.scope.Task, Agent: t.scope.Agent, Kind: t.scope.Kind, Tool: call.Tool,
 		Summary: call.Summary, Severity: d.severity.String(), Manual: d.manual,
 		Deadline: time.Now().Add(set.AskTimeout)}
 	for _, f := range d.findings {

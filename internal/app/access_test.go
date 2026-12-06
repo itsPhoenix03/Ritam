@@ -123,3 +123,37 @@ func TestAGlobalLaunchStaysAtLevelZero(t *testing.T) {
 		t.Error("and cannot be raised")
 	}
 }
+
+// TestALoweringIsRecordedAsReachingRunningTurns: the record of a narrowing
+// says what it does to a turn already running, so "access level 3 -> 0" is
+// not read as only the next turn's; a raise's record says nothing of it.
+func TestALoweringIsRecordedAsReachingRunningTurns(t *testing.T) {
+	cfg := mockConfig(t)
+	sys, err := build(t, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	task := createDemoTask(t, sys.Service)
+	for _, c := range []ports.AccessChange{
+		{Level: domain.AccessBuildAndTest, Commands: []string{"cmake", "ctest"}},
+		{Level: domain.AccessBuildAndTest, Commands: []string{"cmake"}},
+		{Level: domain.AccessFilesOnly, Commands: []string{"cmake"}},
+	} {
+		if _, err := sys.Service.SetAccess(ctx, c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	evs, _ := sys.Service.TaskEvents(ctx, task.ID)
+	var access []string
+	for _, e := range evs {
+		if e.Type == domain.EvtAccessLevel {
+			access = append(access, e.Summary)
+		}
+	}
+	const stops = "a running turn may run no more commands"
+	if len(access) != 4 || strings.Contains(access[1], stops) || !strings.Contains(access[2], stops) ||
+		!strings.Contains(access[3], stops) {
+		t.Errorf("the start, a raise, a command taken off and a lower level: %q", access)
+	}
+}

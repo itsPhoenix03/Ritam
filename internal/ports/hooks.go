@@ -1,6 +1,10 @@
 package ports
 
-import "ritam/internal/domain"
+import (
+	"time"
+
+	"ritam/internal/domain"
+)
 
 // HookMonitor is ritam's side of the agent CLIs' tool hooks. Before a CLI runs
 // a tool (a shell command, a file edit, a fetch), it runs ritam's hook, which
@@ -25,6 +29,10 @@ type TurnScope struct {
 	// BuildDir is the agent's own build folder, relative to the workspace
 	// (build/<agent>), "" when it builds nowhere.
 	BuildDir string
+	// Began is when the adapter read the grant this turn runs with, taken
+	// just before the read; zero means the server sets it in BeginTurn. A
+	// narrowing of the access at or after it reaches the turn.
+	Began time.Time
 }
 
 // HookCommand is the program a CLI runs as its pre-tool hook.

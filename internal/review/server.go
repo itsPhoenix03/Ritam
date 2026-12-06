@@ -117,10 +117,14 @@ func (s *Server) hookWait() time.Duration {
 	return s.Policy.settings().AskTimeout + hookTimeout
 }
 
-// BeginTurn implements ports.HookMonitor.
+// BeginTurn implements ports.HookMonitor. A scope with no Began gets now.
+// An adapter that reads a grant sets Began itself, before the read, so that
+// a narrowing between the read and this call is not missed.
 func (s *Server) BeginTurn(scope ports.TurnScope) ports.HookTurn {
-	t := &Turn{s: s, token: newToken(), task: scope.Task, agent: scope.Agent, kind: scope.Kind,
-		seen: map[string]bool{}, history: &rules.History{}}
+	if scope.Began.IsZero() {
+		scope.Began = time.Now()
+	}
+	t := &Turn{s: s, token: newToken(), scope: scope, seen: map[string]bool{}, history: &rules.History{}}
 	if s.Policy != nil && s.Policy.Env != nil {
 		t.env = s.Policy.Env(scope)
 	}
@@ -162,7 +166,7 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request) {
 	}
 
 	body, err := io.ReadAll(io.LimitReader(r.Body, MaxPayload+1))
-	call := Call{Task: turn.task, Agent: turn.agent, Kind: turn.kind, Decision: Pass}
+	call := Call{Task: turn.scope.Task, Agent: turn.scope.Agent, Kind: turn.scope.Kind, Decision: Pass}
 	switch {
 	case err != nil:
 		call.Decision, call.Note = Deny, "the call could not be read"
@@ -230,9 +234,8 @@ func newToken() string {
 type Turn struct {
 	s     *Server
 	token string
-	task  domain.TaskID
-	agent domain.AgentID
-	kind  domain.AgentKind
+	// scope is the turn as its adapter began it, Began always set.
+	scope ports.TurnScope
 
 	// env describes the machine for the turn's review; history is what the
 	// turn did so far.
@@ -288,7 +291,7 @@ func (t *Turn) End(reported ports.ToolCalls) {
 		return
 	}
 	t.ended = true
-	rep := Report{Task: t.task, Agent: t.agent, Kind: t.kind, Seen: t.calls, Reported: reported.Total(),
+	rep := Report{Task: t.scope.Task, Agent: t.scope.Agent, Kind: t.scope.Kind, Seen: t.calls, Reported: reported.Total(),
 		ByID: len(reported.Calls) > 0}
 	for _, c := range reported.Calls {
 		if !t.seen[c.ID] {

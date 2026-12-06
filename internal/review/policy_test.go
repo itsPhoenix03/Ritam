@@ -275,3 +275,55 @@ func TestAShellCallOverTheParserSizeIsRefused(t *testing.T) {
 		t.Errorf("the human was asked: %d questions", len(asker.asked))
 	}
 }
+
+// TestGrantIsCheckedBeforeTheHumanIsAsked: a shell call the access no
+// longer allows is refused without the human being asked, a suspicious one
+// and one manual mode would ask about alike. The rules still refuse what
+// they refuse with their own reason, and a call that runs no command is
+// not the access's to refuse.
+func TestGrantIsCheckedBeforeTheHumanIsAsked(t *testing.T) {
+	asker := &fakeAsker{answer: Answer{Allow: true}}
+	r := newPolicyRig(t, Settings{Manual: true}, asker)
+	var mu sync.Mutex
+	var scopes []ports.TurnScope
+	var calls []string
+	r.srv.Policy.Grant = func(s ports.TurnScope, c facts.Call) (bool, string) {
+		mu.Lock()
+		defer mu.Unlock()
+		scopes, calls = append(scopes, s), append(calls, c.Input)
+		return false, "narrowed"
+	}
+
+	for _, cmd := range []string{"go build ./...", "rm -rf src"} {
+		code, msg := r.run(t, "Bash", bash(cmd))
+		if code != blockExit || !strings.Contains(msg, "not allowed by your access: narrowed") {
+			t.Errorf("%s: exit %d: %s", cmd, code, msg)
+		}
+		if c := r.last(); c.Decision != Deny || c.Asked || !strings.Contains(c.Note, "narrowed") {
+			t.Errorf("%s: record %+v", cmd, c)
+		}
+	}
+	asker.mu.Lock()
+	if len(asker.asked) != 0 {
+		t.Errorf("the human must not be asked about a call the access refuses: %+v", asker.asked)
+	}
+	asker.mu.Unlock()
+
+	if code, msg := r.run(t, "Write", map[string]string{"file_path": "/home/me/proj/notes.txt", "content": "x"}); code != 0 {
+		t.Errorf("a file write runs no command: exit %d: %s", code, msg)
+	}
+	if code, msg := r.run(t, "Bash", bash("git push --force origin main")); code != blockExit || !strings.Contains(msg, "git.push-force") {
+		t.Errorf("a rule's refusal keeps its own reason: exit %d: %s", code, msg)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(scopes) != 2 || calls[0] != "go build ./..." || calls[1] != "rm -rf src" {
+		t.Fatalf("Grant decides the shell calls nothing refused already, and only those: %q", calls)
+	}
+	for _, s := range scopes {
+		if s.Agent != "opus" || s.Task != "TASK-001" || s.Began.IsZero() {
+			t.Errorf("Grant gets the turn's scope, with the moment it began: %+v", s)
+		}
+	}
+}

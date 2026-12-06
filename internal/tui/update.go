@@ -97,10 +97,14 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.setError(msg.err)
 			return m, nil
 		}
+		narrowed := accessNarrowed(m.access, msg.info)
 		m = m.applyAccess(msg.info)
 		m.levelSel = int(msg.info.Level)
-		m.setStatus("access level %s, commands: %s: applies from each agent's next turn",
-			msg.info.Level, listOrNone(msg.info.Commands))
+		when := "applies from each agent's next turn"
+		if narrowed {
+			when = "a running turn may run no more commands, and each agent's next turn starts with this"
+		}
+		m.setStatus("access level %s, commands: %s: %s", msg.info.Level, listOrNone(msg.info.Commands), when)
 		return m, nil
 
 	case teamChangedMsg:

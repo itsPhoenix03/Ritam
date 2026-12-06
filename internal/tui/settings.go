@@ -20,7 +20,8 @@ import (
 // once; raising asks you to type yes first, because more access is more risk
 // and the tab says plainly how much. :allow and :disallow edit the command
 // list. Every change is saved to the project's settings and recorded in the
-// events of every open task; it applies from each agent's next turn.
+// events of every open task. A raise applies from each agent's next turn; a
+// lowering also stops the commands of turns already running.
 
 // accessLoadedMsg carries the workspace's access settings.
 type accessLoadedMsg struct {
@@ -52,6 +53,14 @@ func setAccessCmd(ctx context.Context, svc ports.Service, in ports.AccessChange)
 func (m Model) applyAccess(info ports.AccessInfo) Model {
 	m.access, m.accessLoaded = info, true
 	return m
+}
+
+// accessNarrowed reports whether a change took something away: a lower
+// level, or a command taken off the list. Running turns then may run no
+// more commands.
+func accessNarrowed(was, now ports.AccessInfo) bool {
+	return now.Level < was.Level ||
+		slices.ContainsFunc(was.Commands, func(c string) bool { return !slices.Contains(now.Commands, c) })
 }
 
 // listOrNone renders a command list for the status line.

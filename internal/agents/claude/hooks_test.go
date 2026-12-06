@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"ritam/internal/agents/core"
 	"ritam/internal/config"
 	"ritam/internal/domain"
 	"ritam/internal/ports"
@@ -310,5 +311,55 @@ func TestYourOwnHooksRunAfterRitams(t *testing.T) {
 	}
 	if p, _ := s["PostToolUse"].([]any); len(p) != 1 {
 		t.Errorf("PostToolUse: %+v", s["PostToolUse"])
+	}
+}
+
+// scopeRecorder passes turns on to a real monitor and keeps each scope as
+// the adapter gave it, before the monitor fills anything in.
+type scopeRecorder struct {
+	ports.HookMonitor
+	mu     sync.Mutex
+	scopes []ports.TurnScope
+}
+
+func (r *scopeRecorder) BeginTurn(s ports.TurnScope) ports.HookTurn {
+	r.mu.Lock()
+	r.scopes = append(r.scopes, s)
+	r.mu.Unlock()
+	return r.HookMonitor.BeginTurn(s)
+}
+
+// TestATurnSaysWhenItReadItsGrant: the adapter tells the review when it
+// read the turn's grant, a moment taken before the read, so a narrowing of
+// the access between the read and the turn's start still reaches the turn.
+func TestATurnSaysWhenItReadItsGrant(t *testing.T) {
+	a, rec, _, _ := hookedAdapter(t, "hooked")
+	scopes := &scopeRecorder{HookMonitor: a.hooks}
+	a.UseHooks(scopes)
+	before := time.Now()
+	runOneTurn(t, a, rec)
+	scopes.mu.Lock()
+	defer scopes.mu.Unlock()
+	if len(scopes.scopes) != 1 || scopes.scopes[0].Began.IsZero() || scopes.scopes[0].Began.Before(before) {
+		t.Errorf("the turn must say when it read its grant: %+v", scopes.scopes)
+	}
+}
+
+// TestAWriterTurnTellsTheReviewItsBuildFolder: the review learns a
+// write-enabled turn's build folder from the grant its flags came from.
+func TestAWriterTurnTellsTheReviewItsBuildFolder(t *testing.T) {
+	a, rec, _, _ := hookedAdapter(t, "hooked")
+	a.cfg.AllowWrites = true
+	acc := core.NewAccess(domain.AccessAnyCommand, nil)
+	acc.SetAllowUnsandboxed(true)
+	acc.SetWrites("opus", true)
+	a.UseAccess(acc)
+	scopes := &scopeRecorder{HookMonitor: a.hooks}
+	a.UseHooks(scopes)
+	runOneTurn(t, a, rec)
+	scopes.mu.Lock()
+	defer scopes.mu.Unlock()
+	if len(scopes.scopes) != 1 || scopes.scopes[0].BuildDir != "build/opus" {
+		t.Errorf("the review must be told the turn's build folder: %+v", scopes.scopes)
 	}
 }

@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"ritam/internal/agents/core"
 	"ritam/internal/config"
 	"ritam/internal/domain"
 	"ritam/internal/ports"
@@ -297,5 +298,68 @@ func TestACompletedTurnIsKeptWhenTheCLIIsKilledAtTheDeadline(t *testing.T) {
 	}
 	if log := readFile(appLog); !strings.Contains(log, "did not exit after its turn completed") {
 		t.Errorf("the kill after the turn completed must be logged: %s", log)
+	}
+}
+
+// scopeRecorder passes turns on to a real monitor and keeps each scope as
+// the adapter gave it, before the monitor fills anything in.
+type scopeRecorder struct {
+	ports.HookMonitor
+	mu     sync.Mutex
+	scopes []ports.TurnScope
+}
+
+func (r *scopeRecorder) BeginTurn(s ports.TurnScope) ports.HookTurn {
+	r.mu.Lock()
+	r.scopes = append(r.scopes, s)
+	r.mu.Unlock()
+	return r.HookMonitor.BeginTurn(s)
+}
+
+// TestATurnSaysWhenItReadItsGrant: the adapter tells the review when it
+// read the turn's grant, a moment taken before the read, so a narrowing of
+// the access between the read and the turn's start still reaches the turn.
+func TestATurnSaysWhenItReadItsGrant(t *testing.T) {
+	a, rec, _, _ := hookedAdapter(t, "hooked")
+	scopes := &scopeRecorder{HookMonitor: a.hooks}
+	a.UseHooks(scopes)
+	before := time.Now()
+	if err := a.SendTask(context.Background(), testTask(), msg("Run the tests.")); err != nil {
+		t.Fatal(err)
+	}
+	if o := nextOutbound(t, a); o.Err != nil {
+		t.Fatalf("turn failed: %v", o.Err)
+	}
+	waitFor(t, "the turn's hook report", func() bool { _, reps := rec.snapshot(); return len(reps) == 1 })
+	scopes.mu.Lock()
+	defer scopes.mu.Unlock()
+	if len(scopes.scopes) != 1 || scopes.scopes[0].Began.IsZero() || scopes.scopes[0].Began.Before(before) {
+		t.Errorf("the turn must say when it read its grant: %+v", scopes.scopes)
+	}
+}
+
+// TestAWriterTurnTellsTheReviewItsBuildFolder: a write-enabled turn reads
+// its grant once, for the brief and for the build folder the review is
+// told, so the two cannot disagree.
+func TestAWriterTurnTellsTheReviewItsBuildFolder(t *testing.T) {
+	a, rec, _, _ := hookedAdapter(t, "hooked")
+	a.cfg.AllowWrites = true
+	acc := core.NewAccess(domain.AccessAnyCommand, nil)
+	acc.SetAllowUnsandboxed(true)
+	acc.SetWrites("opus", true)
+	a.UseAccess(acc)
+	scopes := &scopeRecorder{HookMonitor: a.hooks}
+	a.UseHooks(scopes)
+	if err := a.SendTask(context.Background(), testTask(), msg("Run the tests.")); err != nil {
+		t.Fatal(err)
+	}
+	if o := nextOutbound(t, a); o.Err != nil {
+		t.Fatalf("turn failed: %v", o.Err)
+	}
+	waitFor(t, "the turn's hook report", func() bool { _, reps := rec.snapshot(); return len(reps) == 1 })
+	scopes.mu.Lock()
+	defer scopes.mu.Unlock()
+	if len(scopes.scopes) != 1 || scopes.scopes[0].BuildDir != "build/opus" {
+		t.Errorf("the review must be told the turn's build folder: %+v", scopes.scopes)
 	}
 }

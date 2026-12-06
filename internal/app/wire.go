@@ -295,6 +295,8 @@ func Build(cfg *config.Config, log *logging.Logger) (*System, error) {
 		if err != nil {
 			return nil, err
 		}
+		// A narrowing of the access reaches running turns through the review.
+		pol.Grant = access.grantCheck
 		reviewer.Policy = pol
 	}
 
