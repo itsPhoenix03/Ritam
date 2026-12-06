@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -125,6 +126,69 @@ func busyModel() Model {
 	m.events = append([]domain.Event{}, m.globalEvents...)
 	m.width, m.height = 160, 50
 	return m
+}
+
+// realisticModel is a task with n messages that looks like real work: you
+// ask an agent, its markdown report comes back to you, and two questions
+// between agents are answered, in groups of six; one tool call per message
+// and a checkpoint every tenth. Every request is answered. busyModel's
+// one-line messages between agents never reach the costly parts of a frame:
+// your own messages, markdown, wrapping and the ledger.
+func realisticModel(n int) Model {
+	m := swarmModel()
+	base := time.Now().Add(-time.Duration(n) * 10 * time.Second)
+	report := strings.Repeat("The webhook handler now derives the idempotency key from `event.id`, so a replayed "+
+		"delivery is recognised.\n\n- replay of 3 events: **ok**\n- dedupe table: not needed\n\n", 18)
+	m.messages, m.events = nil, nil
+	var asked domain.MessageID
+	for i := 0; i < n; i++ {
+		at := base.Add(time.Duration(i) * 10 * time.Second)
+		a := m.agents[(i/6)%len(m.agents)].ID
+		b := m.agents[(i/6+1)%len(m.agents)].ID
+		msg := &domain.Message{ID: domain.MessageID(fmt.Sprintf("M%d", i)), TaskID: "TASK-001",
+			Round: 1 + i/60, Timestamp: at}
+		switch i % 6 {
+		case 0: // you ask an agent
+			msg.FromAgent, msg.ToAgent, msg.Type = domain.HumanAgentID, a, domain.MsgQuestion
+			msg.Content = strings.Repeat("please also check the retry path. ", 15)
+		case 1: // its report comes back to you
+			msg.FromAgent, msg.ToAgent, msg.Type, msg.Content = a, domain.HumanAgentID, domain.MsgAnswer, report
+			msg.InReplyTo = asked
+		case 2, 4: // it asks another agent
+			msg.FromAgent, msg.ToAgent, msg.Type = a, b, domain.MsgQuestion
+			msg.Content = fmt.Sprintf("question %d: does the v2 envelope keep the retry header?", i)
+		default: // 3, 5: the other agent answers
+			msg.FromAgent, msg.ToAgent, msg.Type = b, a, domain.MsgAnswer
+			msg.Content = fmt.Sprintf("answer %d: yes, the header is copied verbatim", i)
+			msg.InReplyTo = asked
+		}
+		if msg.Type == domain.MsgQuestion {
+			asked = msg.ID
+		}
+		m.messages = append(m.messages, msg)
+		m.events = append(m.events, domain.Event{ID: domain.EventID(fmt.Sprintf("E%d", i)), Type: domain.EvtToolCall,
+			TaskID: "TASK-001", AgentID: a, Timestamp: at.Add(time.Second),
+			Summary: fmt.Sprintf("%s Bash: go test ./billing/... (%d)", a, i)})
+		if i%10 == 9 {
+			m.events = append(m.events, domain.Event{ID: domain.EventID(fmt.Sprintf("C%d", i)), Type: domain.EvtCheckpoint,
+				TaskID: "TASK-001", Timestamp: at.Add(2 * time.Second), Summary: fmt.Sprintf("checkpoint after message %d", i)})
+		}
+	}
+	m.tasks[0].MessageCount = n
+	m.width, m.height = 160, 50
+	return m
+}
+
+// bytesPerView is what one View allocates once the first View has filled
+// any cache.
+func bytesPerView(m Model) uint64 {
+	_ = m.View()
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	_ = m.View()
+	runtime.ReadMemStats(&after)
+	return after.TotalAlloc - before.TotalAlloc
 }
 
 // handPaced gives m a clock that moves a second each time it is read, so
