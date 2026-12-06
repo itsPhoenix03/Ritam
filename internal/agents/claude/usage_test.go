@@ -5,7 +5,13 @@ import (
 	"testing"
 
 	"ritam/internal/agents/core"
+	"ritam/internal/ports"
 )
+
+// The adapter reports a turn's usage after its messages, and says so: the
+// orchestrator keeps a place for the report of a turn it sees end first only
+// for an adapter that does, and from that agent's first turn of a run on.
+var _ ports.UsageReporter = (*ClaudeCodeAdapter)(nil)
 
 // realResult is a result envelope captured from Claude Code 2.1.284 (a resumed
 // haiku turn), trimmed of fields the adapter does not read. Its top-level

@@ -993,3 +993,7 @@ func truncate(s string, n int) string {
 // AcceptsBatches reports that several waiting messages may be combined into
 // one turn: the agent reads them all in one prompt.
 func (a *ClaudeCodeAdapter) AcceptsBatches() bool { return true }
+
+// ReportsUsage reports that a turn's usage follows its messages on
+// Outbound, so a turn seen to end first is kept waiting for its report.
+func (a *ClaudeCodeAdapter) ReportsUsage() bool { return true }

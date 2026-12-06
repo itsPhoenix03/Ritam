@@ -357,6 +357,14 @@ type BatchCapable interface {
 	AcceptsBatches() bool
 }
 
+// UsageReporter is implemented by adapters that send a usage report after
+// every turn they run. The orchestrator then keeps a place for the report
+// of a turn it sees end first, from the agent's first turn on: matched by
+// position, a late report would otherwise be taken for the next turn.
+type UsageReporter interface {
+	ReportsUsage() bool
+}
+
 // AgentActivity is incremental output from an agent while it works.
 //
 // It exists so a human can watch an agent think rather than staring at a

@@ -98,12 +98,11 @@ type Orchestrator struct {
 	inboxes map[domain.TaskID]*taskInbox
 
 	// The failure policy (failures.go): each agent's run of failed turns by
-	// kind, the last delivery each agent was handed (what a retry sends
-	// again), and the retries waiting to be sent.
+	// kind, and the retries waiting to be sent. What a retry sends again is
+	// on the failed turn's record (inbox.go).
 	retryBackoff  []time.Duration
 	rateLimitWait time.Duration
 	failing       map[domain.TaskID]map[domain.AgentID]map[domain.FailureKind]int
-	lastTurn      map[domain.TaskID]map[domain.AgentID]*domain.Message
 	retrying      map[domain.TaskID]map[domain.AgentID]int
 
 	// turns holds the spending allowance of each turn in progress
@@ -150,7 +149,6 @@ func New(d Deps) *Orchestrator {
 		retryBackoff:         d.RetryBackoff,
 		rateLimitWait:        d.RateLimitWait,
 		failing:              map[domain.TaskID]map[domain.AgentID]map[domain.FailureKind]int{},
-		lastTurn:             map[domain.TaskID]map[domain.AgentID]*domain.Message{},
 		retrying:             map[domain.TaskID]map[domain.AgentID]int{},
 	}
 	if len(o.retryBackoff) == 0 {
@@ -702,9 +700,9 @@ func (o *Orchestrator) handleOutbound(ctx context.Context, id domain.TaskID, out
 		return o.recordUsage(ctx, id, out)
 	}
 	if out.Err != nil {
-		o.turnFailure(ctx, id, out.AgentID, domain.FailureOf(out.Err).Kind)
+		ft := o.turnFailure(ctx, id, out.AgentID, domain.FailureOf(out.Err).Kind)
 		o.turnFailed(id, out.AgentID)
-		return o.handleFailure(ctx, id, out)
+		return o.handleFailure(ctx, id, out, ft)
 	}
 	o.turnReplied(id, out.AgentID)
 

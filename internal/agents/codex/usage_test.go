@@ -4,7 +4,13 @@ import (
 	"testing"
 
 	"ritam/internal/agents/core"
+	"ritam/internal/ports"
 )
+
+// The adapter reports a turn's usage after its messages, and says so: the
+// orchestrator keeps a place for the report of a turn it sees end first only
+// for an adapter that does, and from that agent's first turn of a run on.
+var _ ports.UsageReporter = (*CodexAdapter)(nil)
 
 // realTurn is a turn.completed event captured from codex-cli 0.156.1.
 const realTurn = `{"type":"turn.completed","usage":{"input_tokens":35012,"cached_input_tokens":14464,` +

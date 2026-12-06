@@ -118,3 +118,137 @@ func TestAKilledTurnIsRecordedAsKilledWithItsPartialUsage(t *testing.T) {
 			cost, in, final.CostUSD, final.InputTokens)
 	}
 }
+
+// lateUsageRace runs the race behind a late usage report: codex answers Q1
+// and reports its usage, but the run loop sees it idle first and hands it
+// INFO-2, which waited, as its next turn. It returns once codex has been
+// billed one turn, with INFO-2's turn still running.
+func lateUsageRace(t *testing.T, codex domain.AgentID, agent *promptAgent, h *harness, opus *promptAgent, task domain.TaskID) {
+	t.Helper()
+	ctx := context.Background()
+	waitFor(t, func() bool { return len(opus.deliveries()) == 1 })
+	opus.out <- ports.Outbound{AgentID: "opus", Message: domain.Message{ToAgent: codex, Type: domain.MsgDelegate, Content: "Q1: look at the cookie."}}
+	waitFor(t, func() bool { return len(agent.deliveries()) == 1 })
+	opus.out <- ports.Outbound{AgentID: "opus", Message: domain.Message{ToAgent: codex, Type: domain.MsgInformation, Content: "INFO-2: also check logout."}}
+	waitFor(t, func() bool { return h.orch.Backlog(task)["codex"] == 1 })
+
+	// The adapters' order is reply, usage, then idle; the run loop can see
+	// codex idle before it has read either.
+	agent.finish()
+	agent.out <- ports.Outbound{AgentID: codex, Message: domain.Message{ToAgent: "opus", Type: domain.MsgAnswer, Content: "A1: Path=/api."}}
+	agent.out <- ports.Outbound{AgentID: codex, Usage: &ports.Usage{InputTokens: 111, OutputTokens: 11, CostUSD: 0.01}}
+	waitFor(t, func() bool { return len(agent.deliveries()) == 2 }) // INFO-2's turn
+	waitFor(t, func() bool {
+		cur, _ := h.orch.Tasks.Get(ctx, task)
+		return cur.AgentUsage["codex"].Turns == 1
+	})
+}
+
+// TestALateUsageReportDoesNotEndTheNextTurn: turns are matched to usage
+// reports by position, and an agent's first turn of a run was not kept
+// waiting for its report. Seen idle first, codex was handed INFO-2, and
+// the late report for its first turn ended INFO-2's turn and acknowledged
+// its delivery while codex still worked on it: a pause then lost it.
+func TestALateUsageReportDoesNotEndTheNextTurn(t *testing.T) {
+	opus, codex := newPromptAgent("opus"), newPromptAgent("codex")
+	gw := newGateway()
+	gw.add(opus, domain.RoleAuthority)
+	gw.add(usageReporting{codex}, domain.RoleImplementer)
+	h := newHarness(t, defaultLimits(), time.Minute, gw)
+	task := createTask(t, h, "opus", "opus", "codex")
+
+	done := runInBackground(h, task.ID)
+	lateUsageRace(t, "codex", codex, h, opus, task.ID)
+	if d := deliveryOf(t, h, task.ID, "codex", "INFO-2"); d == nil || d.Status != domain.DeliverySent {
+		t.Fatalf("INFO-2's turn is still running, so its delivery should be sent: %+v", d)
+	}
+	endRun(t, h, task.ID, done) // the pause kills INFO-2's turn
+	if d := deliveryOf(t, h, task.ID, "codex", "INFO-2"); d == nil || d.Status != domain.DeliveryQueued {
+		t.Fatalf("a killed turn's message must go back to the queue: %+v", d)
+	}
+}
+
+// turnCarrying returns agent's turn record that carried the message whose
+// content holds text.
+func turnCarrying(t *testing.T, h *harness, task domain.TaskID, agent domain.AgentID, text string) *domain.Turn {
+	t.Helper()
+	ctx := context.Background()
+	turns, err := h.store.Turns.ListByTask(ctx, task)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tr := range turns {
+		if tr.AgentID != agent {
+			continue
+		}
+		for _, id := range tr.Messages {
+			if m, err := h.store.Messages.Get(ctx, id); err == nil && strings.Contains(m.Content, text) {
+				return tr
+			}
+		}
+	}
+	return nil
+}
+
+// TestALateUsageReportIsBilledToItsOwnTurn: the late report of codex's
+// first turn was billed to the next turn, INFO-2's, which it also ended
+// while codex still worked on it, and Q1's turn was recorded as costing
+// nothing. The report is Q1's turn's, and INFO-2's turn runs on.
+func TestALateUsageReportIsBilledToItsOwnTurn(t *testing.T) {
+	opus, codex := newPromptAgent("opus"), newPromptAgent("codex")
+	gw := newGateway()
+	gw.add(opus, domain.RoleAuthority)
+	gw.add(usageReporting{codex}, domain.RoleImplementer)
+	h := newHarness(t, defaultLimits(), time.Minute, gw)
+	task := createTask(t, h, "opus", "opus", "codex")
+
+	done := runInBackground(h, task.ID)
+	lateUsageRace(t, "codex", codex, h, opus, task.ID)
+	if q1 := turnCarrying(t, h, task.ID, "codex", "Q1"); q1 == nil || q1.InputTokens != 111 || q1.EndedAt == nil {
+		t.Errorf("Q1's turn must be billed its own report: %+v", q1)
+	}
+	if info := turnCarrying(t, h, task.ID, "codex", "INFO-2"); info == nil || info.InputTokens != 0 || info.EndedAt != nil {
+		t.Errorf("INFO-2's turn is still running, unbilled: %+v", info)
+	}
+	endRun(t, h, task.ID, done)
+}
+
+// TestAMockAgentsTurnEndsWhenSeenIdle: an agent whose adapter sends no usage
+// reports (the mock) keeps no place for one. Its turn ends when it is seen
+// idle and what the turn carried is acknowledged, as before; a failure after
+// that is its next turn's, which is what is retried. Kept waiting for a
+// report, the ended turn would be taken for the failed one.
+func TestAMockAgentsTurnEndsWhenSeenIdle(t *testing.T) {
+	opus, codex := newPromptAgent("opus"), newPromptAgent("codex")
+	gw := newGateway()
+	gw.add(opus, domain.RoleAuthority)
+	gw.add(codex, domain.RoleImplementer)
+	h := newHarness(t, defaultLimits(), time.Minute, gw)
+	task := createTask(t, h, "opus", "opus", "codex")
+
+	done := runInBackground(h, task.ID)
+	waitFor(t, func() bool { return len(opus.deliveries()) == 1 })
+	opus.out <- ports.Outbound{AgentID: "opus", Message: domain.Message{ToAgent: "codex", Type: domain.MsgDelegate, Content: "Q1: look at the cookie."}}
+	waitFor(t, func() bool { return len(codex.deliveries()) == 1 })
+	codex.out <- ports.Outbound{AgentID: "codex", Message: domain.Message{ToAgent: "opus", Type: domain.MsgAnswer, Content: "A1: Path=/api."}}
+	codex.finish()
+	waitFor(t, func() bool {
+		d := deliveryOf(t, h, task.ID, "codex", "Q1")
+		return d != nil && d.Status == domain.DeliveryAcknowledged
+	})
+	if q1 := turnCarrying(t, h, task.ID, "codex", "Q1"); q1 == nil || q1.EndedAt == nil || q1.Outcome != domain.TurnCompleted {
+		t.Errorf("codex's turn must end when it is seen idle: %+v", q1)
+	}
+
+	opus.out <- ports.Outbound{AgentID: "opus", Message: domain.Message{ToAgent: "codex", Type: domain.MsgDelegate, Content: "Q2: and the logout?"}}
+	waitFor(t, func() bool { return len(codex.deliveries()) == 2 })
+	codex.out <- ports.Outbound{AgentID: "codex", Err: domain.NewFailure(domain.FailureCrash, "the CLI exited with code 1", nil)}
+	waitFor(t, func() bool { return len(codex.deliveries()) == 3 }) // the retry, after 20ms
+	if retry := codex.deliveries()[2]; !strings.Contains(retry.Content, "Q2") || strings.Contains(retry.Content, "Q1") {
+		t.Fatalf("the failure is Q2's turn's, so Q2 is retried, got:\n%s", retry.Content)
+	}
+	if q1 := turnCarrying(t, h, task.ID, "codex", "Q1"); q1 == nil || q1.Outcome != domain.TurnCompleted {
+		t.Errorf("Q1's turn ended before the failure and stays completed: %+v", q1)
+	}
+	endRun(t, h, task.ID, done)
+}

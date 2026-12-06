@@ -30,6 +30,11 @@ func next(t *testing.T, a *Agent) ports.Outbound {
 
 var task = &domain.Task{ID: "TASK-001", AuthorityAgent: "opus", Participants: []domain.AgentID{"opus", "codex"}}
 
+// The fake reports a turn's usage after its messages, as the CLI adapters
+// do, and says so (see the test below): the orchestrator keeps a place for
+// the report of a turn it sees end first only for an adapter that does.
+var _ ports.UsageReporter = (*Agent)(nil)
+
 // TestATurnIsWorkingUntilItEndsAndReportsUsageAfterItsMessages: like a CLI
 // adapter, the fake is WORKING while its turn runs, sends its messages, and
 // only then the turn's usage.

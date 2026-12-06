@@ -47,7 +47,10 @@ const maxRateLimitWaits = 3
 // with no recipient sent the task to FAILED. Adapters now say what kind of
 // failure it was (domain.AgentFailure); an error that carries no kind is
 // taken as a crash.
-func (o *Orchestrator) handleFailure(ctx context.Context, id domain.TaskID, out ports.Outbound) (bool, error) {
+//
+// ft is the turn that failed, as turnFailure found it: what a retry sends
+// again.
+func (o *Orchestrator) handleFailure(ctx context.Context, id domain.TaskID, out ports.Outbound, ft failedTurn) (bool, error) {
 	f := domain.FailureOf(out.Err)
 	agent := out.AgentID
 	if f.Kind == domain.FailureCancelled {
@@ -90,13 +93,13 @@ func (o *Orchestrator) handleFailure(ctx context.Context, id domain.TaskID, out 
 		return o.cannotRun(ctx, id, agent, f)
 
 	case domain.FailureRateLimit:
-		return o.rateLimited(ctx, t, agent, f)
+		return o.rateLimited(ctx, t, agent, f, ft)
 
 	case domain.FailureTimeout:
 		// A long build or test run can outlast the turn limit once; the
 		// agent's session has what it did, so it is told to continue.
 		if n := o.noteFailure(id, agent, f.Kind); n == 1 {
-			o.retryTurn(ctx, t, agent, f, 1, 1, 0, "your previous turn on this message was cut off at its time "+
+			o.retryTurn(ctx, t, agent, f, ft, 1, 1, 0, "your previous turn on this message was cut off at its time "+
 				"limit before you replied. Continue from where you were (your session has what you did), "+
 				"then reply; keep long commands short or split them.")
 			return false, nil
@@ -108,7 +111,7 @@ func (o *Orchestrator) handleFailure(ctx context.Context, id domain.TaskID, out 
 	// same turn may well work a little later.
 	n := o.noteFailure(id, agent, f.Kind)
 	if n <= len(o.retryBackoff) {
-		o.retryTurn(ctx, t, agent, f, n, len(o.retryBackoff), o.retryBackoff[n-1],
+		o.retryTurn(ctx, t, agent, f, ft, n, len(o.retryBackoff), o.retryBackoff[n-1],
 			fmt.Sprintf("your previous turn on this message failed (%s: %s), so it is sent again.",
 				f.Kind, excerpt(f.Detail, 200)))
 		return false, nil
@@ -122,14 +125,14 @@ func (o *Orchestrator) handleFailure(ctx context.Context, id domain.TaskID, out 
 // reset time given, the authority's limit pauses the task and a supporting
 // agent is dropped. A limit used to drop a supporting agent whatever its
 // reset, and "overloaded" counted as one.
-func (o *Orchestrator) rateLimited(ctx context.Context, t *domain.Task, agent domain.AgentID, f *domain.AgentFailure) (bool, error) {
+func (o *Orchestrator) rateLimited(ctx context.Context, t *domain.Task, agent domain.AgentID, f *domain.AgentFailure, ft failedTurn) (bool, error) {
 	who := agentLabel(t, agent)
 	soon := f.RetryAfter > 0 && f.RetryAfter <= o.rateLimitWait
 	if soon {
 		// Bounded, so a limit that keeps coming back cannot be waited on
 		// for ever.
 		if n := o.noteFailure(t.ID, agent, f.Kind); n <= maxRateLimitWaits {
-			o.retryTurn(ctx, t, agent, f, n, maxRateLimitWaits, f.RetryAfter,
+			o.retryTurn(ctx, t, agent, f, ft, n, maxRateLimitWaits, f.RetryAfter,
 				"your previous turn on this message hit a usage limit, which has now reset, so it is sent again.")
 			return false, nil
 		}
@@ -183,10 +186,14 @@ func agentLabel(t *domain.Task, agent domain.AgentID) string {
 // in front of it. attempt of max (max 0: no fixed number) is recorded as an
 // event, and a supporting agent's authority is told.
 //
-// The turn is the last delivery the agent was handed, re-sent as it was --
-// it is already in the history, so it is not routed again. With no delivery
-// on record (the run started after it), the agent is asked to carry on.
-func (o *Orchestrator) retryTurn(ctx context.Context, t *domain.Task, agent domain.AgentID, f *domain.AgentFailure, attempt, max int, delay time.Duration, note string) {
+// The turn is ft, the one that failed, re-sent as it was handed over -- it
+// is already in the history, so it is not routed again. It used to be the
+// last delivery the agent was handed, which, when the agent was seen idle
+// and given its next batch before its failure was read, was that batch:
+// re-sent under a note that it had failed, while the failed one waited for
+// the next run. With no turn on record (the run started after it), the
+// agent is asked to carry on.
+func (o *Orchestrator) retryTurn(ctx context.Context, t *domain.Task, agent domain.AgentID, f *domain.AgentFailure, ft failedTurn, attempt, max int, delay time.Duration, note string) {
 	of := ""
 	if max > 0 {
 		of = fmt.Sprintf(" of %d", max)
@@ -204,7 +211,6 @@ func (o *Orchestrator) retryTurn(ctx context.Context, t *domain.Task, agent doma
 				"no action is needed, its answer will follow.", agent, f.Kind, excerpt(f.Detail, 160), when, attempt, of))
 	}
 
-	last, carried := o.lastDelivery(t.ID, agent), o.lastDeliveredIDs(t.ID, agent)
 	o.setRetrying(t.ID, agent, 1)
 	go func() {
 		defer o.setRetrying(t.ID, agent, -1)
@@ -219,11 +225,11 @@ func (o *Orchestrator) retryTurn(ctx context.Context, t *domain.Task, agent doma
 		if err != nil || ctx.Err() != nil || cur.State.IsTerminal() || cur.State == domain.TaskPaused || cur.IsDropped(agent) {
 			return
 		}
-		if last == nil {
+		if ft.msg == nil {
 			o.notice(ctx, cur, agent, "retry", "Note from the orchestrator: "+note+" Carry on with the task from where it stood.")
 			return
 		}
-		m := last.Clone()
+		m := ft.msg.Clone()
 		m.Content = "Note from the orchestrator: " + note + "\n\n" + m.Content
 		if m.Metadata == nil {
 			m.Metadata = map[string]string{}
@@ -249,7 +255,9 @@ func (o *Orchestrator) retryTurn(ctx context.Context, t *domain.Task, agent doma
 		o.stampTurnBudget(t.ID, agent, m)
 		// The retry is a turn of its own carrying the same messages: they
 		// are sent again with it, not queued again beside it (see settle).
-		if err := o.sendTurn(ctx, cur, agent, m, carried); err != nil {
+		// What it retries goes with it without the note, for a retry of the
+		// retry.
+		if err := o.sendTurn(ctx, cur, agent, m, ft.msg, ft.carried); err != nil {
 			o.log.Warn("retry turn", "taskId", string(t.ID), "agentId", string(agent), "error", err)
 		}
 	}()
@@ -401,26 +409,6 @@ func (o *Orchestrator) clearFailures(id domain.TaskID, agent domain.AgentID) {
 	delete(o.failing[id], agent)
 }
 
-// noteDelivery remembers the last delivery handed to agent, the turn a retry
-// sends again.
-func (o *Orchestrator) noteDelivery(id domain.TaskID, agent domain.AgentID, m *domain.Message) {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	if o.lastTurn[id] == nil {
-		o.lastTurn[id] = map[domain.AgentID]*domain.Message{}
-	}
-	o.lastTurn[id][agent] = m.Clone()
-}
-
-func (o *Orchestrator) lastDelivery(id domain.TaskID, agent domain.AgentID) *domain.Message {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	if m := o.lastTurn[id][agent]; m != nil {
-		return m.Clone()
-	}
-	return nil
-}
-
 // setRetrying counts agent's retries waiting to be sent up or down.
 func (o *Orchestrator) setRetrying(id domain.TaskID, agent domain.AgentID, delta int) {
 	o.mu.Lock()
@@ -462,6 +450,5 @@ func (o *Orchestrator) busy(id domain.TaskID, t *domain.Task) bool {
 func (o *Orchestrator) forgetRun(id domain.TaskID) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	delete(o.lastTurn, id)
 	delete(o.retrying, id)
 }

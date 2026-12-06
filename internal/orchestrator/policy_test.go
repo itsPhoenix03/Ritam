@@ -8,6 +8,7 @@ import (
 
 	"ritam/internal/agents/fake"
 	"ritam/internal/domain"
+	"ritam/internal/ports"
 )
 
 // The failure policy, on the scripted fake agent (failures.go has the table).
@@ -292,4 +293,140 @@ func TestADropSurvivesAPauseAndAHumanResumeGivesAFreshChance(t *testing.T) {
 	if got, _ := h.orch.Tasks.Get(context.Background(), final.ID); got.IsDropped("codex") {
 		t.Error("a human resume gives a dropped agent a fresh chance")
 	}
+}
+
+// retryRace runs the race behind a retry of the wrong batch, up to the
+// retry: codex's WORK-A turn fails, and the dispatch sees codex idle and
+// hands it NOTE-B, which waited, before the run loop reads the failure. It
+// returns once codex has been handed the retry, its last delivery.
+//
+// With first, WORK-A is codex's first turn of the run, and its adapter says
+// it reports usage, as the real ones do. Without, codex has had a turn
+// (WORK-0) before and reported its usage: that is how the run knows.
+func retryRace(t *testing.T, first bool, failure error) (*harness, domain.TaskID, *promptAgent, chan error) {
+	t.Helper()
+	opus, codex := newPromptAgent("opus"), newPromptAgent("codex")
+	gw := newGateway()
+	gw.add(opus, domain.RoleAuthority)
+	if first {
+		gw.add(usageReporting{codex}, domain.RoleImplementer)
+	} else {
+		gw.add(codex, domain.RoleImplementer)
+	}
+	h := newHarness(t, defaultLimits(), time.Minute, gw) // retries after 20ms
+	task := createTask(t, h, "opus", "opus", "codex").ID
+	ctx := context.Background()
+
+	done := runInBackground(h, task)
+	waitFor(t, func() bool { return len(opus.deliveries()) == 1 })
+	if !first {
+		opus.out <- ports.Outbound{AgentID: "opus", Message: domain.Message{ToAgent: "codex", Type: domain.MsgDelegate, Content: "WORK-0"}}
+		waitFor(t, func() bool { return len(codex.deliveries()) == 1 })
+		codex.out <- ports.Outbound{AgentID: "codex", Message: domain.Message{ToAgent: "opus", Type: domain.MsgAnswer, Content: "A0 done"}}
+		codex.out <- ports.Outbound{AgentID: "codex", Usage: &ports.Usage{InputTokens: 5}}
+		waitFor(t, func() bool {
+			cur, _ := h.orch.Tasks.Get(ctx, task)
+			return cur.AgentUsage["codex"].Turns == 1
+		})
+		codex.finish()
+	}
+	n := len(codex.deliveries())
+	opus.out <- ports.Outbound{AgentID: "opus", Message: domain.Message{ToAgent: "codex", Type: domain.MsgImplement, Content: "WORK-A: write cancel()."}}
+	waitFor(t, func() bool { return len(codex.deliveries()) == n+1 })
+	opus.out <- ports.Outbound{AgentID: "opus", Message: domain.Message{ToAgent: "codex", Type: domain.MsgInformation, Content: "NOTE-B: fyi."}}
+	waitFor(t, func() bool { return h.orch.Backlog(task)["codex"] == 1 })
+
+	// WORK-A's turn fails. The dispatch sees codex idle and hands it NOTE-B
+	// before the run loop reads the failure.
+	codex.finish()
+	waitFor(t, func() bool { return len(codex.deliveries()) == n+2 })
+	codex.out <- ports.Outbound{AgentID: "codex", Err: failure}
+	waitFor(t, func() bool { return len(codex.deliveries()) == n+3 })
+	return h, task, codex, done
+}
+
+// lastHanded is the last message p was handed.
+func lastHanded(p *promptAgent) domain.Message {
+	got := p.deliveries()
+	return got[len(got)-1]
+}
+
+// TestARetrySendsTheFailedTurnsOwnBatch: a retry sent whatever was handed to
+// the agent last. Seen idle before its failure was read, codex was handed
+// NOTE-B, and the retry of its crashed WORK-A turn re-sent NOTE-B under a
+// note saying it had failed, while WORK-A was never retried in this run.
+func TestARetrySendsTheFailedTurnsOwnBatch(t *testing.T) {
+	h, task, codex, done := retryRace(t, false, domain.NewFailure(domain.FailureCrash, "the CLI exited with code 1", nil))
+	if retry := lastHanded(codex); !strings.Contains(retry.Content, "WORK-A") || strings.Contains(retry.Content, "NOTE-B") {
+		t.Fatalf("the retry must re-send the failed turn (WORK-A), got:\n%s", retry.Content)
+	}
+	endRun(t, h, task, done)
+}
+
+// TestATimeoutRetrySendsTheTimedOutTurn: a turn cut off at its time limit
+// is sent again at once, the agent told to continue it: the turn that timed
+// out, not the batch handed over before its failure was read.
+func TestATimeoutRetrySendsTheTimedOutTurn(t *testing.T) {
+	h, task, codex, done := retryRace(t, false, domain.NewFailure(domain.FailureTimeout, "agent CLI timed out after 5m0s", nil))
+	if retry := lastHanded(codex); !strings.Contains(retry.Content, "WORK-A") || !strings.Contains(retry.Content, "cut off") ||
+		strings.Contains(retry.Content, "NOTE-B") {
+		t.Fatalf("the retry must re-send the turn that timed out (WORK-A), got:\n%s", retry.Content)
+	}
+	endRun(t, h, task, done)
+}
+
+// TestASecondFailureRetriesTheOriginalWithOneNote: a retry that fails too is
+// retried as the turn it retried, under one note. Kept with the note it went
+// out with, each retry would add another.
+func TestASecondFailureRetriesTheOriginalWithOneNote(t *testing.T) {
+	crash := domain.NewFailure(domain.FailureCrash, "the CLI exited with code 1", nil)
+	h, task, codex, done := retryRace(t, false, crash)
+	n := len(codex.deliveries())
+
+	// The adapter's order: WORK-A's usage follows its failure, NOTE-B's turn
+	// ends with its own, and then the retry fails too.
+	codex.out <- ports.Outbound{AgentID: "codex", Usage: &ports.Usage{InputTokens: 1}}
+	codex.out <- ports.Outbound{AgentID: "codex", Usage: &ports.Usage{InputTokens: 2}}
+	codex.out <- ports.Outbound{AgentID: "codex", Err: crash}
+	waitFor(t, func() bool { return len(codex.deliveries()) == n+1 })
+	again := lastHanded(codex)
+	if !strings.Contains(again.Content, "WORK-A") || strings.Contains(again.Content, "NOTE-B") ||
+		strings.Count(again.Content, "Note from the orchestrator") != 1 {
+		t.Fatalf("the second retry must re-send WORK-A under one note, got:\n%s", again.Content)
+	}
+	endRun(t, h, task, done)
+}
+
+// TestAFailureWithNoTurnOnRecordAsksTheAgentToCarryOn: a failure of a turn
+// this run has no record of (handed over before it started) leaves nothing
+// to send again, so the agent is asked to carry on.
+func TestAFailureWithNoTurnOnRecordAsksTheAgentToCarryOn(t *testing.T) {
+	opus, codex := newPromptAgent("opus"), newPromptAgent("codex")
+	gw := newGateway()
+	gw.add(opus, domain.RoleAuthority)
+	gw.add(codex, domain.RoleImplementer)
+	h := newHarness(t, defaultLimits(), time.Minute, gw) // retries after 20ms
+	task := createTask(t, h, "opus", "opus", "codex")
+
+	done := runInBackground(h, task.ID)
+	waitFor(t, func() bool { return len(opus.deliveries()) == 1 })
+	codex.out <- ports.Outbound{AgentID: "codex", Err: domain.NewFailure(domain.FailureCrash, "the CLI exited with code 1", nil)}
+	waitFor(t, func() bool { return len(codex.deliveries()) == 1 })
+	if got := lastHanded(codex); !strings.Contains(got.Content, "failed (crash") ||
+		!strings.Contains(got.Content, "Carry on with the task from where it stood.") {
+		t.Fatalf("with nothing to send again, codex must be asked to carry on, got:\n%s", got.Content)
+	}
+	endRun(t, h, task.ID, done)
+}
+
+// TestARetryOfAnAgentsFirstTurnSendsItsOwnBatch: the same race on codex's
+// first turn of the run. Its turn is found failed only because it kept a
+// place for its usage report: known to report usage only from its first
+// report, it kept none, and the failure was taken for NOTE-B's turn.
+func TestARetryOfAnAgentsFirstTurnSendsItsOwnBatch(t *testing.T) {
+	h, task, codex, done := retryRace(t, true, domain.NewFailure(domain.FailureCrash, "the CLI exited with code 1", nil))
+	if retry := lastHanded(codex); !strings.Contains(retry.Content, "WORK-A") || strings.Contains(retry.Content, "NOTE-B") {
+		t.Fatalf("the retry must re-send the failed turn (WORK-A), got:\n%s", retry.Content)
+	}
+	endRun(t, h, task, done)
 }

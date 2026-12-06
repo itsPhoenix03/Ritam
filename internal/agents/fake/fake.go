@@ -291,6 +291,11 @@ func (a *Agent) detail(turn Turn) string {
 // AcceptsBatches reports that waiting messages may be combined into one turn.
 func (a *Agent) AcceptsBatches() bool { return true }
 
+// ReportsUsage reports that a turn's usage follows its messages on
+// Outbound, as in the CLI adapters, so a turn seen to end first is kept
+// waiting for its report.
+func (a *Agent) ReportsUsage() bool { return true }
+
 // Interrupt does nothing: a turn is ended by cancelling its context.
 func (a *Agent) Interrupt(context.Context) error { return nil }
 

@@ -62,25 +62,23 @@ type taskInbox struct {
 	seen map[domain.MessageID]bool
 
 	// tmu guards the turns: each agent's turns handed over and not yet
-	// ended (oldest first), its last ended one, whether it reports usage,
-	// and what its last turn carried (what a retry sends again).
-	tmu           sync.Mutex
-	open          map[domain.AgentID][]*turnRec
-	last          map[domain.AgentID]*turnRec
-	reportsUsage  map[domain.AgentID]bool
-	lastDelivered map[domain.AgentID][]domain.MessageID
+	// ended (oldest first), its last ended one, and whether it has reported
+	// usage in this run.
+	tmu          sync.Mutex
+	open         map[domain.AgentID][]*turnRec
+	last         map[domain.AgentID]*turnRec
+	reportsUsage map[domain.AgentID]bool
 }
 
 func newTaskInbox() *taskInbox {
 	return &taskInbox{
-		pending:       map[domain.AgentID][]*domain.Message{},
-		heldSince:     map[domain.AgentID]time.Time{},
-		flushing:      map[domain.AgentID]bool{},
-		seen:          map[domain.MessageID]bool{},
-		open:          map[domain.AgentID][]*turnRec{},
-		last:          map[domain.AgentID]*turnRec{},
-		reportsUsage:  map[domain.AgentID]bool{},
-		lastDelivered: map[domain.AgentID][]domain.MessageID{},
+		pending:      map[domain.AgentID][]*domain.Message{},
+		heldSince:    map[domain.AgentID]time.Time{},
+		flushing:     map[domain.AgentID]bool{},
+		seen:         map[domain.MessageID]bool{},
+		open:         map[domain.AgentID][]*turnRec{},
+		last:         map[domain.AgentID]*turnRec{},
+		reportsUsage: map[domain.AgentID]bool{},
 	}
 }
 
@@ -495,13 +493,11 @@ func (o *Orchestrator) deliverInbox(ctx context.Context, t *domain.Task, ad port
 		o.stampTurnBudget(t.ID, agent, d)
 		// A send that fails leaves the messages queued in the store, for the
 		// next run; they used to be lost with it.
-		if err := o.sendTurn(ctx, t, agent, d, carries[i]); err != nil {
+		if err := o.sendTurn(ctx, t, agent, d, nil, carries[i]); err != nil {
 			o.log.Error("deliver message", "taskId", string(t.ID), "agentId", string(agent), "error", err)
 			o.Events.emit(ctx, domain.EvtAgentFailed, t.ID, agent, fmt.Sprintf("delivery to %s failed: %v", agent, err), nil)
 			return
 		}
-		// Kept as the turn a retry sends again should this one fail.
-		o.noteDelivery(t.ID, agent, d)
 	}
 	for _, m := range msgs {
 		details := map[string]string{"messageId": string(m.ID)}
@@ -684,8 +680,12 @@ func (ib *taskInbox) takeSeen(ids []domain.MessageID) bool {
 // at a time. So a usage report ends the oldest open turn, a failure ends it
 // failed, and an agent seen idle has ended every turn it had. A turn seen to
 // end before its usage was read keeps a place for it (pending): the report
-// is still on its way. Only an agent that reports usage at all keeps one,
-// or every later report would be taken for the turn before.
+// is still on its way, and so may be the turn's last messages. Only a turn
+// whose agent reports usage keeps one, or every later report would be taken
+// for the turn before. The adapter says so (ports.UsageReporter), so that
+// is known from the agent's first turn of a run on: known only from its
+// first report, that turn kept no place, and its late report ended the next
+// turn, still running, and acknowledged what that turn carried.
 
 // turnRec is one turn, from the hand-over until its outcome is known, and
 // its record in the store (domain.Turn): written when the turn is handed
@@ -697,9 +697,18 @@ type turnRec struct {
 	// replied is set once a message of the agent's was taken from this
 	// turn: it was answered, whatever happens to the rest of it.
 	replied bool
+	// expectUsage is set when the agent's adapter reports usage after each
+	// turn: an end seen before the report keeps a place for it.
+	expectUsage bool
+	// delivered is what the turn was handed, as a retry of it sends it
+	// again: without a retry's note, so a retry that fails too is sent once
+	// more under one note, not two.
+	delivered *domain.Message
 }
 
-// turnReplied notes that agent's oldest open turn has produced a message.
+// turnReplied notes that agent's oldest open turn has produced a message,
+// unless the turn before still waits for its usage report: an adapter sends
+// a turn's messages before its usage, so the message is that turn's.
 func (o *Orchestrator) turnReplied(id domain.TaskID, agent domain.AgentID) {
 	ib := o.inbox(id)
 	if ib == nil {
@@ -707,6 +716,9 @@ func (o *Orchestrator) turnReplied(id domain.TaskID, agent domain.AgentID) {
 	}
 	ib.tmu.Lock()
 	defer ib.tmu.Unlock()
+	if last := ib.last[agent]; last != nil && last.pending {
+		return // a late message of the turn already seen to end
+	}
 	if q := ib.open[agent]; len(q) > 0 {
 		q[0].replied = true
 	}
@@ -731,8 +743,10 @@ func (o *Orchestrator) saveTurn(ctx context.Context, rec *turnRec, create bool) 
 
 // sendTurn hands d, which carries the stored messages ids, to agent as one
 // turn, and records it. The deliveries are marked sent only once the adapter
-// has taken it: a send that fails leaves them queued.
-func (o *Orchestrator) sendTurn(ctx context.Context, t *domain.Task, agent domain.AgentID, d *domain.Message, ids []domain.MessageID) error {
+// has taken it: a send that fails leaves them queued. orig is what a retry
+// of this turn sends again: the message a retry retries, without its note;
+// nil when that is d.
+func (o *Orchestrator) sendTurn(ctx context.Context, t *domain.Task, agent domain.AgentID, d, orig *domain.Message, ids []domain.MessageID) error {
 	send := func() error {
 		if d.Type == domain.MsgTaskAssignment {
 			return o.Agents.SendTask(ctx, t, *d)
@@ -743,10 +757,20 @@ func (o *Orchestrator) sendTurn(ctx context.Context, t *domain.Task, agent domai
 	if ib == nil {
 		return send()
 	}
+	expectUsage := false
+	if ad, ok := o.Agents.AdapterFor(t.ID, agent); ok {
+		if ur, ok := ad.(ports.UsageReporter); ok {
+			expectUsage = ur.ReportsUsage()
+		}
+	}
+	if orig == nil {
+		orig = d
+	}
 	ib.tmu.Lock()
 	defer ib.tmu.Unlock()
 	rec := &turnRec{Turn: domain.Turn{ID: domain.NewTurnID(), TaskID: t.ID, AgentID: agent,
-		Messages: append([]domain.MessageID(nil), ids...), StartedAt: time.Now()}}
+		Messages: append([]domain.MessageID(nil), ids...), StartedAt: time.Now()},
+		expectUsage: expectUsage, delivered: orig.Clone()}
 	// Opened before the send, so a turn that ends at once still finds it;
 	// tmu keeps its end waiting until it is recorded and marked sent.
 	ib.open[agent] = append(ib.open[agent], rec)
@@ -754,7 +778,6 @@ func (o *Orchestrator) sendTurn(ctx context.Context, t *domain.Task, agent domai
 		ib.open[agent] = ib.open[agent][:len(ib.open[agent])-1]
 		return err
 	}
-	ib.lastDelivered[agent] = ids
 	o.saveTurn(ctx, rec, true)
 	if o.durable() && len(ids) > 0 {
 		if err := o.storage.Deliveries.MarkSent(ctx, t.ID, agent, ids, rec.ID, rec.StartedAt); err != nil {
@@ -764,24 +787,12 @@ func (o *Orchestrator) sendTurn(ctx context.Context, t *domain.Task, agent domai
 	return nil
 }
 
-// lastDeliveredIDs is what agent's last turn carried: what a retry of it
-// carries again.
-func (o *Orchestrator) lastDeliveredIDs(id domain.TaskID, agent domain.AgentID) []domain.MessageID {
-	ib := o.inbox(id)
-	if ib == nil {
-		return nil
-	}
-	ib.tmu.Lock()
-	defer ib.tmu.Unlock()
-	return ib.lastDelivered[agent]
-}
-
 // endTurn records how rec ended and settles what it carried. Called with
 // ib.tmu held.
 func (o *Orchestrator) endTurn(ctx context.Context, ib *taskInbox, rec *turnRec, outcome domain.TurnOutcome, kind domain.FailureKind) {
 	now := time.Now()
 	rec.EndedAt, rec.Outcome, rec.FailureKind = &now, outcome, kind
-	rec.pending = !rec.billed && ib.reportsUsage[rec.AgentID]
+	rec.pending = !rec.billed && (rec.expectUsage || ib.reportsUsage[rec.AgentID])
 	ib.last[rec.AgentID] = rec
 	o.saveTurn(ctx, rec, false)
 	o.settle(ctx, rec)
@@ -876,11 +887,13 @@ func addTurnUsage(rec *turnRec, u ports.Usage) {
 
 // turnFailure takes a failed turn of agent's: the one already taken as done
 // -- seen idle -- whose failure was still on its way, or else the oldest open
-// one. Cancelled is a turn the orchestrator ended itself: killed.
-func (o *Orchestrator) turnFailure(ctx context.Context, id domain.TaskID, agent domain.AgentID, kind domain.FailureKind) {
+// one. Cancelled is a turn the orchestrator ended itself: killed. It returns
+// that turn, for a retry to send again; a zero failedTurn when agent has no
+// turn on record.
+func (o *Orchestrator) turnFailure(ctx context.Context, id domain.TaskID, agent domain.AgentID, kind domain.FailureKind) failedTurn {
 	ib := o.inbox(id)
 	if ib == nil {
-		return
+		return failedTurn{}
 	}
 	outcome := domain.TurnFailed
 	if kind == domain.FailureCancelled {
@@ -892,11 +905,25 @@ func (o *Orchestrator) turnFailure(ctx context.Context, id domain.TaskID, agent 
 		last.Outcome, last.FailureKind = outcome, kind
 		o.saveTurn(ctx, last, false)
 		o.settle(ctx, last)
-		return
+		return last.failed()
 	}
 	if rec := ib.popOpen(agent); rec != nil {
 		o.endTurn(ctx, ib, rec, outcome, kind)
+		return rec.failed()
 	}
+	return failedTurn{}
+}
+
+// failedTurn is a failed turn as a retry sends it again: what it was handed
+// (nil when no turn was on record) and the stored messages it carried.
+type failedTurn struct {
+	msg     *domain.Message
+	carried []domain.MessageID
+}
+
+// failed is rec as a retry sends it again.
+func (rec *turnRec) failed() failedTurn {
+	return failedTurn{msg: rec.delivered.Clone(), carried: append([]domain.MessageID(nil), rec.Messages...)}
 }
 
 // closeInterruptedTurns marks killed the turns of a task still recorded as
