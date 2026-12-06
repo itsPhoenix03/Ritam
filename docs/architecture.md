@@ -40,7 +40,7 @@ storage    agents/*       knowledge, decisions     logging, layout, backup, fsut
 | roster | `orchestrator/roster.go` | The team roster in every delivery (provider, model, role, file and build rights, state, spend), with rights read through `RightsReporter`. |
 | `Orchestrator` | `orchestrator/orchestrator.go` | The run loop (`RunTask`), the human's actions, decisions and their gates, reminders, checkpoints, knowledge recording, disagreements. |
 | `core.Manager` / `Registry` | `agents/core` | Agents and their per-task instances; starts and stops adapters, reports agent state and rights. Validates nothing. |
-| `core.OneShotRunner` | `agents/core/oneshot.go` | Runs one CLI process per turn: resolves the executable on `PATH`, arguments as a slice, prompt on stdin, streams output, kills the process tree on cancel or timeout, then runs the file guard. |
+| `core.OneShotRunner` | `agents/core/oneshot.go` | Runs one CLI process per turn: resolves the executable on `PATH`, arguments as a slice, prompt on stdin, streams output. The turn ends when the CLI exits, and what it left running is killed then; the whole tree is killed on cancel or timeout (a reply the CLI finished before the timeout still counts). Then it runs the file guard. |
 | `core.InvocationQueue` | `agents/core/queue.go` | Runs an agent's turns one at a time; the agent is `WORKING` while anything is running or queued. |
 | `core.SessionRegistry` | `agents/core/sessions.go` | Which CLI session belongs to which (task, agent), kept in `.ritam/sessions.json`. |
 | reply parser, prompts | `agents/core/reply.go`, `prompt.go` | One header parser and one prompt layout for both CLIs. |

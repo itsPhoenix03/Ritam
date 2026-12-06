@@ -3,9 +3,8 @@
 package core
 
 import (
-	"os"
+	"fmt"
 	"os/exec"
-	"strconv"
 	"syscall"
 	"unsafe"
 
@@ -24,23 +23,31 @@ func prepareTree(cmd *exec.Cmd) {
 
 var ntResumeProcess = windows.NewLazySystemDLL("ntdll.dll").NewProc("NtResumeProcess")
 
+// assignToJob is windows.AssignProcessToJobObject; a test replaces it to
+// make putting the CLI in its job fail.
+var assignToJob = windows.AssignProcessToJobObject
+
 // processTree is one invocation's process and everything it starts: a job
 // object that ends every process still in it when closed.
 type processTree struct{ job windows.Handle }
 
 // startTree puts the just-started, suspended cmd in a job object and lets
-// it run. A process that cannot be resumed is killed: it would otherwise
-// wait, suspended, until the timeout.
-func startTree(cmd *exec.Cmd) *processTree {
-	t := &processTree{}
+// it run. A CLI that cannot be put in the job, or resumed, is killed before
+// it runs, and the error says why: outside the job, what it started could
+// not be ended with the turn, and would go on changing files after the
+// guard had checked them.
+func startTree(cmd *exec.Cmd) (*processTree, error) {
+	// By id, but safely: exec holds the suspended process's handle, so the
+	// id cannot have gone to another process.
 	h, err := windows.OpenProcess(windows.PROCESS_SET_QUOTA|windows.PROCESS_TERMINATE|windows.PROCESS_SUSPEND_RESUME,
 		false, uint32(cmd.Process.Pid))
 	if err != nil {
 		_ = cmd.Process.Kill()
-		return t
+		return nil, fmt.Errorf("cannot open the CLI's process to put it in a job object: %w", err)
 	}
 	defer windows.CloseHandle(h)
-	if job, err := windows.CreateJobObject(nil, nil); err == nil {
+	job, err := windows.CreateJobObject(nil, nil)
+	if err == nil {
 		info := windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION{
 			BasicLimitInformation: windows.JOBOBJECT_BASIC_LIMIT_INFORMATION{
 				LimitFlags: windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
@@ -49,18 +56,38 @@ func startTree(cmd *exec.Cmd) *processTree {
 		_, err = windows.SetInformationJobObject(job, windows.JobObjectExtendedLimitInformation,
 			uintptr(unsafe.Pointer(&info)), uint32(unsafe.Sizeof(info)))
 		if err == nil {
-			err = windows.AssignProcessToJobObject(job, h)
+			err = assignToJob(job, h)
 		}
-		if err == nil {
-			t.job = job
-		} else {
+		if err != nil {
 			_ = windows.CloseHandle(job)
 		}
 	}
-	if status, _, _ := ntResumeProcess.Call(uintptr(h)); status != 0 {
+	if err != nil {
 		_ = cmd.Process.Kill()
+		return nil, fmt.Errorf("cannot put the CLI in a job object, so its processes could not be ended with the turn: %w", err)
 	}
-	return t
+	t := &processTree{job: job}
+	if status, _, _ := ntResumeProcess.Call(uintptr(h)); status != 0 {
+		// Left suspended, it would only wait for the timeout. Closing the
+		// job ends it, since it is in the job.
+		t.end()
+		return nil, fmt.Errorf("cannot resume the CLI (NTSTATUS %#x)", status)
+	}
+	return t, nil
+}
+
+// kill ends every process in the tree at once, for a cancel or a timeout.
+//
+// Killing only the direct child is not enough on Windows. A CLI installed by
+// npm is a `.cmd` shim, so the direct child is cmd.exe and the real CLI is a
+// node grandchild that inherits stdout and stderr. Killing cmd.exe left node
+// running, holding the pipes open: the caller blocked until node finished on
+// its own (29 seconds in the run that exposed this) and node kept working --
+// and spending -- after the task it belonged to had ended. The job is named
+// by its handle, never by a process id, which Windows reuses once a process
+// is gone, so nothing outside the invocation can be hit.
+func (t *processTree) kill() error {
+	return windows.TerminateJobObject(t.job, 1)
 }
 
 // end ends whatever the invocation left running once the CLI itself has
@@ -72,27 +99,4 @@ func (t *processTree) end() {
 		_ = windows.CloseHandle(t.job)
 		t.job = 0
 	}
-}
-
-// killTree ends p and every process it started.
-//
-// Killing only the direct child is not enough on Windows. A CLI installed by
-// npm is a `.cmd` shim, so the direct child is cmd.exe and the real CLI is a
-// node grandchild that inherits stdout and stderr. Killing cmd.exe left node
-// running, holding the pipes open: the caller blocked until node finished on
-// its own (29 seconds in the run that exposed this) and node kept working --
-// and spending -- after the task it belonged to had ended.
-//
-// taskkill is addressed by PID, never by image name. Killing by name would
-// take out every process with that name on the machine, including unrelated
-// sessions of the same CLI.
-func killTree(p *os.Process) error {
-	tk := exec.Command("taskkill", "/T", "/F", "/PID", strconv.Itoa(p.Pid))
-	tk.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
-	if err := tk.Run(); err != nil {
-		// taskkill missing or the tree already gone: still make sure the
-		// direct child dies.
-		return p.Kill()
-	}
-	return nil
 }

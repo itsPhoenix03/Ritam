@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"ritam/internal/config"
 	"ritam/internal/domain"
@@ -64,10 +65,23 @@ func readSettings(args []string) (cliSettings, error) {
 	return s, errors.New("no --settings")
 }
 
+// fakeCalls are the tool calls the fake CLI makes.
+var fakeCalls = []struct{ id, tool, input string }{
+	{"toolu_1", "Bash", `{"command":"go test ./...","description":"Run the tests"}`},
+	{"toolu_2", "Read", `{"file_path":"main.go"}`},
+}
+
+// toolUseLine is the stream line announcing a call: its tool_use block.
+func toolUseLine(id, tool, input string) string {
+	return `{"type":"assistant","message":{"content":[{"type":"tool_use","id":"` +
+		id + `","name":"` + tool + `","input":` + input + `}]},"parent_tool_use_id":null}` + "\n"
+}
+
 // runFakeHookedCLI behaves like Claude Code making two tool calls, as the
 // real CLI was seen doing: it streams each call's tool_use block, then runs
 // the hook from its settings with the call on stdin before running it. With
-// skip, the second call does not go through the hook.
+// skip, the second call does not go through the hook. The caller prints the
+// result, or does not.
 func runFakeHookedCLI(skip bool) {
 	_ = readAll(os.Stdin)
 	s, err := readSettings(os.Args[1:])
@@ -77,12 +91,8 @@ func runFakeHookedCLI(skip bool) {
 	}
 	hook := s.Hooks.PreToolUse[0].Hooks[0]
 	cwd, _ := os.Getwd()
-	for i, call := range []struct{ id, tool, input string }{
-		{"toolu_1", "Bash", `{"command":"go test ./...","description":"Run the tests"}`},
-		{"toolu_2", "Read", `{"file_path":"main.go"}`},
-	} {
-		_, _ = os.Stdout.WriteString(`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"` +
-			call.id + `","name":"` + call.tool + `","input":` + call.input + `}]},"parent_tool_use_id":null}` + "\n")
+	for i, call := range fakeCalls {
+		_, _ = os.Stdout.WriteString(toolUseLine(call.id, call.tool, call.input))
 		if skip && i == 1 {
 			continue
 		}
@@ -105,7 +115,6 @@ func runFakeHookedCLI(skip bool) {
 		}
 		fakeLog(fmt.Sprintf("hook %s exit=%d %s", call.id, code, strings.TrimSpace(stderr.String())))
 	}
-	_, _ = os.Stdout.WriteString(fakeReply)
 }
 
 // hookRecord keeps what a review server reports.
@@ -122,8 +131,9 @@ func (r *hookRecord) snapshot() ([]review.Call, []review.Report) {
 }
 
 // hookedAdapter is a fake-CLI adapter whose tool calls go through a real
-// review server, with the test binary as the hook.
-func hookedAdapter(t *testing.T, mode string) (*ClaudeCodeAdapter, *hookRecord, string) {
+// review server, with the test binary as the hook. It returns the CLI's log
+// and the app's.
+func hookedAdapter(t *testing.T, mode string) (*ClaudeCodeAdapter, *hookRecord, string, string) {
 	t.Helper()
 	exe, err := os.Executable()
 	if err != nil {
@@ -138,9 +148,9 @@ func hookedAdapter(t *testing.T, mode string) (*ClaudeCodeAdapter, *hookRecord, 
 	srv.OnCall = func(c review.Call) { rec.mu.Lock(); rec.calls = append(rec.calls, c); rec.mu.Unlock() }
 	srv.OnTurnEnd = func(r review.Report) { rec.mu.Lock(); rec.reports = append(rec.reports, r); rec.mu.Unlock() }
 
-	a, cliLog, _ := fakeAdapter(t, mode)
+	a, cliLog, appLog := fakeAdapter(t, mode)
 	a.UseHooks(srv)
-	return a, rec, cliLog
+	return a, rec, cliLog, appLog
 }
 
 // runOneTurn sends the agent its task and waits for the turn to be over.
@@ -159,7 +169,7 @@ func runOneTurn(t *testing.T, a *ClaudeCodeAdapter, rec *hookRecord) {
 // from the settings ritam gave it, the hook reaches the review server with
 // the turn's token, and each call is recorded against the task and agent.
 func TestEveryToolCallGoesThroughRitamsHookFirst(t *testing.T) {
-	a, rec, cliLog := hookedAdapter(t, "hooked")
+	a, rec, cliLog, _ := hookedAdapter(t, "hooked")
 	runOneTurn(t, a, rec)
 
 	log := readFile(cliLog)
@@ -191,7 +201,7 @@ func TestEveryToolCallGoesThroughRitamsHookFirst(t *testing.T) {
 // TestACallThatSkippedTheHookIsReported: a call the CLI reported in its
 // stream but the hook never saw is named in the turn's report.
 func TestACallThatSkippedTheHookIsReported(t *testing.T) {
-	a, rec, _ := hookedAdapter(t, "hookskips")
+	a, rec, _, _ := hookedAdapter(t, "hookskips")
 	runOneTurn(t, a, rec)
 
 	_, reps := rec.snapshot()
@@ -201,6 +211,47 @@ func TestACallThatSkippedTheHookIsReported(t *testing.T) {
 	}
 	if p := rep.Problem(); !strings.Contains(p, "1 of the 2") || !strings.Contains(p, "Read") {
 		t.Errorf("problem: %q", p)
+	}
+}
+
+// TestAReplyPrintedBeforeTheDeadlineIsKept: the CLI printed its final result
+// and did not exit, so it was killed at the deadline. The turn was over and
+// paid for: its reply is delivered, its calls are checked against the hook,
+// and the log says why the CLI had to be killed.
+func TestAReplyPrintedBeforeTheDeadlineIsKept(t *testing.T) {
+	a, rec, _, appLog := hookedAdapter(t, "hookedthenhang")
+	// Long enough for the two hook runs before the result.
+	a.runner.Timeout = 3 * time.Second
+	if err := a.SendTask(context.Background(), testTask(), msg("Run the tests.")); err != nil {
+		t.Fatal(err)
+	}
+	if o := nextOutbound(t, a); o.Err != nil || o.Message.Content == "" {
+		t.Fatalf("the reply must be delivered, got %+v", o)
+	}
+	waitFor(t, "the turn's hook report", func() bool { _, reps := rec.snapshot(); return len(reps) == 1 })
+	if _, reps := rec.snapshot(); reps[0].Seen != 2 || reps[0].Reported != 2 || reps[0].Problem() != "" {
+		t.Errorf("the finished turn's calls must be checked: %+v (%s)", reps[0], reps[0].Problem())
+	}
+	if log := readFile(appLog); !strings.Contains(log, "did not exit after its turn completed") {
+		t.Errorf("the kill after the result must be logged: %s", log)
+	}
+}
+
+// TestATurnCutOffAtTheDeadlineIsNotCheckedAgainstTheHook: with no result, the
+// calls the stream announced may never have been made, so the turn is still
+// a timeout and its calls are not compared with the hook's.
+func TestATurnCutOffAtTheDeadlineIsNotCheckedAgainstTheHook(t *testing.T) {
+	a, rec, _, _ := hookedAdapter(t, "toolsthenhang")
+	a.runner.Timeout = time.Second
+	if err := a.SendTask(context.Background(), testTask(), msg("Run the tests.")); err != nil {
+		t.Fatal(err)
+	}
+	if f := domain.FailureOf(nextOutbound(t, a).Err); f == nil || f.Kind != domain.FailureTimeout {
+		t.Fatalf("a turn with no result stays a timeout, got %+v", f)
+	}
+	waitFor(t, "the turn's hook report", func() bool { _, reps := rec.snapshot(); return len(reps) == 1 })
+	if _, reps := rec.snapshot(); reps[0].Reported != 0 || reps[0].Problem() != "" {
+		t.Errorf("a cut-off turn's calls must not be compared: %+v (%s)", reps[0], reps[0].Problem())
 	}
 }
 

@@ -31,6 +31,7 @@ package codex
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -333,6 +334,12 @@ func (a *CodexAdapter) invoke(ctx context.Context, t *domain.Task, m domain.Mess
 		a.fail(failure)
 		return
 	}
+	if runErr != nil {
+		// Killed at the deadline after the turn completed: the turn was
+		// over, but the CLI did not exit.
+		a.log.ForAgent(a.id).Warn("the CLI did not exit after its turn completed; its reply is kept",
+			"error", logging.Redact(runErr.Error()))
+	}
 	if readErr != nil {
 		// The reply file is created before the run, so this is the file
 		// system failing, not the agent saying nothing.
@@ -439,10 +446,14 @@ func (a *CodexAdapter) runTurn(ctx context.Context, t *domain.Task, m domain.Mes
 		consumeStreamLine(line, a.activity)
 	})
 	a.activity.Flush()
+	if res != nil && res.DroppedLines > 0 {
+		a.log.ForAgent(a.id).Warn("stream lines over 8 MB were dropped", "lines", res.DroppedLines)
+	}
 	if hook != nil {
-		// Only a turn Codex finished is checked against the hook.
+		// Only a turn Codex finished is checked against the hook. A CLI
+		// killed at the deadline after the turn completed had finished it.
 		var reported ports.ToolCalls
-		if runErr == nil && rep.completed && !rep.failed {
+		if (runErr == nil || errors.Is(runErr, core.ErrTimeout)) && rep.completed && !rep.failed {
 			reported = ports.ToolCalls{Count: tools.count()}
 		}
 		hook.End(reported)

@@ -1,12 +1,15 @@
 package core
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -100,8 +103,315 @@ func TestHelperHandshake(t *testing.T) {
 		_ = os.WriteFile(args[0], []byte("survived"), 0o644)
 		time.Sleep(30 * time.Second)
 		os.Exit(0)
+	case "background":
+		// A CLI that leaves a command running, holding the stdout it
+		// inherited, and exits after printing its result.
+		exe, _ := os.Executable()
+		c := exec.Command(exe, "-test.run=TestHelperHandshake", "--", "hang")
+		c.Stdout, c.Stderr = os.Stdout, os.Stderr
+		if err := c.Start(); err != nil {
+			os.Exit(4)
+		}
+		os.Stdout.WriteString("result\n")
+		os.Exit(0)
+	case "hugeline":
+		os.Stdout.WriteString(strings.Repeat("x", 9<<20) + "\nafter\n")
+		os.Exit(0)
+	case "leave":
+		// A CLI that leaves a command running and exits after printing its
+		// result. args: the output the command inherits (stdout or stderr),
+		// then the command's own mode and arguments.
+		exe, _ := os.Executable()
+		c := exec.Command(exe, append([]string{"-test.run=TestHelperHandshake", "--"}, args[1:]...)...)
+		if args[0] == "stdout" {
+			c.Stdout = os.Stdout
+		} else {
+			c.Stderr = os.Stderr
+		}
+		if err := c.Start(); err != nil {
+			os.Exit(4)
+		}
+		os.Stdout.WriteString("result\n")
+		os.Exit(0)
+	case "scribbler":
+		// Changes the file args[0], then changes args[1] every 20 ms for as
+		// long as it lives, so a test can tell whether it still runs.
+		_ = os.WriteFile(args[0], []byte("changed after the CLI exited\n"), 0o600)
+		for i := 0; i < 1500; i++ {
+			_ = os.WriteFile(args[1], []byte(strconv.Itoa(i)), 0o600)
+			time.Sleep(20 * time.Millisecond)
+		}
+		os.Exit(0)
+	case "repeat":
+		// A line of args[0] bytes ended by args[1] (lf, or none for a last
+		// line without a newline); after an ended line, the line "end".
+		n, _ := strconv.Atoi(args[0])
+		line := strings.Repeat("y", n)
+		if args[1] == "lf" {
+			line += "\nend\n"
+		}
+		os.Stdout.WriteString(line)
+		os.Exit(0)
+	case "crlf":
+		os.Stdout.WriteString("one\r\ntwo\r\nthree\r")
+		os.Exit(0)
 	}
 	os.Exit(0)
+}
+
+// TestAFinishedTurnIsNotHeldByABackgroundProcess: the CLI exited cleanly
+// with its result; a process it left behind still holds stdout.
+func TestAFinishedTurnIsNotHeldByABackgroundProcess(t *testing.T) {
+	r := helperRunner(t, 8*time.Second)
+	start := time.Now()
+	res, err := r.RunStreaming(context.Background(), []string{"background"}, "", nil)
+	if err != nil {
+		t.Fatalf("a clean exit must not fail: %v", err)
+	}
+	if !strings.Contains(res.Stdout, "result") {
+		t.Errorf("the result line must be kept: %q", res.Stdout)
+	}
+	if d := time.Since(start); d > 6*time.Second {
+		t.Errorf("took %s: the turn waited for the background process", d)
+	}
+}
+
+// TestALineOverTheLimitIsDroppedNotFatal: one event over 8 MB must not stop
+// the reading, or the CLI blocks on a full pipe until the timeout.
+func TestALineOverTheLimitIsDroppedNotFatal(t *testing.T) {
+	r := helperRunner(t, 10*time.Second)
+	var got []string
+	start := time.Now()
+	res, err := r.RunStreaming(context.Background(), []string{"hugeline"}, "", func(l string) { got = append(got, l) })
+	if err != nil {
+		t.Fatalf("a line over the limit must not fail the run: %v", err)
+	}
+	if len(got) != 1 || got[0] != "after" {
+		t.Errorf("want only the line after the long one, got %d lines", len(got))
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Errorf("took %s", d)
+	}
+	if res.DroppedLines != 1 || res.Stdout != "after\n" {
+		t.Errorf("the long line must be counted and left out: %d dropped, stdout of %d bytes", res.DroppedLines, len(res.Stdout))
+	}
+}
+
+// TestStderrHeldByABackgroundProcessDoesNotStallTheTurn: the process the CLI
+// left behind holds only stderr; the turn still ends with the CLI.
+func TestStderrHeldByABackgroundProcessDoesNotStallTheTurn(t *testing.T) {
+	r := helperRunner(t, 8*time.Second)
+	start := time.Now()
+	res, err := r.RunStreaming(context.Background(), []string{"leave", "stderr", "hang"}, "", nil)
+	if err != nil {
+		t.Fatalf("a clean exit must not fail: %v", err)
+	}
+	if !strings.Contains(res.Stdout, "result") {
+		t.Errorf("the result line must be kept: %q", res.Stdout)
+	}
+	if d := time.Since(start); d > 6*time.Second {
+		t.Errorf("took %s: the turn waited for the process holding stderr", d)
+	}
+}
+
+// TestTheGuardChecksOnlyOnceWhatTheTurnLeftRunningIsGone: a process the CLI
+// left running changed a guarded file and goes on writing. It is ended
+// before the guard's check, so nothing it does can come after the check,
+// and it is gone when the turn returns.
+func TestTheGuardChecksOnlyOnceWhatTheTurnLeftRunningIsGone(t *testing.T) {
+	dir := t.TempDir()
+	guarded, beat := filepath.Join(dir, "ritam.yaml"), filepath.Join(dir, "heartbeat")
+	if err := os.WriteFile(guarded, []byte("agents: {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stillRunning := func() bool {
+		before, _ := os.ReadFile(beat)
+		time.Sleep(200 * time.Millisecond)
+		after, _ := os.ReadFile(beat)
+		return !bytes.Equal(before, after)
+	}
+	g := NewFileGuard(t.TempDir(), guarded)
+	restores := 0
+	g.OnRestore = func(Restore) {
+		restores++
+		if stillRunning() {
+			t.Error("the guard checked while a process the turn left behind still ran")
+		}
+	}
+	r := helperRunner(t, 30*time.Second)
+	r.Guard = g
+	if _, err := r.RunStreaming(context.Background(), []string{"leave", "stdout", "scribbler", guarded, beat}, "", nil); err != nil {
+		t.Fatal(err)
+	}
+	if restores == 0 {
+		t.Fatal("the change made by the process left behind was not noticed")
+	}
+	if data, _ := os.ReadFile(guarded); string(data) != "agents: {}\n" {
+		t.Errorf("the guarded file must be put back, got %q", data)
+	}
+	if stillRunning() {
+		t.Error("the process the CLI left behind outlived the turn")
+	}
+}
+
+// TestATimedOutTurnIsStillATimeout: a CLI killed at the deadline did not exit
+// 0, so the rule for a clean exit leaves its timeout a timeout.
+func TestATimedOutTurnIsStillATimeout(t *testing.T) {
+	r := helperRunner(t, 300*time.Millisecond)
+	start := time.Now()
+	_, err := r.RunStreaming(context.Background(), []string{"hang"}, "", nil)
+	if !errors.Is(err, ErrTimeout) {
+		t.Fatalf("want ErrTimeout, got %v", err)
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Errorf("took %s", d)
+	}
+}
+
+// TestACleanExitAfterTheDeadlineIsNotATimeout: a CLI that exited 0 by itself
+// finished its turn, even when the clock ran out while its output was being
+// drained; one that had not exited 0 by then timed out. A clean exit also
+// wins over a cancel, as it always has.
+func TestACleanExitAfterTheDeadlineIsNotATimeout(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Skipf("cannot locate the test binary: %v", err)
+	}
+	exited := func(mode string) *os.ProcessState {
+		c := exec.Command(exe, "-test.run=TestHelperHandshake", "--", mode)
+		c.Env = append(os.Environ(), helperEnv+"=1")
+		_ = c.Run()
+		if c.ProcessState == nil {
+			t.Fatalf("the helper did not run in mode %s", mode)
+		}
+		return c.ProcessState
+	}
+	ok, failed := exited("echo"), exited("silentfail")
+	if !ok.Success() || failed.Success() {
+		t.Fatalf("helper exits: echo %v, silentfail %v", ok, failed)
+	}
+
+	r := &OneShotRunner{AgentID: "helper", Executable: "cli"}
+	classify := func(parent, runCtx context.Context, state *os.ProcessState, runErr error) error {
+		return r.classify(parent, runCtx, state, runErr, &OneShotResult{}, nil, time.Minute)
+	}
+	parent := context.Background()
+	expired, stop := context.WithDeadline(parent, time.Now().Add(-time.Second))
+	defer stop()
+	if err := classify(parent, expired, ok, exec.ErrWaitDelay); err != nil {
+		t.Errorf("a CLI that exited 0 by itself finished its turn: %v", err)
+	}
+	if err := classify(parent, expired, failed, &exec.ExitError{ProcessState: failed}); !errors.Is(err, ErrTimeout) {
+		t.Errorf("a CLI that had not exited 0 by the deadline timed out, got %v", err)
+	}
+	cancelled, cancel := context.WithCancel(parent)
+	cancel()
+	if err := classify(cancelled, cancelled, ok, nil); err != nil {
+		t.Errorf("a clean exit wins over a cancel: %v", err)
+	}
+	if err := classify(cancelled, cancelled, failed, &exec.ExitError{ProcessState: failed}); !errors.Is(err, ErrCancelled) {
+		t.Errorf("a cancelled CLI that did not exit 0 was cancelled, got %v", err)
+	}
+}
+
+// TestALastLineWithoutANewlineIsDelivered: the stream's last line counts even
+// when the CLI ended it without a newline, short or longer than the reader's
+// buffer.
+func TestALastLineWithoutANewlineIsDelivered(t *testing.T) {
+	for _, n := range []int{4, 100 << 10} {
+		r := helperRunner(t, 10*time.Second)
+		var got []string
+		res, err := r.RunStreaming(context.Background(), []string{"repeat", strconv.Itoa(n), "none"}, "", func(l string) { got = append(got, l) })
+		if err != nil {
+			t.Fatalf("%d bytes: %v", n, err)
+		}
+		want := strings.Repeat("y", n)
+		if len(got) != 1 || got[0] != want || res.Stdout != want+"\n" {
+			t.Errorf("%d bytes: want the line delivered whole, got %d lines and %d bytes of stdout", n, len(got), len(res.Stdout))
+		}
+	}
+}
+
+// TestCRLFLinesLoseTheirCarriageReturn: the \r of a line ended by \r\n is not
+// part of the line, nor is that of a last line ended by \r alone.
+func TestCRLFLinesLoseTheirCarriageReturn(t *testing.T) {
+	r := helperRunner(t, 10*time.Second)
+	var got []string
+	res, err := r.RunStreaming(context.Background(), []string{"crlf"}, "", func(l string) { got = append(got, l) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(got, "|") != "one|two|three" || res.Stdout != "one\ntwo\nthree\n" {
+		t.Errorf("lines %q, stdout %q", got, res.Stdout)
+	}
+}
+
+// TestTheLineLimitIsTodays: the longest line kept is one byte under maxLine:
+// the newline counts towards the limit, as it did with the scanner the
+// reader replaced, whose 8 MB buffer had to hold it.
+func TestTheLineLimitIsTodays(t *testing.T) {
+	for _, tc := range []struct{ n, lines, dropped int }{
+		{maxLine - 1, 2, 0},
+		{maxLine, 1, 1},
+	} {
+		r := helperRunner(t, 20*time.Second)
+		var got []string
+		res, err := r.RunStreaming(context.Background(), []string{"repeat", strconv.Itoa(tc.n), "lf"}, "", func(l string) { got = append(got, l) })
+		if err != nil {
+			t.Fatalf("%d bytes: %v", tc.n, err)
+		}
+		if len(got) != tc.lines || got[len(got)-1] != "end" || res.DroppedLines != tc.dropped {
+			t.Errorf("a line of %d bytes: %d lines, %d dropped; want %d and %d", tc.n, len(got), res.DroppedLines, tc.lines, tc.dropped)
+		} else if tc.lines == 2 && len(got[0]) != tc.n {
+			t.Errorf("the kept line has %d bytes, want %d", len(got[0]), tc.n)
+		}
+	}
+}
+
+// TestAStoppedReaderKeepsAndDeliversNothingMore: once the runner has given up
+// on a pipe that a process beyond its reach still holds, what comes through
+// the pipe later is neither kept nor handed to onLine.
+func TestAStoppedReaderKeepsAndDeliversNothingMore(t *testing.T) {
+	outR, outW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	errR, errW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var got []string
+	stdout := readLines(outR, func(l string) { mu.Lock(); got = append(got, l); mu.Unlock() })
+	stderr := readAll(errR)
+	_, _ = outW.WriteString("before\n")
+	_, _ = errW.WriteString("before\n")
+	read := func(o *outputReader) string { o.mu.Lock(); defer o.mu.Unlock(); return o.text.String() }
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		if read(stdout) != "" && read(stderr) != "" {
+			break
+		}
+	}
+	outText, _, _ := stdout.stop()
+	errText, _, _ := stderr.stop()
+	if outText != "before\n" || errText != "before\n" {
+		t.Fatalf("before the stop: stdout %q, stderr %q", outText, errText)
+	}
+
+	_, _ = outW.WriteString("after\n")
+	_, _ = errW.WriteString("after\n")
+	_ = outW.Close()
+	_ = errW.Close()
+	<-stdout.done
+	<-stderr.done
+	if read(stdout) != "before\n" || read(stderr) != "before\n" {
+		t.Errorf("kept after the stop: stdout %q, stderr %q", read(stdout), read(stderr))
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(got) != 1 {
+		t.Errorf("onLine was called after the stop: %q", got)
+	}
 }
 
 // TestCancelKillsTheWholeProcessTree is a regression test for a 29-second
@@ -146,6 +456,44 @@ func TestCancelKillsTheWholeProcessTree(t *testing.T) {
 	time.Sleep(4 * time.Second)
 	if _, err := os.Stat(marker); err == nil {
 		t.Error("the grandchild outlived the cancel: only the direct child was killed")
+	}
+}
+
+// TestACancelEndsTheWholeTreeAtOnce: a cancel kills the CLI and what it
+// started together, through the tree, so the turn returns at once instead
+// of after the grace a process left holding the output would get.
+func TestACancelEndsTheWholeTreeAtOnce(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "grandchild-survived")
+	r := helperRunner(t, 2*time.Minute)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	spawned := make(chan struct{}, 1)
+	done := make(chan error, 1)
+	go func() {
+		_, err := r.RunStreaming(ctx, []string{"spawner", marker}, "", func(line string) {
+			if line == "spawned" {
+				spawned <- struct{}{}
+			}
+		})
+		done <- err
+	}()
+	select {
+	case <-spawned:
+	case <-time.After(20 * time.Second):
+		t.Fatal("helper never reported spawning its grandchild")
+	}
+	cancel()
+	start := time.Now()
+	select {
+	case err := <-done:
+		if !errors.Is(err, ErrCancelled) {
+			t.Errorf("cancelled run returned %v, want ErrCancelled", err)
+		}
+		if d := time.Since(start); d >= drainGrace {
+			t.Errorf("returned %s after the cancel: the grandchild was not killed with the CLI", d)
+		}
+	case <-time.After(killWait + 5*time.Second):
+		t.Fatal("RunStreaming did not return after cancel")
 	}
 }
 

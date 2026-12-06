@@ -18,7 +18,7 @@ import (
 // the CLI is started with it, and whatever it starts inherits it.
 const treeEnv = "RITAM_INVOCATION"
 
-// prepareTree puts the child in its own process group, so killTree can signal
+// prepareTree puts the child in its own process group, so kill can signal
 // the child and everything it starts in one call, and marks its environment
 // (treeEnv), so a process that left the group can still be found.
 func prepareTree(cmd *exec.Cmd) {
@@ -37,15 +37,25 @@ type processTree struct {
 	mark string
 }
 
-// startTree records the just-started cmd's group and mark.
-func startTree(cmd *exec.Cmd) *processTree {
+// startTree records the just-started cmd's group and mark. It cannot fail:
+// the group and the mark were set before the CLI started.
+func startTree(cmd *exec.Cmd) (*processTree, error) {
 	t := &processTree{pid: cmd.Process.Pid}
 	for _, kv := range cmd.Env {
 		if strings.HasPrefix(kv, treeEnv+"=") {
 			t.mark = kv
 		}
 	}
-	return t
+	return t, nil
+}
+
+// kill ends every process in the group at once, for a cancel or a timeout.
+// See the Windows variant for why killing only the direct child is not
+// enough: a wrapper script's real CLI would survive and keep the output
+// pipes open. A process that left the group is ended by end, once the CLI
+// has exited.
+func (t *processTree) kill() error {
+	return syscall.Kill(-t.pid, syscall.SIGKILL)
 }
 
 // end ends whatever the invocation left running once the CLI itself has
@@ -108,14 +118,4 @@ func markedProcesses(mark string) []int {
 		}
 	}
 	return out
-}
-
-// killTree ends p and every process in its group. See the Windows variant for
-// why killing only the direct child is not enough: a wrapper script's real
-// CLI would survive and keep the output pipes open.
-func killTree(p *os.Process) error {
-	if err := syscall.Kill(-p.Pid, syscall.SIGKILL); err != nil {
-		return p.Kill()
-	}
-	return nil
 }

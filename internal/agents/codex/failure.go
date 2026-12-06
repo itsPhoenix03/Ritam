@@ -2,6 +2,7 @@ package codex
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 
 	"ritam/internal/agents/core"
@@ -108,6 +109,12 @@ func eventMessage(line []byte) string {
 // The kind is read from the event's message first; stderr -- all of it -- is
 // the last resort, and the agent's own output is never read for it.
 func turnFailure(res *core.OneShotResult, runErr error, rep turnReport) *domain.AgentFailure {
+	// Codex writes the reply file when the turn completes, so a CLI killed
+	// at the deadline after that finished the turn: the reply is complete
+	// and paid for. A cancel is not a timeout, so it still wins.
+	if errors.Is(runErr, core.ErrTimeout) && rep.completed && !rep.failed {
+		return nil
+	}
 	if f := core.RunnerFailure(runErr); f != nil {
 		return f
 	}

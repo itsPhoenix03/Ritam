@@ -384,6 +384,12 @@ func (a *ClaudeCodeAdapter) invoke(ctx context.Context, t *domain.Task, m domain
 
 	switch {
 	case failure == nil:
+		if err != nil {
+			// Killed at the deadline after its final result: the turn was
+			// over, but the CLI did not exit.
+			a.log.ForAgent(a.id).Warn("the CLI did not exit after its turn completed; its reply is kept",
+				"error", logging.Redact(err.Error()))
+		}
 	case failure.Kind == domain.FailureCancelled:
 		// The task ended or the adapter stopped; nobody is waiting for
 		// this answer, so it is neither a failure nor an outbound error.
@@ -398,7 +404,7 @@ func (a *ClaudeCodeAdapter) invoke(ctx context.Context, t *domain.Task, m domain
 		a.emit(ports.Outbound{AgentID: a.id, Err: failure})
 		return
 	default:
-		a.fail(failure)
+		a.fail(noteDroppedLines(failure, res))
 		return
 	}
 
@@ -411,10 +417,11 @@ func (a *ClaudeCodeAdapter) invoke(ctx context.Context, t *domain.Task, m domain
 		text, err = extractResult(res.Stdout)
 	}
 	if err != nil {
+		f := noteDroppedLines(domain.FailureOf(err), res)
 		a.log.ForAgent(a.id).Error("claude-code output not understood",
-			"error", err, "stdout", logging.Redact(truncate(res.Stdout, 400)))
+			"error", f, "stdout", logging.Redact(truncate(res.Stdout, 400)))
 		a.activity.Emit(ports.ActivityStatus, "reply not understood")
-		a.emit(ports.Outbound{AgentID: a.id, Err: domain.FailureOf(err)})
+		a.emit(ports.Outbound{AgentID: a.id, Err: f})
 		return
 	}
 
@@ -525,21 +532,26 @@ func (a *ClaudeCodeAdapter) runTurn(ctx context.Context, t *domain.Task, m domai
 	var (
 		streamed  string
 		streamErr error
+		finished  bool
 		calls     toolCallLog
 	)
 	res, err := runner.RunStreaming(ctx, args, prompt, func(line string) {
 		calls.observe(line)
 		result, done, lineErr := consumeStreamLine(line, a.activity)
 		if done {
-			streamed, streamErr = result, lineErr
+			streamed, streamErr, finished = result, lineErr, true
 		}
 	})
 	a.activity.Flush()
+	if res != nil && res.DroppedLines > 0 {
+		a.log.ForAgent(a.id).Warn("stream lines over 8 MB were dropped", "lines", res.DroppedLines)
+	}
 	if hook != nil {
 		// Only a turn that finished is checked against the hook: one cut off
-		// may have announced a call it never got to make.
+		// may have announced a call it never got to make. A CLI killed at
+		// the deadline after its result event had finished its turn.
 		var reported ports.ToolCalls
-		if err == nil && streamErr == nil {
+		if streamErr == nil && (err == nil || (finished && errors.Is(err, core.ErrTimeout))) {
 			reported = calls.list()
 		}
 		hook.End(reported)

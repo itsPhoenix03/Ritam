@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"ritam/internal/config"
 	"ritam/internal/domain"
@@ -210,10 +211,24 @@ func TestToolItemsAreCountedOnceAndWebSearchesNot(t *testing.T) {
 	}
 }
 
-// TestACodexToolCallIsRecordedAgainstItsTurn: the fake Codex runs the hook
-// from its config override, the hook reaches a real review server with the
-// turn's token, and the turn's report compares the number of calls.
-func TestACodexToolCallIsRecordedAgainstItsTurn(t *testing.T) {
+// hookRecord keeps what a review server reports.
+type hookRecord struct {
+	mu      sync.Mutex
+	calls   []review.Call
+	reports []review.Report
+}
+
+func (r *hookRecord) snapshot() ([]review.Call, []review.Report) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]review.Call(nil), r.calls...), append([]review.Report(nil), r.reports...)
+}
+
+// hookedAdapter is a fake-CLI adapter whose tool calls go through a real
+// review server, with the test binary as the hook. It returns the CLI's log
+// and the app's.
+func hookedAdapter(t *testing.T, mode string) (*CodexAdapter, *hookRecord, string, string) {
+	t.Helper()
 	exe, err := os.Executable()
 	if err != nil {
 		t.Skipf("cannot locate the test binary: %v", err)
@@ -223,30 +238,33 @@ func TestACodexToolCallIsRecordedAgainstItsTurn(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = srv.Close() })
-	var (
-		mu      sync.Mutex
-		calls   []review.Call
-		reports []review.Report
-	)
-	srv.OnCall = func(c review.Call) { mu.Lock(); calls = append(calls, c); mu.Unlock() }
-	srv.OnTurnEnd = func(r review.Report) { mu.Lock(); reports = append(reports, r); mu.Unlock() }
+	rec := &hookRecord{}
+	srv.OnCall = func(c review.Call) { rec.mu.Lock(); rec.calls = append(rec.calls, c); rec.mu.Unlock() }
+	srv.OnTurnEnd = func(r review.Report) { rec.mu.Lock(); rec.reports = append(rec.reports, r); rec.mu.Unlock() }
 
-	a, cliLog, _ := fakeAdapter(t, "hooked")
+	a, cliLog, appLog := fakeAdapter(t, mode)
 	a.UseHooks(srv)
+	return a, rec, cliLog, appLog
+}
+
+// TestACodexToolCallIsRecordedAgainstItsTurn: the fake Codex runs the hook
+// from its config override, the hook reaches a real review server with the
+// turn's token, and the turn's report compares the number of calls.
+func TestACodexToolCallIsRecordedAgainstItsTurn(t *testing.T) {
+	a, rec, cliLog, _ := hookedAdapter(t, "hooked")
 	if err := a.SendTask(context.Background(), testTask(), msg("Run the tests.")); err != nil {
 		t.Fatal(err)
 	}
 	if o := nextOutbound(t, a); o.Err != nil {
 		t.Fatalf("turn failed: %v", o.Err)
 	}
-	waitFor(t, "the turn's hook report", func() bool { mu.Lock(); defer mu.Unlock(); return len(reports) == 1 })
+	waitFor(t, "the turn's hook report", func() bool { _, reps := rec.snapshot(); return len(reps) == 1 })
 
 	log := readFile(cliLog)
 	if !strings.Contains(log, "hook exit=0") || !strings.Contains(log, "bypass=true") {
 		t.Errorf("the hook must run and pass: %s", log)
 	}
-	mu.Lock()
-	defer mu.Unlock()
+	calls, reports := rec.snapshot()
 	if len(calls) != 1 || calls[0].Kind != domain.AgentKindCodex || calls[0].Tool != "Bash" ||
 		calls[0].Summary != "cargo test" || calls[0].Task != testTask().ID {
 		t.Errorf("recorded calls: %+v", calls)
@@ -256,5 +274,28 @@ func TestACodexToolCallIsRecordedAgainstItsTurn(t *testing.T) {
 	}
 	if len(a.runner.Env) != 0 {
 		t.Errorf("the turn's token must stay in that turn's process: %v", a.runner.Env)
+	}
+}
+
+// TestACompletedTurnIsKeptWhenTheCLIIsKilledAtTheDeadline: Codex completed
+// the turn and wrote its reply, then did not exit, so it was killed at the
+// deadline. The turn was over and paid for: the reply is delivered, the
+// calls are checked against the hook, and the log says why it was killed.
+func TestACompletedTurnIsKeptWhenTheCLIIsKilledAtTheDeadline(t *testing.T) {
+	a, rec, _, appLog := hookedAdapter(t, "hookedthenhang")
+	// Long enough for the hook run before the turn completes.
+	a.runner.Timeout = 3 * time.Second
+	if err := a.SendTask(context.Background(), testTask(), msg("Run the tests.")); err != nil {
+		t.Fatal(err)
+	}
+	if o := nextOutbound(t, a); o.Err != nil || o.Message.Content == "" {
+		t.Fatalf("the reply must be delivered, got %+v", o)
+	}
+	waitFor(t, "the turn's hook report", func() bool { _, reps := rec.snapshot(); return len(reps) == 1 })
+	if _, reps := rec.snapshot(); reps[0].Seen != 1 || reps[0].Reported != 1 || reps[0].Problem() != "" {
+		t.Errorf("the completed turn's calls must be checked: %+v (%s)", reps[0], reps[0].Problem())
+	}
+	if log := readFile(appLog); !strings.Contains(log, "did not exit after its turn completed") {
+		t.Errorf("the kill after the turn completed must be logged: %s", log)
 	}
 }

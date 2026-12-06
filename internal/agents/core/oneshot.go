@@ -2,7 +2,6 @@ package core
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -11,6 +10,7 @@ import (
 	"os/exec"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"ritam/internal/domain"
@@ -22,6 +22,9 @@ type OneShotResult struct {
 	Stderr   string
 	ExitCode int
 	Duration time.Duration
+	// DroppedLines counts the stdout lines longer than one stream event may
+	// be (maxLine): each was dropped so the reading could go on.
+	DroppedLines int
 }
 
 // OneShotRunner invokes an agent CLI once per protocol message and waits for
@@ -31,10 +34,11 @@ type OneShotResult struct {
 // deliberate: Claude Code and Codex are built for a human at a terminal, so a
 // long-lived session can block forever on an interactive permission prompt
 // that nobody is there to answer, and a wedged session is hard to tell apart
-// from a slow one. A process that must exit before its reply counts gives a
-// hard timeout, a clean retry boundary, and a crash that costs one message
-// rather than the whole task. The cost is that conversational context must be
-// re-supplied each call, which is what the shared knowledge store is for.
+// from a slow one. A turn that ends when its process exits gives a hard
+// timeout, a clean retry boundary, and a crash that costs one message rather
+// than the whole task; whatever the process left running is ended with it.
+// The cost is that conversational context must be re-supplied each call,
+// which is what the shared knowledge store is for.
 type OneShotRunner struct {
 	AgentID domain.AgentID
 	// Executable is resolved on PATH unless it is an absolute path. It is
@@ -86,58 +90,14 @@ func (r *OneShotRunner) Resolve() (string, error) {
 }
 
 // Run invokes the CLI once with BaseArgs followed by args, optionally writing
-// stdin, and returns once the process exits.
+// stdin, and returns once the process exits: RunStreaming without a line
+// callback.
 //
 // Arguments are passed as a slice and never assembled into a shell string, so
 // prompt text containing quotes, newlines or shell metacharacters cannot be
 // reinterpreted as a command. Agent-controlled text reaches the CLI as data.
 func (r *OneShotRunner) Run(ctx context.Context, args []string, stdin string) (*OneShotResult, error) {
-	path, err := r.Resolve()
-	if err != nil {
-		return nil, err
-	}
-
-	timeout := r.Timeout
-	if timeout <= 0 {
-		timeout = 5 * time.Minute
-	}
-	runCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-
-	full := append(append([]string(nil), r.BaseArgs...), args...)
-	cmd := exec.CommandContext(runCtx, path, full...)
-	cmd.Dir = r.WorkingDir
-	if len(r.Env) > 0 {
-		cmd.Env = mergeEnv(os.Environ(), r.Env)
-	}
-	if stdin != "" {
-		cmd.Stdin = strings.NewReader(stdin)
-	}
-
-	var out, errBuf bytes.Buffer
-	cmd.Stdout = &out
-	cmd.Stderr = &errBuf
-	killWholeTreeOnCancel(cmd)
-
-	start := time.Now()
-	endTurn := r.Guard.Begin(r.AgentID)
-	runErr := cmd.Start()
-	if runErr == nil {
-		tree := startTree(cmd)
-		runErr = cmd.Wait()
-		tree.end() // before the check: nothing left running may write after it
-	}
-	endTurn()
-	res := &OneShotResult{
-		Stdout:   out.String(),
-		Stderr:   errBuf.String(),
-		Duration: time.Since(start),
-	}
-
-	if err := r.classify(ctx, runCtx, runErr, res, full, timeout); err != nil {
-		return res, err
-	}
-	return res, nil
+	return r.RunStreaming(ctx, args, stdin, nil)
 }
 
 // RunStreaming invokes the CLI and delivers stdout to onLine as each line
@@ -147,6 +107,12 @@ func (r *OneShotRunner) Run(ctx context.Context, args []string, stdin string) (*
 // what lets the UI show an agent thinking rather than a frozen pane for the
 // minutes a real call takes. The full stdout is still accumulated and returned
 // so the caller can extract a final result exactly as it would from Run.
+//
+// The turn ends when the CLI exits. Its output ends only when every process
+// holding the pipes has closed them, and one it left running (a dev server,
+// a command put in the background) may hold them for good: the readers get
+// drainGrace after the exit, then whatever is left is ended and they are
+// stopped.
 func (r *OneShotRunner) RunStreaming(ctx context.Context, args []string, stdin string, onLine func(string)) (*OneShotResult, error) {
 	path, err := r.Resolve()
 	if err != nil {
@@ -170,41 +136,75 @@ func (r *OneShotRunner) RunStreaming(ctx context.Context, args []string, stdin s
 		cmd.Stdin = strings.NewReader(stdin)
 	}
 
-	stdout, err := cmd.StdoutPipe()
+	// The runner owns both output pipes. Given files, exec copies nothing,
+	// so Wait returns when the CLI exits rather than when the last process
+	// that inherited the pipes closes them.
+	outR, outW, err := os.Pipe()
 	if err != nil {
 		return nil, fmt.Errorf("agent %s: stdout pipe: %w", r.AgentID, err)
 	}
-	var errBuf bytes.Buffer
-	cmd.Stderr = &errBuf
-	killWholeTreeOnCancel(cmd)
+	errR, errW, err := os.Pipe()
+	if err != nil {
+		_ = outR.Close()
+		_ = outW.Close()
+		return nil, fmt.Errorf("agent %s: stderr pipe: %w", r.AgentID, err)
+	}
+	cmd.Stdout, cmd.Stderr = outW, errW
+	tree := killWholeTreeOnCancel(cmd)
 
 	start := time.Now()
 	endTurn := r.Guard.Begin(r.AgentID)
-	if err := cmd.Start(); err != nil {
+	startErr := cmd.Start()
+	// The child has its own copies of the write ends; ours would keep the
+	// readers from ever reaching the end of the output.
+	_ = outW.Close()
+	_ = errW.Close()
+	if startErr != nil {
+		_ = outR.Close()
+		_ = errR.Close()
 		endTurn()
 		if ctx.Err() != nil {
 			return nil, fmt.Errorf("agent %s: %w", r.AgentID, ErrCancelled)
 		}
-		return nil, r.startError(err, full)
+		return nil, r.startError(startErr, full)
 	}
-	tree := startTree(cmd)
-
-	stdoutText, scanErr := readLines(runCtx, stdout, onLine)
+	t, err := startTree(cmd)
+	if err != nil {
+		// startTree killed the CLI before it ran: reap it, and say why.
+		_ = cmd.Wait()
+		_ = outR.Close()
+		_ = errR.Close()
+		endTurn()
+		if ctx.Err() != nil {
+			return nil, fmt.Errorf("agent %s: %w", r.AgentID, ErrCancelled)
+		}
+		return nil, fmt.Errorf("agent %s: %w", r.AgentID, err)
+	}
+	tree.Store(t)
+	stdout := readLines(outR, onLine)
+	stderr := readAll(errR)
 
 	runErr := cmd.Wait()
-	tree.end() // before the check: nothing left running may write after it
+	drained := waitForAll(drainGrace, stdout, stderr)
+	t.end() // before the check: nothing left running may write after it
+	if !drained {
+		waitForAll(killWait, stdout, stderr)
+	}
+	stdoutText, dropped, readErr := stdout.stop()
+	stderrText, _, _ := stderr.stop()
 	endTurn()
 	res := &OneShotResult{
-		Stdout:   stdoutText,
-		Stderr:   errBuf.String(),
-		Duration: time.Since(start),
+		Stdout:       stdoutText,
+		Stderr:       stderrText,
+		Duration:     time.Since(start),
+		DroppedLines: dropped,
 	}
 
-	if err := r.classify(ctx, runCtx, runErr, res, full, timeout); err != nil {
+	if err := r.classify(ctx, runCtx, cmd.ProcessState, runErr, res, full, timeout); err != nil {
 		return res, err
 	}
-	if scanErr != nil {
-		return res, fmt.Errorf("agent %s: reading output: %w", r.AgentID, scanErr)
+	if readErr != nil {
+		return res, fmt.Errorf("agent %s: reading output: %w", r.AgentID, readErr)
 	}
 	return res, nil
 }
@@ -213,69 +213,174 @@ func (r *OneShotRunner) RunStreaming(ctx context.Context, args []string, stdin s
 // after the kill has been sent.
 const killWait = 3 * time.Second
 
-// killWholeTreeOnCancel makes a cancelled cmd take its descendants with it,
-// and bounds how long Wait can block on pipes they hold. See killTree for why
-// killing only the direct child is not enough.
-func killWholeTreeOnCancel(cmd *exec.Cmd) {
+// drainGrace is how long the output may go on after the CLI has exited
+// before whatever still holds the pipes is ended. Kept short: those
+// processes are ended then anyway (see processTree.end).
+const drainGrace = 2 * time.Second
+
+// killWholeTreeOnCancel makes a cancelled cmd take its descendants with it.
+// It gives the pointer startTree's tree goes in once there is one.
+func killWholeTreeOnCancel(cmd *exec.Cmd) *atomic.Pointer[processTree] {
 	prepareTree(cmd)
-	cmd.Cancel = func() error { return killTree(cmd.Process) }
-	// WaitDelay is the backstop for a descendant that escaped the tree kill:
-	// Wait stops waiting for its pipes and returns instead of hanging.
+	var tree atomic.Pointer[processTree]
+	cmd.Cancel = func() error {
+		// Through the tree, never by process id: the CLI may have exited
+		// and its id gone to another process by the time this runs. Before
+		// the tree exists, or if ending it failed, the CLI by its handle.
+		if t := tree.Load(); t != nil && t.kill() == nil {
+			return nil
+		}
+		return cmd.Process.Kill()
+	}
+	// WaitDelay bounds two waits in Wait: for a CLI the tree kill did not
+	// end, which is then killed by its handle, and for the copy of stdin
+	// into a CLI that stopped reading it while a process it left holds the
+	// pipe.
 	cmd.WaitDelay = killWait
+	return &tree
 }
 
-// readLines drains r line by line, calling onLine for each, and returns the
-// accumulated text.
-//
-// The scan runs on its own goroutine so a cancel can stop waiting for it.
-// Normally killTree closes the pipe and the scan ends at once, but a
-// descendant that escaped the kill would hold the pipe open, blocking the
-// scan -- and the agent's Stop with it -- until that process exited. After
-// killWait the scan is abandoned instead: onLine is never called again, and
-// the goroutine ends whenever the pipe finally closes.
-func readLines(ctx context.Context, r io.Reader, onLine func(string)) (string, error) {
-	var (
-		mu        sync.Mutex
-		out       strings.Builder
-		abandoned bool
-	)
-	done := make(chan error, 1)
+// maxLine is the longest stdout line kept: one stream event. A longer line
+// is dropped and counted, and the reading goes on: a reader that stopped
+// left the CLI blocked on a full pipe until the timeout. The newline counts
+// towards it, as it did with the scanner this replaced.
+const maxLine = 8 << 20
+
+// outputReader reads one of the CLI's outputs on its own goroutine until
+// the pipe ends, which is when every process holding it has closed it. The
+// runner waits for that only so long (see RunStreaming) and then stops the
+// reader: from then on nothing more is kept and onLine is never called
+// again, and the goroutine ends whenever the pipe finally closes.
+type outputReader struct {
+	done chan struct{} // closed when the pipe has ended
+
+	mu      sync.Mutex
+	text    strings.Builder
+	dropped int
+	err     error
+	stopped bool
+}
+
+// readLines reads stdout line by line, keeping each line and handing it to
+// onLine as it arrives. A line longer than the reader's buffer is put back
+// together, never split: stream events often are, and half of one cannot be
+// parsed. A trailing \r is dropped, as bufio.ScanLines did.
+func readLines(r io.ReadCloser, onLine func(string)) *outputReader {
+	o := &outputReader{done: make(chan struct{})}
 	go func() {
-		scanner := bufio.NewScanner(r)
-		// Streamed JSON events routinely exceed the 64 KB default, and a
-		// split line would be unparseable rather than merely truncated.
-		scanner.Buffer(make([]byte, 0, 64*1024), 8*1024*1024)
-		for scanner.Scan() {
-			line := scanner.Text()
-			mu.Lock()
-			if abandoned {
-				mu.Unlock()
-				continue
+		defer close(o.done)
+		defer r.Close()
+		br := bufio.NewReaderSize(r, 64<<10)
+		var line []byte
+		dropping := false
+		for {
+			chunk, err := br.ReadSlice('\n')
+			if !dropping && len(line)+len(chunk) > maxLine {
+				dropping, line = true, line[:0]
 			}
-			out.WriteString(line)
-			out.WriteString("\n")
-			mu.Unlock()
-			if onLine != nil {
-				onLine(line)
+			if !dropping {
+				line = append(line, chunk...)
+			}
+			if errors.Is(err, bufio.ErrBufferFull) {
+				continue // the same line goes on
+			}
+			if dropping {
+				o.drop()
+			} else if len(line) > 0 {
+				o.keepLine(strings.TrimSuffix(strings.TrimSuffix(string(line), "\n"), "\r"), onLine)
+			}
+			line, dropping = line[:0], false
+			if err != nil {
+				o.end(err)
+				return
 			}
 		}
-		done <- scanner.Err()
 	}()
+	return o
+}
 
-	var err error
-	select {
-	case err = <-done:
-	case <-ctx.Done():
+// readAll reads stderr as it comes.
+func readAll(r io.ReadCloser) *outputReader {
+	o := &outputReader{done: make(chan struct{})}
+	go func() {
+		defer close(o.done)
+		defer r.Close()
+		buf := make([]byte, 32<<10)
+		for {
+			n, err := r.Read(buf)
+			if n > 0 {
+				o.mu.Lock()
+				if !o.stopped {
+					o.text.Write(buf[:n])
+				}
+				o.mu.Unlock()
+			}
+			if err != nil {
+				o.end(err)
+				return
+			}
+		}
+	}()
+	return o
+}
+
+// keepLine keeps a line and hands it to onLine, unless the reader was
+// stopped. onLine runs under the lock, so none runs once stop has returned
+// and the caller reads what it gathered.
+func (o *outputReader) keepLine(line string, onLine func(string)) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.stopped {
+		return
+	}
+	o.text.WriteString(line)
+	o.text.WriteString("\n")
+	if onLine != nil {
+		onLine(line)
+	}
+}
+
+func (o *outputReader) drop() {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if !o.stopped {
+		o.dropped++
+	}
+}
+
+// end records why the reading ended: nothing for the end of the pipe.
+func (o *outputReader) end(err error) {
+	if errors.Is(err, io.EOF) {
+		return
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if !o.stopped {
+		o.err = err
+	}
+}
+
+// stop gives what was read, and keeps nothing read after it.
+func (o *outputReader) stop() (text string, dropped int, err error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.stopped = true
+	return o.text.String(), o.dropped, o.err
+}
+
+// waitForAll waits up to d for every reader's pipe to end, and reports
+// whether they all did.
+func waitForAll(d time.Duration, readers ...*outputReader) bool {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	for _, o := range readers {
 		select {
-		case err = <-done:
-		case <-time.After(killWait):
+		case <-o.done:
+		case <-timer.C:
+			return false
 		}
 	}
-	mu.Lock()
-	abandoned = true
-	text := out.String()
-	mu.Unlock()
-	return text, err
+	return true
 }
 
 // mergeEnv overlays extra onto base, replacing matching keys.
@@ -297,9 +402,15 @@ func mergeEnv(base []string, extra map[string]string) []string {
 }
 
 // classify turns the end of a process into the error the caller should see,
-// or nil for a clean exit. It is shared by Run and RunStreaming so the two
-// can never disagree about what a cancel, a timeout or a crash looks like.
-func (r *OneShotRunner) classify(parent, runCtx context.Context, runErr error, res *OneShotResult, args []string, timeout time.Duration) error {
+// or nil for a clean exit.
+func (r *OneShotRunner) classify(parent, runCtx context.Context, state *os.ProcessState, runErr error, res *OneShotResult, args []string, timeout time.Duration) error {
+	// A CLI that exited 0 by itself finished its turn, even if the clock
+	// ran out while its output was drained. One killed at the deadline
+	// never exits 0 (1 on Windows, SIGKILL elsewhere), so a timeout stays
+	// one; and a clean exit wins over a cancel, as it always has.
+	if state != nil && state.Success() {
+		return nil
+	}
 	if runCtx.Err() == context.DeadlineExceeded && parent.Err() == nil {
 		return fmt.Errorf("agent %s: %w after %s", r.AgentID, ErrTimeout, timeout)
 	}

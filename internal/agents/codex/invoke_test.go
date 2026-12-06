@@ -63,6 +63,19 @@ func runFakeCLI(mode string) {
 		runFakeSessionCLI()
 	case "hooked":
 		runFakeHookedCLI()
+	case "hookedthenhang":
+		// A CLI that does not exit after the turn completed: something it
+		// started, or the CLI itself, keeps it running until the deadline.
+		runFakeHookedCLI()
+		time.Sleep(2 * time.Minute)
+	case "hugeline":
+		// A turn whose stream has one line too long to keep.
+		_ = readAll(os.Stdin)
+		_, _ = os.Stdout.WriteString(`{"type":"thread.started","thread_id":"thread-huge"}` + "\n")
+		_, _ = os.Stdout.WriteString(`{"type":"item.completed","item":{"id":"item_1","type":"agent_message","text":"` +
+			strings.Repeat("x", 9<<20) + `"}}` + "\n")
+		_, _ = os.Stdout.WriteString(`{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":0,"output_tokens":5}}` + "\n")
+		writeReply()
 	case "costly":
 		runFakeCostlyCLI()
 	case "silent":
@@ -126,6 +139,22 @@ func TestTurnFailedsMessageIsSurfaced(t *testing.T) {
 		}
 		return sawStatus
 	})
+}
+
+// TestADroppedLineIsLoggedAndTheTurnGoesOn: a stream line too long to keep is
+// dropped and counted in the log; the turn completes and its reply, which
+// Codex writes to a file, is delivered.
+func TestADroppedLineIsLoggedAndTheTurnGoesOn(t *testing.T) {
+	a, _, appLog := fakeAdapter(t, "hugeline")
+	if err := a.SendMessage(context.Background(), testTask(), msg("Go on.")); err != nil {
+		t.Fatal(err)
+	}
+	if o := nextOutbound(t, a); o.Err != nil || o.Message.Content == "" {
+		t.Fatalf("the reply must be delivered, got %+v", o)
+	}
+	if log := readFile(appLog); !strings.Contains(log, "stream lines over 8 MB were dropped") || !strings.Contains(log, "lines=1") {
+		t.Errorf("the dropped line must be logged: %s", log)
+	}
 }
 
 // TestSayingNothingIsNotAFailure: told that no reply is needed, an agent may

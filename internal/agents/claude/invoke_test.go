@@ -71,6 +71,30 @@ func runFakeCLI(mode string) {
 		runFakeSessionCLI()
 	case "hooked", "hookskips":
 		runFakeHookedCLI(mode == "hookskips")
+		_, _ = os.Stdout.WriteString(fakeReply)
+	case "hookedthenhang":
+		// A CLI that does not exit after its result: something it started,
+		// or the CLI itself, keeps it running until the deadline.
+		runFakeHookedCLI(false)
+		_, _ = os.Stdout.WriteString(fakeReply)
+		time.Sleep(2 * time.Minute)
+	case "toolsthenhang":
+		// A turn still working at the deadline: it announced calls, which
+		// no hook saw, and printed no result.
+		_ = readAll(os.Stdin)
+		for _, c := range fakeCalls {
+			_, _ = os.Stdout.WriteString(toolUseLine(c.id, c.tool, c.input))
+		}
+		time.Sleep(2 * time.Minute)
+	case "hugeresult", "hugethenfail":
+		// A result event too long to keep, then a clean exit or a failed
+		// one: the whole reply was on the line that is dropped.
+		_ = readAll(os.Stdin)
+		_, _ = os.Stdout.WriteString(`{"type":"result","subtype":"success","is_error":false,"result":"` +
+			strings.Repeat("x", 9<<20) + `"}` + "\n")
+		if mode == "hugethenfail" {
+			os.Exit(1)
+		}
 	case "costly":
 		runFakeCostlyCLI()
 	case "killedmidway":
@@ -129,6 +153,28 @@ func TestAStderrWarningBeforeTheRealCauseNoLongerHidesIt(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("no outbound")
+	}
+}
+
+// TestADroppedLineIsNamedWhenTheReplyIsMissing: the result event was longer
+// than a stream line may be and was dropped, so the turn has no reply. The
+// failure says so, whether the CLI then exited cleanly or not, rather than
+// only that the output was empty, and the log counts the dropped line.
+func TestADroppedLineIsNamedWhenTheReplyIsMissing(t *testing.T) {
+	for _, mode := range []string{"hugeresult", "hugethenfail"} {
+		t.Run(mode, func(t *testing.T) {
+			a, _, appLog := fakeAdapter(t, mode)
+			if err := a.SendMessage(context.Background(), testTask(), msg("Go on.")); err != nil {
+				t.Fatal(err)
+			}
+			f := domain.FailureOf(nextOutbound(t, a).Err)
+			if f == nil || !strings.Contains(f.Detail, droppedLineNote) {
+				t.Fatalf("the failure must say a line was dropped, got %+v", f)
+			}
+			if log := readFile(appLog); !strings.Contains(log, "stream lines over 8 MB were dropped") || !strings.Contains(log, "lines=1") {
+				t.Errorf("the dropped line must be logged: %s", log)
+			}
+		})
 	}
 }
 
