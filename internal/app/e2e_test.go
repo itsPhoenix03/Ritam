@@ -2,6 +2,7 @@ package app_test
 
 import (
 	"context"
+	"sync"
 	"testing"
 	"time"
 
@@ -53,8 +54,17 @@ func TestEndToEndThroughTheRealWiring(t *testing.T) {
 		t.Errorf("task id = %s, want TASK-001", task.ID)
 	}
 
-	var seen []domain.EventType
-	unsubscribe := svc.Subscribe(func(e domain.Event) { seen = append(seen, e.Type) })
+	// Events are published from several goroutines at once (the run loop,
+	// the activity stream, the agents being stopped), so the handler locks.
+	var (
+		mu   sync.Mutex
+		seen []domain.EventType
+	)
+	unsubscribe := svc.Subscribe(func(e domain.Event) {
+		mu.Lock()
+		defer mu.Unlock()
+		seen = append(seen, e.Type)
+	})
 	defer unsubscribe()
 
 	if err := svc.RunTask(ctx, task.ID); err != nil {
@@ -93,7 +103,10 @@ func TestEndToEndThroughTheRealWiring(t *testing.T) {
 	if len(events) == 0 {
 		t.Fatal("the task must have an event log")
 	}
-	if len(seen) == 0 {
+	mu.Lock()
+	got := len(seen)
+	mu.Unlock()
+	if got == 0 {
 		t.Fatal("subscribers must receive events as they happen")
 	}
 

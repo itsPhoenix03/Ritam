@@ -35,7 +35,10 @@ func NewEventBus(repo ports.EventRepository, log *logging.Logger) *EventBus {
 
 // Subscribe registers a handler and returns an unsubscribe function. Handlers
 // are invoked synchronously and must not block: the TUI handler, for example,
-// only forwards the event into the Bubble Tea program.
+// only forwards the event into the Bubble Tea program. Events are published
+// from several goroutines at once (each task's run loop, its activity
+// stream, agents being stopped), so a handler may run concurrently with
+// itself and must be safe for that.
 func (b *EventBus) Subscribe(h domain.EventHandler) func() {
 	b.mu.Lock()
 	id := b.nextID
