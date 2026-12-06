@@ -144,6 +144,21 @@ func TestASnapshotRestoresTheDatabase(t *testing.T) {
 	}
 }
 
+// TestLatestSkipsTheCopiesRestoresKept: right after a restore, the copy it
+// kept is the newest snapshot, and restoring it would undo the restore.
+func TestLatestSkipsTheCopiesRestoresKept(t *testing.T) {
+	list := []Snapshot{{Path: "c", Reason: BeforeRestore}, {Path: "b", Reason: "periodic"}, {Path: "a", Reason: "manual"}}
+	if s, ok := Latest(list); !ok || s.Path != "b" {
+		t.Errorf("Latest = %+v, %v; want b", s, ok)
+	}
+	if s, ok := Latest(list[:1]); ok {
+		t.Errorf("only a copy a restore kept: Latest = %+v, want none", s)
+	}
+	if _, ok := Latest(nil); ok {
+		t.Error("no snapshots: Latest must find none")
+	}
+}
+
 // TestRestoreRefusesAFileThatIsNotADatabase: any gzip file replaced the
 // database, and ritam then failed to start with "file is not a database".
 func TestRestoreRefusesAFileThatIsNotADatabase(t *testing.T) {

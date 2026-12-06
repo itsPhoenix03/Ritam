@@ -171,6 +171,22 @@ func List(dir string) ([]Snapshot, error) {
 	return out, nil
 }
 
+// BeforeRestore is the reason of the copy a restore keeps of what it
+// replaces.
+const BeforeRestore = "before-restore"
+
+// Latest is the newest of list (newest first) that is not a copy a restore
+// kept: right after a restore that copy is the newest, and restoring it
+// would undo the restore. false when there is none.
+func Latest(list []Snapshot) (Snapshot, bool) {
+	for _, s := range list {
+		if s.Reason != BeforeRestore {
+			return s, true
+		}
+	}
+	return Snapshot{}, false
+}
+
 // Prune deletes all but the newest keep snapshots in dir, and never the ones
 // named in spare. The newest is always kept, whatever keep says: a keep of 0
 // or less, from a bad setting, would otherwise delete every backup, the one

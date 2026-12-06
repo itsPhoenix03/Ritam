@@ -273,9 +273,15 @@ func (pl *place) offerRestore() []string {
 	if len(list) == 0 {
 		return nil
 	}
+	// The one `restore latest` picks, which is never a copy a restore kept.
+	s, ok := backup.Latest(list)
+	if !ok {
+		return []string{fmt.Sprintf("this project's %s folder was missing; copies earlier restores kept of it exist. "+
+			"Quit and run `%s restore` to pick one.", brand.HiddenDir(), brand.Name)}
+	}
 	return []string{fmt.Sprintf("this project's %s folder was missing; a backup from %s exists. "+
 		"Quit and run `%s restore latest` to bring its tasks back.",
-		brand.HiddenDir(), list[0].Taken.Format("2006-01-02 15:04"), brand.Name)}
+		brand.HiddenDir(), s.Taken.Format("2006-01-02 15:04"), brand.Name)}
 }
 
 // handleMissing applies the backups setting to projects whose folder is

@@ -36,6 +36,7 @@ func commandUsage() string {
 		"  " + n + " backups delete <project>   delete a project's backups (and forget it if it is gone)",
 		"  " + n + " backups keep <project>     keep a deleted project's backups without asking again",
 		"  " + n + " restore [latest|<file>]    restore this project from a backup or an archive",
+		"  " + n + " restore -force <file>      restore even when the current data cannot be backed up first",
 		"  " + n + " archive [-clear]           archive this project's tasks; -clear then starts it fresh",
 		"  " + n + " rename -from <old name>    rename folders made by a version with another name",
 		"  " + n + " config check               show the settings in force and where each came from",
@@ -202,8 +203,15 @@ func cmdBackups(args []string, out io.Writer) error {
 // database while it is being replaced.
 var restoreSnapshot = backup.Restore
 
+// takeSnapshot is backup.Take; a test replaces it to make the copy a
+// restore keeps fail.
+var takeSnapshot = backup.Take
+
 func cmdRestore(args []string, out io.Writer) error {
-	fs, cfgPath, err := commandFlags("restore", args, nil)
+	var force bool
+	fs, cfgPath, err := commandFlags("restore", args, func(fs *flag.FlagSet) {
+		fs.BoolVar(&force, "force", false, "restore even when the current data cannot be backed up first")
+	})
 	if err != nil {
 		return err
 	}
@@ -230,10 +238,16 @@ func cmdRestore(args []string, out io.Writer) error {
 	src := fs.Arg(0)
 	switch {
 	case src == "latest":
-		if len(list) == 0 {
+		s, ok := backup.Latest(list)
+		switch {
+		case ok:
+			src = s.Path
+		case len(list) == 0:
 			return fmt.Errorf("no backups of %s to restore", pl.proj.Name)
+		default:
+			return fmt.Errorf("the only backups of %s are copies earlier restores kept; name the one you want: "+
+				"`%s restore <file>` (`%s restore` lists them)", pl.proj.Name, brand.Name, brand.Name)
 		}
-		src = list[0].Path
 	case !filepath.IsAbs(src) && !fileExists(src):
 		src = filepath.Join(dir, src)
 	}
@@ -242,14 +256,26 @@ func cmdRestore(args []string, out io.Writer) error {
 	}
 
 	// What is about to be replaced is backed up first, so a restore can be
-	// undone. Opening the database also proves ritam is not using it.
+	// undone, whatever the database holds: counting its tasks first skipped
+	// the copy when there were none, or when the count failed. Opening the
+	// database also proves ritam is not using it. It creates the file when
+	// there is none, and then there is nothing to keep.
+	existed := fileExists(cfg.Storage.Path)
 	db, err := openDatabase(cfg)
 	if err != nil {
 		return closeOrchFirst(err)
 	}
-	if n, _ := countTasks(db); n > 0 {
-		if p, err := backup.Take(context.Background(), db, dir, "before-restore"); err == nil {
+	if existed {
+		p, err := takeSnapshot(context.Background(), db, dir, backup.BeforeRestore)
+		switch {
+		case err == nil:
 			fmt.Fprintf(out, "kept the current data as %s\n", filepath.Base(p))
+		case !force:
+			_ = db.Close()
+			return fmt.Errorf("could not back up the current data first (%v); nothing was changed. "+
+				"`%s restore -force <file>` restores anyway", err, brand.Name)
+		default:
+			fmt.Fprintf(out, "could not back up the current data (%v); restoring anyway, as -force says\n", err)
 		}
 	}
 	// The lock is kept until the new file is in place, so a ritam started
