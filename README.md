@@ -506,6 +506,17 @@ Line endings are LF in every checkout (`.gitattributes`); run `gofmt -l .` befor
 
 CI (`.github/workflows/ci.yml`) builds, vets and runs the tests on Windows and Linux for every push to `main` or `dev` and every pull request. On Linux it also runs the tests under the race detector, `gofmt -l`, `go mod tidy -diff` and `govulncheck`. Live tests (`TestLive…`) need `RITAM_LIVE=1`, which CI never sets. The race detector needs cgo, so on Windows it runs only with a C compiler on `PATH` (for example MSYS2's `mingw-w64-ucrt-x86_64-gcc`): `go test -race ./...`.
 
+### Before a release: the key gate by hand
+
+The paste defence and the key gate (typing runs, arming, held keys, the prompt that waits for a quiet keyboard) are tested with fake clocks only. Nothing measures how a real console spaces the keys of a paste or how fast people type, and the times they use (15 ms, 300 ms, 0.8 s, 0.6 s, 1 s) are reasoned, not measured. Before each release, check them on Windows Terminal and on the classic console host (run `conhost.exe`, then ritam inside it), with a task of a few hundred messages:
+
+1. Type a sentence in normal mode, with no prompt open: nothing happens, and the status line says that it looked like typing.
+2. Hold `j`: it keeps scrolling.
+3. Answer a waiting tool call at a normal pace: `y` allows it. This needs real agents (`-real`); `:review manual` makes every command wait for you.
+4. Paste three lines into the instruction prompt (`i`): they stay in the prompt, each line break as a space.
+
+Record the results in the pull request or the release notes.
+
 ## Directory structure
 
 ```
