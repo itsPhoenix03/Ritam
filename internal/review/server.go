@@ -181,7 +181,9 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request) {
 		call.SessionID, call.Cwd, call.Tool, call.ToolUseID, call.Subagent =
 			p.SessionID, p.Cwd, p.ToolName, p.ToolUseID, p.AgentID
 		call.Summary = summarize(p.ToolInput)
-		if s.Policy != nil && s.Policy.Rules != nil {
+		// A turn limited to one command is held to it with or without a
+		// policy: the limit must not depend on the rules being loaded.
+		if turn.scope.Only != "" || (s.Policy != nil && s.Policy.Rules != nil) {
 			s.reviewSafely(r.Context(), turn, p, body, &call)
 		}
 	}
@@ -210,6 +212,10 @@ func (s *Server) reviewSafely(ctx context.Context, t *Turn, p payload, raw []byt
 			call.Note = fmt.Sprintf("%s's review failed on this call, so it is refused (a bug in %s, logged)", brand.Name, brand.Name)
 		}
 	}()
+	if t.scope.Only != "" {
+		reviewOnly(t, p, call)
+		return
+	}
 	s.review(ctx, t, p, raw, call)
 }
 

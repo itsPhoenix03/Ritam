@@ -33,6 +33,9 @@ type TurnScope struct {
 	// just before the read; zero means the server sets it in BeginTurn. A
 	// narrowing of the access at or after it reaches the turn.
 	Began time.Time
+	// Only, when set, is the one shell command the turn may run, exactly,
+	// and nothing else: the sandbox check's.
+	Only string
 }
 
 // HookCommand is the program a CLI runs as its pre-tool hook.

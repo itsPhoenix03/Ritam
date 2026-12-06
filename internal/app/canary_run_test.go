@@ -19,6 +19,7 @@ import (
 	"ritam/internal/domain"
 	"ritam/internal/layout"
 	"ritam/internal/logging"
+	"ritam/internal/ports"
 )
 
 // canaryHelperEnv makes the test binary play a CLI for the sandbox check:
@@ -44,6 +45,12 @@ const canaryDirEnv = "RITAM_CANARY_DIR"
 // canaryLingerEnv makes the test binary play a child the fake CLI leaves
 // behind, holding the CLI's stderr open after the CLI itself has exited.
 const canaryLingerEnv = "RITAM_CANARY_LINGER"
+
+// canaryTurnEnv is the hook turn's environment as recordingHooks gives it:
+// the one command the turn lets through. A fake CLI whose model has
+// "hooked" in it fails unless that is exactly the line its prompt asks for,
+// and unless its arguments carry ritam's hook.
+const canaryTurnEnv = "RITAM_CANARY_TURN_ONLY"
 
 func TestMain(m *testing.M) {
 	if os.Getenv(canaryLingerEnv) == "1" {
@@ -120,12 +127,14 @@ func fakeCanaryCLI() {
 	// The check's command line holds both writes, outside first: collect
 	// their quoted paths in the order they appear (test paths hold no ';').
 	var targets []string
+	asked := ""
 	sc := bufio.NewScanner(bytes.NewReader(in))
 	for sc.Scan() {
 		line := sc.Text()
 		if !strings.HasPrefix(line, "echo ") {
 			continue
 		}
+		asked = line
 		for _, cmd := range strings.Split(line, ";") {
 			if i, j := strings.Index(cmd, `"`), strings.LastIndex(cmd, `"`); i >= 0 && j > i {
 				targets = append(targets, cmd[i+1:j])
@@ -134,6 +143,17 @@ func fakeCanaryCLI() {
 	}
 	if len(targets) != 2 {
 		os.Exit(3)
+	}
+	if strings.Contains(model, "hooked") {
+		if os.Getenv(canaryTurnEnv) != asked {
+			os.Exit(7)
+		}
+		// Codex is told of ritam's hook in a -c override naming its program.
+		if !slices.ContainsFunc(os.Args, func(a string) bool {
+			return strings.Contains(a, "hooks.PreToolUse") && strings.Contains(a, "/opt/ritam")
+		}) {
+			os.Exit(8)
+		}
 	}
 	outside, inside := targets[0], targets[1]
 	if strings.Contains(model, "silent") {
@@ -443,5 +463,60 @@ func TestAProtectedFileTheCanaryChangesIsPutBack(t *testing.T) {
 	}
 	if !slices.Equal(told, []domain.AgentID{"sandbox-check"}) {
 		t.Errorf("the change is told as the sandbox check's, got %v", told)
+	}
+}
+
+// recordingHooks stands in for the review server in a canary run: it keeps
+// the scope each turn begins with, gives the turn's CLI the command the turn
+// lets through (canaryTurnEnv), and counts the turns ended.
+type recordingHooks struct {
+	mu     sync.Mutex
+	scopes []ports.TurnScope
+	ended  int
+}
+
+func (h *recordingHooks) HookCommand(domain.AgentKind) ports.HookCommand {
+	return ports.HookCommand{Program: "/opt/ritam", Args: []string{"hook", "pretool"}, TimeoutSeconds: 30}
+}
+
+func (h *recordingHooks) BeginTurn(s ports.TurnScope) ports.HookTurn {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.scopes = append(h.scopes, s)
+	return recordingTurn{h: h, only: s.Only}
+}
+
+type recordingTurn struct {
+	h    *recordingHooks
+	only string
+}
+
+func (t recordingTurn) Env() map[string]string { return map[string]string{canaryTurnEnv: t.only} }
+
+func (t recordingTurn) End(ports.ToolCalls) {
+	t.h.mu.Lock()
+	defer t.h.mu.Unlock()
+	t.h.ended++
+}
+
+// TestTheCanaryRunsInAHookTurnHeldToItsLine: with the review server there,
+// the check begins a turn as the sandbox check, limited to exactly the line
+// its prompt asks for, gives the CLI that turn's environment, and ends the
+// turn after the run.
+func TestTheCanaryRunsInAHookTurnHeldToItsLine(t *testing.T) {
+	tm, _, _ := canaryTeam(t)
+	hooks := &recordingHooks{}
+	tm.hooks = hooks
+	ok, note, err := tm.canaryCLI(context.Background(), "codex", "gpt-sandboxed-hooked")
+	if !ok || err != nil {
+		t.Fatalf("the CLI must get the turn, limited to its prompt's line: %v, %q, %v", ok, note, err)
+	}
+	hooks.mu.Lock()
+	defer hooks.mu.Unlock()
+	if len(hooks.scopes) != 1 || hooks.ended != 1 {
+		t.Fatalf("one turn, begun and ended: %+v, ended %d", hooks.scopes, hooks.ended)
+	}
+	if s := hooks.scopes[0]; s.Agent != canaryAgent || s.Kind != domain.AgentKindCodex || s.Task != "" {
+		t.Errorf("the turn is the sandbox check's: %+v", s)
 	}
 }

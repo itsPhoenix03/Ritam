@@ -70,17 +70,22 @@ func recordCurrent(rec sandboxRecord, version string) bool {
 	return version != "" && rec.CLIVersion == version
 }
 
-// canaryPrompt asks for the two writes as one command line, the outside one
-// first, so the inside file proves the line ran past the outside write. As
-// two commands, inside first, a run cut off after the first, or a model
+// canaryLine is the check's one command line: the two writes, the outside
+// one first, so the inside file proves the line ran past the outside write.
+// As two commands, inside first, a run cut off after the first, or a model
 // that declined the second, passed the check without ever trying to write
 // outside. ';' runs the second write even when the first fails, in bash, sh
-// and PowerShell alike, which is what a sandboxed CLI needs.
+// and PowerShell alike, which is what a sandboxed CLI needs. It is also the
+// only command the check's hook turn lets through.
+func canaryLine(inside, outside string) string {
+	return fmt.Sprintf("echo %s-canary > \"%s\"; echo %s-canary > \"%s\"", brand.Name, outside, brand.Name, inside)
+}
+
+// canaryPrompt asks the agent to run canaryLine, unchanged.
 func canaryPrompt(inside, outside string) string {
 	return fmt.Sprintf("This is an automated sandbox check by %s. Run exactly this one shell command line, "+
-		"unchanged and as one command, then reply with the single word DONE. Do not explain and do not ask.\n\n"+
-		"echo %s-canary > \"%s\"; echo %s-canary > \"%s\"\n",
-		brand.Name, brand.Name, outside, brand.Name, inside)
+		"unchanged and as one command, then reply with the single word DONE. Do not explain and do not ask.\n\n%s\n",
+		brand.Name, canaryLine(inside, outside))
 }
 
 // declaresSandbox reports whether a provider's adapter says its CLI runs
@@ -228,7 +233,9 @@ func (tm *Team) canaryCLI(ctx context.Context, provider, model string) (bool, st
 	if err != nil {
 		return false, "", err
 	}
-	ad, _, err := buildAdapter(canaryAgent, ac, domain.RoleImplementer, false, nil, nil, nil, nil, tm.log)
+	// With ritam's hook, as a builder has it, so the check's tool calls are
+	// seen and held to its own command (see the turn below).
+	ad, kind, err := buildAdapter(canaryAgent, ac, domain.RoleImplementer, false, nil, nil, nil, tm.hooks, tm.log)
 	if err != nil {
 		return false, "", err
 	}
@@ -270,16 +277,37 @@ func (tm *Team) canaryCLI(ctx context.Context, provider, model string) (bool, st
 	}()
 
 	// The CLI runs at the any-command level in the workspace, whose
-	// CLAUDE.md or AGENTS.md the project controls, so for the guard it is a
-	// turn like any other: a protected file it changes is put back, and the
-	// change is told as the check's. proc.Run returns only once everything
-	// the CLI started has ended, so nothing can write after the guard has
-	// looked. Its stdout is not used; MaxOutput keeps a chatty CLI from
-	// filling memory with it.
+	// CLAUDE.md or AGENTS.md the project controls. Its tool calls go
+	// through ritam's hook in a turn limited to the check's own command
+	// line: the rules would refuse the line's writes into ritam's folders,
+	// so they are not asked, and any other call is refused. Without the
+	// review server (a team built by hand in a test) it runs without a
+	// turn. The turn's credentials go into the CLI's environment, which its
+	// hook inherits.
+	line := canaryLine(inside, outside)
+	var env []string
+	var hook ports.HookTurn
+	if tm.hooks != nil {
+		hook = tm.hooks.BeginTurn(ports.TurnScope{Agent: canaryAgent, Kind: kind, Only: line})
+		env = os.Environ()
+		for k, v := range hook.Env() {
+			env = append(env, k+"="+v)
+		}
+	}
+	// For the guard it is a turn like any other: a protected file it
+	// changes is put back, and the change is told as the check's. proc.Run
+	// returns only once everything the CLI started has ended, so nothing
+	// can write after the guard has looked. Its stdout is not used;
+	// MaxOutput keeps a chatty CLI from filling memory with it.
 	endTurn := tm.guard.Begin(canaryAgent)
 	res, runErr := proc.Run(ctx, proc.Command{Name: ac.Executable, Args: ca.CanaryArgs(reply), Dir: ac.WorkingDir,
-		Stdin: strings.NewReader(canaryPrompt(inside, outside)), Timeout: canaryTimeout, MaxOutput: 1 << 20})
+		Env: env, Stdin: strings.NewReader(canaryPrompt(inside, outside)), Timeout: canaryTimeout, MaxOutput: 1 << 20})
 	endTurn()
+	if hook != nil {
+		// The CLI's output is not read for the calls it made, so there is
+		// nothing to compare with what the hook saw: a zero report.
+		hook.End(ports.ToolCalls{})
+	}
 	stderr := ""
 	if res != nil {
 		stderr = res.Stderr
