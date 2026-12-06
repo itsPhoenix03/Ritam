@@ -221,9 +221,9 @@ The layout drops columns rather than squeezing them: below 130 columns the task 
 | `enter` | open the selection in the inspector; in the inspector, zoom |
 | `v` · `esc` | zoom the inspector · back out of zoom or a focused agent |
 | `n` | new task (the form: title, description, Recruit, Participants, authority, Builder) |
-| `p` · `r` | pause · resume |
+| `p` · `r` | pause · resume, a moment (0.3 s) after the key, unless you keep typing |
 | `c` | cancel the task for good; asks first |
-| `R` | retry a `FAILED` task: same agents, their sessions kept |
+| `R` | retry a `FAILED` task: same agents, their sessions kept; like `p`, it acts a moment after the key |
 | `a` | approve the decision waiting on you; asks for an optional note |
 | `x` | reject the decision waiting on you; asks for a note, which is required |
 | `A` | the tool calls waiting for your approval: `y` allow, `n` refuse, `esc` later; the prompt also opens by itself once you stop typing |
@@ -237,11 +237,11 @@ The layout drops columns rather than squeezing them: below 130 columns the task 
 | `q` `ctrl+c` | quit; asks first while tasks are running |
 | mouse | click a tab, task, agent, message or decision; the wheel scrolls what is under the pointer (hold Shift to select text) |
 
-**Confirmations.** Cancel, and quit with tasks running, ask first: `y` or `enter` confirms, `n` or `esc` keeps things as they are. `a` and `x` do nothing (and say so) unless a decision is waiting on you.
+**Confirmations.** Cancel, and quit with tasks running, ask first: `y` confirms once the question has been on screen for 0.6 s, and `n` or `esc` keeps things as they are. `enter` does not confirm: it ends a line typed in the wrong place as often as it answers. A letter typed right after the key that opened a question (a confirmation, or the note prompt of `a` or `x`) closes it, as the start of a word. `a` and `x` do nothing (and say so) unless a decision is waiting on you.
 
 **Pasted text never runs as keys.** The native Windows console delivers a paste as one key per character. Keys arriving less than 15 ms apart are taken as a paste, and so are keys that queued up while a slow screen was drawn (read less than 15 ms after the frame of the previous key): in a text field `enter` and `tab` type a space instead of submitting, a confirmation is not answered by them, and quit, cancel, approve and reject are ignored, as they are for 150 ms after a text field closes.
 
-**Typing outside a text field runs nothing.** Two letters less than 300 ms apart, outside a text field, are taken as a sentence meant for one: until you pause for 0.8 s, normal mode ignores every key but `esc`, and a confirmation or the approval prompt is not answered by them. `esc` ends such a run at once. Keys you hold down to move around (`j`, `k`, `J`, `K`, `g`, `G`, the arrows, paging, `[` `]`, `{` `}`, `<` `>`, the focus digits, `f`, `t`, `h`, `v`, `d`, `e` and `?`) neither start nor prolong a run. A tool call is answered only once it has been on screen for 0.6 s, counted again whenever another call comes to the front, so a `y` meant for one call never answers the next.
+**Typing outside a text field runs nothing.** Two letters less than 300 ms apart, outside a text field, are taken as a sentence meant for one: until you pause for 0.8 s, normal mode ignores every key but `esc`, and a confirmation or the approval prompt is not answered by them. `esc` ends such a run at once. A question opened by the first letter of a word closes at the second, and `p`, `r` and `R` wait 0.3 s before they act, so a sentence that starts with one of them does nothing (`esc` cancels them too). Keys you hold down to move around (`j`, `k`, `J`, `K`, `g`, `G`, the arrows, paging, `[` `]`, `{` `}`, `<` `>`, the focus digits, `f`, `t`, `h`, `v`, `d`, `e` and `?`) neither start nor prolong a run. A tool call is answered only once it has been on screen for 0.6 s, counted again whenever another call comes to the front, so a `y` meant for one call never answers the next.
 
 ### Commands (`:`)
 

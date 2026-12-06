@@ -7,6 +7,8 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+
+	"ritam/internal/domain"
 )
 
 // Text fields: the instruction prompt, the ":" command line and the new-task
@@ -80,9 +82,16 @@ const (
 //     prompt and confirmations drop their answers. Someone typing a
 //     sentence outside a text field meant it for a text field: its letters
 //     are not commands, and a y or n inside it is not an answer.
-//   - R4, arming: y and n answer a call only once it has been on screen
-//     for armDelay, counted again whenever the call in front changes, so a
-//     key meant for one call never answers the next.
+//   - R3b: a question that a key opened (a confirmation, or the note prompt
+//     of approve or reject) closes when a printable key follows that key at
+//     typing speed, and a typing run starts: the first key began a word.
+//   - R3c: p, r and R, which call the service with nothing asked first, act
+//     typingGap after their key; a printable key or esc in that time
+//     cancels them, and they run only for the task and mode they were
+//     pressed in.
+//   - R4, arming: y and n answer a call, and y a confirmation, only once it
+//     has been on screen for armDelay, counted again whenever the call in
+//     front changes, so a key meant for one call never answers the next.
 //   - R5: a waiting call opens the approval prompt only after openIdle
 //     without a key, so the prompt never opens under the human's fingers.
 //
@@ -177,14 +186,80 @@ func (m Model) noteTyping(msg tea.KeyMsg) Model {
 // than letting them through.
 func (m Model) typing() bool { return m.keyAt.Before(m.typingUntil) }
 
+// printable reports whether a key is a printable character without Alt.
+func printable(msg tea.KeyMsg) bool {
+	return !msg.Alt && typedText(msg) != ""
+}
+
 // typedKey reports whether a key is a typed key: a printable character,
 // without Alt, that is not bound to a harmless action.
 func typedKey(msg tea.KeyMsg) bool {
-	if msg.Alt || typedText(msg) == "" {
+	if !printable(msg) {
 		return false
 	}
 	a, _, bound := lookupAction(msg.String())
 	return !bound || !harmless(a)
+}
+
+// asksByKey reports whether the mode is a question that a single key opens:
+// a confirmation, or the note prompt of approve or reject.
+func (m Model) asksByKey() bool {
+	return m.mode == modeConfirm ||
+		m.mode == modePrompt && (m.prompt.action == ActionApprove || m.prompt.action == ActionReject)
+}
+
+// closesAsTyping reports whether msg closes the question that the key before
+// it opened (R3b). A printable key at typing speed means that the first key
+// began a word. A burst is left to R1, which refuses it and keeps the
+// question open. Any printable key counts, the harmless ones too: in "check"
+// the h closes the question that c opened.
+func (m Model) closesAsTyping(msg tea.KeyMsg) bool {
+	return m.asksByKey() && printable(msg) && !m.burst && within(m.openedByKey, m.keyAt, typingGap)
+}
+
+// typedOver starts a typing run at the key being handled, and says that
+// what the key before it began was not done (R3b, R3c).
+func (m Model) typedOver() Model {
+	m.lastTypedAt, m.typingUntil = m.keyAt, m.keyAt.Add(typingHold)
+	m.setStatus("not done: that looked like typing; pause, then press the key again")
+	return m
+}
+
+// heldKey is a single-key action held back for typingGap (R3c), so that the
+// first letter of a sentence typed outside a text field does not run.
+type heldKey struct {
+	action Action
+	arg    int
+	task   domain.TaskID // the action is for this task only
+	at     time.Time
+}
+
+// heldKeyDueMsg runs the held action, unless a later key cancelled it.
+type heldKeyDueMsg struct{ at time.Time }
+
+// holdsBack reports whether R3c holds a: these actions call the service at
+// once and ask nothing first.
+func holdsBack(a Action) bool {
+	return a == ActionPauseTask || a == ActionResumeTask || a == ActionRetryTask
+}
+
+// holdKey holds the action of the key being handled back for typingGap.
+func (m Model) holdKey(a Action, arg int) (Model, tea.Cmd) {
+	at := m.keyAt // the tick must not read the model
+	m.held = heldKey{action: a, arg: arg, task: m.currentTaskID, at: at}
+	return m, tea.Tick(typingGap, func(time.Time) tea.Msg { return heldKeyDueMsg{at: at} })
+}
+
+// runHeld runs the held action now, unless the screen changed since its
+// key: the action was meant for that task, in normal mode.
+func (m Model) runHeld() (tea.Model, tea.Cmd) {
+	h := m.held
+	m.held = heldKey{}
+	if m.mode != modeNormal || m.currentTaskID != h.task {
+		m.setStatus("not done: the screen changed before it ran")
+		return m, nil
+	}
+	return m.dispatch(h.action, h.arg)
 }
 
 // harmless reports whether an action only changes what is shown. People

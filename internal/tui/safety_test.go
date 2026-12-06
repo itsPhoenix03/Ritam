@@ -145,7 +145,7 @@ func TestQuitWithATaskRunningAsksFirst(t *testing.T) {
 	}
 	m, cmd = key(m, "x") // not an answer
 	if cmd != nil || m.mode != modeConfirm {
-		t.Fatal("only y, enter, n or esc answer the question")
+		t.Fatal("only y, n or esc answer the question")
 	}
 	m, _ = key(m, "esc")
 	if m.mode != modeNormal || m.quitting {
@@ -352,6 +352,362 @@ func TestAPasteBehindSlowFramesIsStillAPaste(t *testing.T) {
 	if s, c := svc.callCount("SendInstruction"), svc.callCount("Cancel"); s+c != 0 || m.mode != modePrompt {
 		t.Errorf("the paste sent %d instruction(s) and %d cancel(s); mode %v, prompt %q", s, c, m.mode, m.prompt.input)
 	}
+}
+
+// TestASentenceTypedOutsideAPromptDoesNothing: words typed in normal mode at
+// typing speed neither approve the waiting decision nor cancel the task.
+// pasteKeys only turns the text into key messages; the clock spaces them
+// 120 ms apart, as typing does.
+func TestASentenceTypedOutsideAPromptDoesNothing(t *testing.T) {
+	for _, typed := range []string{"can you also check the tests\n", "check claude opus\n"} {
+		t.Run(strings.TrimSpace(typed), func(t *testing.T) {
+			svc := newFakeService()
+			m := populatedModel(svc)
+			m.decisions = []*domain.Decision{{ID: "DEC-1", TaskID: "TASK-001", Status: domain.DecisionProposed}}
+			m, clk := clockOn(m)
+			clk.step = 0
+			var cmds []tea.Cmd
+			for _, k := range pasteKeys(typed) {
+				clk.at = clk.at.Add(120 * time.Millisecond)
+				n, cmd := m.Update(k)
+				m = n.(Model)
+				cmds = append(cmds, cmd)
+			}
+			for _, c := range cmds {
+				runAll(c)
+			}
+			if a, c := svc.callCount("Approve"), svc.callCount("Cancel"); a+c != 0 {
+				t.Errorf("typing %q outside a text field: Approve %d (note %q), Cancel %d", typed, a, svc.lastNote, c)
+			}
+		})
+	}
+}
+
+// TestASentenceStartingWithAHeldKeyDoesNothing: p, r and R call the service
+// with no question first, so a sentence that starts with one of them must
+// not pause, resume or retry the task.
+func TestASentenceStartingWithAHeldKeyDoesNothing(t *testing.T) {
+	for _, c := range []struct {
+		typed string
+		state domain.TaskState
+		call  string
+	}{
+		{"please wait\n", domain.TaskDeliberating, "Pause"},
+		{"run it again\n", domain.TaskPaused, "Resume"},
+		{"Retry later\n", domain.TaskFailed, "Retry"},
+	} {
+		t.Run(strings.TrimSpace(c.typed), func(t *testing.T) {
+			svc := newFakeService()
+			m := populatedModel(svc)
+			m.tasks[0].State = c.state
+			m, clk := clockOn(m)
+			clk.step = 0
+			var cmds []tea.Cmd
+			for _, k := range pasteKeys(c.typed) {
+				clk.at = clk.at.Add(120 * time.Millisecond)
+				n, cmd := m.Update(k)
+				m = n.(Model)
+				cmds = append(cmds, cmd)
+			}
+			for _, cmd := range cmds {
+				m = settle(m, cmd)
+			}
+			if n := svc.callCount(c.call); n != 0 {
+				t.Errorf("typing %q outside a text field called %s %d time(s)", c.typed, c.call, n)
+			}
+		})
+	}
+}
+
+// heldDue is the message the tick of the key now held will send, for tests
+// that hand it over at once rather than wait typingGap for it.
+func heldDue(t *testing.T, m Model) heldKeyDueMsg {
+	t.Helper()
+	if m.held.at.IsZero() {
+		t.Fatal("no key is held")
+	}
+	return heldKeyDueMsg{at: m.held.at}
+}
+
+// actionsOf runs a command and every command it batches, in order, and
+// lists the actions they carried out.
+func actionsOf(cmd tea.Cmd) []actionResultMsg {
+	if cmd == nil {
+		return nil
+	}
+	switch msg := cmd().(type) {
+	case tea.BatchMsg:
+		var out []actionResultMsg
+		for _, c := range msg {
+			out = append(out, actionsOf(c)...)
+		}
+		return out
+	case actionResultMsg:
+		return []actionResultMsg{msg}
+	}
+	return nil
+}
+
+// TestAHeldPauseRunsAfterAMoment: p alone still pauses, typingGap after its
+// key, also when a key that is not typing comes in between.
+func TestAHeldPauseRunsAfterAMoment(t *testing.T) {
+	svc := newFakeService()
+	m, clk := clockOn(populatedModel(svc))
+	clk.step = 0
+	m, tick := key(m, "p")
+	if svc.callCount("Pause") != 0 || tick == nil {
+		t.Fatalf("p is held back for a moment: Pause called %d time(s)", svc.callCount("Pause"))
+	}
+	clk.at = clk.at.Add(100 * time.Millisecond)
+	m, _ = key(m, "tab")
+	m = settle(m, tick)
+	if n := svc.callCount("Pause"); n != 1 {
+		t.Errorf("a moment after p the task is paused once, got %d; status %q", n, m.statusLine)
+	}
+}
+
+// TestAHeldKeyIsForTheTaskItWasPressedOn: a held action does not run when
+// typing follows it, or when the task or the mode changes before it runs.
+func TestAHeldKeyIsForTheTaskItWasPressedOn(t *testing.T) {
+	for _, c := range []struct {
+		name, then, status string
+		pane               pane
+	}{
+		{"} at typing speed", "}", "looked like typing", paneConversation},
+		{"another task selected", "down", "screen changed", paneTasks},
+		{"a question opened", "ctrl+c", "screen changed", paneConversation},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			svc := newFakeService()
+			m, clk := clockOn(twoTasks(populatedModel(svc)))
+			m.width, m.height = 160, 50 // wide enough to show the task list
+			m.activePane = c.pane
+			clk.step = 0
+			m, _ = key(m, "p")
+			due := heldDue(t, m)
+			clk.at = clk.at.Add(100 * time.Millisecond)
+			m, cmd := key(m, c.then)
+			runAll(cmd)
+			n, cmd := m.Update(due)
+			m = n.(Model)
+			runAll(cmd)
+			if n := svc.callCount("Pause"); n != 0 || !strings.Contains(m.statusLine, c.status) {
+				t.Errorf("Pause called %d time(s); status %q", n, m.statusLine)
+			}
+		})
+	}
+}
+
+// TestAHeldKeyRunsBeforeAKeyQueuedBehindIt: a key that comes typingGap or
+// more after a held key, before its tick (it waited behind a slow frame),
+// runs the held action first, so actions keep the order of their keys.
+func TestAHeldKeyRunsBeforeAKeyQueuedBehindIt(t *testing.T) {
+	svc := newFakeService()
+	m, clk := clockOn(twoTasks(populatedModel(svc)))
+	clk.step = 0
+	m, _ = key(m, "p")
+	due := heldDue(t, m)
+	clk.at = clk.at.Add(400 * time.Millisecond)
+	m, cmd := key(m, "}")
+	acts := actionsOf(cmd)
+	if len(acts) == 0 || acts[0].action != ActionPauseTask || acts[0].taskID != "TASK-001" || m.currentTaskID != "TASK-002" {
+		t.Fatalf("the pause of TASK-001 runs before } moves on: %+v, now on %s", acts, m.currentTaskID)
+	}
+	n, cmd := m.Update(due)
+	runAll(cmd)
+	if svc.callCount("Pause") != 1 || !n.(Model).held.at.IsZero() {
+		t.Errorf("the late tick runs nothing more: Pause called %d time(s)", svc.callCount("Pause"))
+	}
+}
+
+// TestEscCancelsAHeldKey: esc right after p keeps the task running.
+func TestEscCancelsAHeldKey(t *testing.T) {
+	svc := newFakeService()
+	m, clk := clockOn(populatedModel(svc))
+	clk.step = 0
+	m, _ = key(m, "p")
+	due := heldDue(t, m)
+	clk.at = clk.at.Add(100 * time.Millisecond)
+	m, _ = key(m, "esc")
+	n, cmd := m.Update(due)
+	runAll(cmd)
+	if svc.callCount("Pause") != 0 || !strings.Contains(n.(Model).statusLine, "not done") {
+		t.Errorf("esc cancels the held pause: Pause called %d time(s), status %q", svc.callCount("Pause"), n.(Model).statusLine)
+	}
+}
+
+// TestAQuestionOpenedByAKeyClosesWhenTypingFollows: a confirmation, or the
+// note prompt of approve, closes when a printable key follows the key that
+// opened it at typing speed, and a typing run starts. A slower key, or a
+// pasted one, leaves it open.
+func TestAQuestionOpenedByAKeyClosesWhenTypingFollows(t *testing.T) {
+	for _, c := range []struct {
+		name, first, next string
+		after             time.Duration
+		opens             mode
+		closes            bool
+	}{
+		{"c then h", "c", "h", 120 * time.Millisecond, modeConfirm, true},
+		{"a then l", "a", "l", 120 * time.Millisecond, modePrompt, true},
+		// Only the key right after the one that opened the question can
+		// close it: the e, 100 ms after a slow h, does not.
+		{"c, then h slowly, then e", "c", "he", 400 * time.Millisecond, modeConfirm, false},
+		// A pasted key is refused and keeps the question open, and the
+		// h after it is not the next key any more.
+		{"c, then a pasted y, then h", "c", "yh", time.Millisecond, modeConfirm, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			svc := newFakeService()
+			m := populatedModel(svc)
+			m.decisions = []*domain.Decision{{ID: "DEC-1", TaskID: "TASK-001", Status: domain.DecisionProposed}}
+			m, clk := clockOn(m)
+			clk.step = 0
+			m, _ = key(m, c.first)
+			if m.mode != c.opens {
+				t.Fatalf("setup: %s opens a question; mode %v", c.first, m.mode)
+			}
+			for i, r := range c.next {
+				clk.at = clk.at.Add(c.after)
+				if i > 0 {
+					clk.at = clk.at.Add(100*time.Millisecond - c.after)
+				}
+				var cmd tea.Cmd
+				m, cmd = key(m, string(r))
+				runAll(cmd)
+			}
+			closed := m.mode == modeNormal && m.typing() && strings.Contains(m.statusLine, "not done: that looked like typing")
+			if closed != c.closes || !c.closes && m.mode != c.opens {
+				t.Errorf("%q after %s: mode %v, typing %v, status %q", c.next, c.first, m.mode, m.typing(), m.statusLine)
+			}
+			for _, call := range []string{"Approve", "Reject", "Cancel"} {
+				if n := svc.callCount(call); n != 0 {
+					t.Errorf("%s was called %d time(s)", call, n)
+				}
+			}
+		})
+	}
+}
+
+// TestAConfirmationIsArmedOnlyAfterItShows: y answers a confirmation only
+// once it has been on screen for armDelay, and the same question asked
+// again is armed again.
+func TestAConfirmationIsArmedOnlyAfterItShows(t *testing.T) {
+	svc := newFakeService()
+	m, clk := clockOn(populatedModel(svc))
+	clk.step = 0
+	press := func(after time.Duration, k string) {
+		t.Helper()
+		clk.at = clk.at.Add(after)
+		var cmd tea.Cmd
+		m, cmd = key(m, k)
+		runAll(cmd)
+	}
+	press(0, "c")
+	press(time.Second, "esc")
+	press(time.Second, "c")
+	press(400*time.Millisecond, "y") // past typingGap, before armDelay
+	if svc.callCount("Cancel") != 0 || m.mode != modeConfirm || !strings.Contains(m.statusLine, "only just appeared") {
+		t.Fatalf("y 400 ms after the question showed: Cancel %d, mode %v, status %q", svc.callCount("Cancel"), m.mode, m.statusLine)
+	}
+	press(600*time.Millisecond, "y")
+	if svc.callCount("Cancel") != 1 {
+		t.Errorf("y 1 s after the question showed confirms: Cancel %d, status %q", svc.callCount("Cancel"), m.statusLine)
+	}
+}
+
+// TestAQuestionAskedAgainIsArmedAgain: however a confirmation closed, the
+// same question asked again starts its arming delay afresh.
+func TestAQuestionAskedAgainIsArmedAgain(t *testing.T) {
+	for _, c := range []struct {
+		name, closeKey string
+		after          time.Duration
+	}{
+		{"closed with esc", "esc", time.Second},
+		{"closed by typing", "h", 120 * time.Millisecond},
+		{"confirmed", "y", time.Second},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			svc := newFakeService()
+			m, clk := clockOn(populatedModel(svc))
+			clk.step = 0
+			m, _ = key(m, "c")
+			clk.at = clk.at.Add(c.after)
+			m, cmd := key(m, c.closeKey)
+			runAll(cmd)
+			if m.mode != modeNormal {
+				t.Fatalf("setup: %s closes the question; mode %v", c.closeKey, m.mode)
+			}
+			cancels := svc.callCount("Cancel")
+			clk.at = clk.at.Add(time.Second)
+			m, _ = key(m, "c")
+			clk.at = clk.at.Add(400 * time.Millisecond)
+			m, cmd = key(m, "y")
+			runAll(cmd)
+			if svc.callCount("Cancel") != cancels || !strings.Contains(m.statusLine, "only just appeared") {
+				t.Errorf("y 400 ms after the question was asked again: Cancel %d, status %q", svc.callCount("Cancel")-cancels, m.statusLine)
+			}
+		})
+	}
+}
+
+// TestATickRunsOnlyTheKeyItWasSetFor: the tick of a key that has already
+// run, or been cancelled, does not run the key held after it.
+func TestATickRunsOnlyTheKeyItWasSetFor(t *testing.T) {
+	svc := newFakeService()
+	m, clk := clockOn(populatedModel(svc))
+	clk.step = 0
+	m, _ = key(m, "p")
+	first := heldDue(t, m)
+	clk.at = clk.at.Add(400 * time.Millisecond)
+	m, cmd := key(m, "p") // the first p runs before this one is held
+	runAll(cmd)
+	second := heldDue(t, m)
+	n, cmd := m.Update(first)
+	m = n.(Model)
+	runAll(cmd)
+	if svc.callCount("Pause") != 1 {
+		t.Fatalf("the first p's tick ran the second p: Pause called %d time(s)", svc.callCount("Pause"))
+	}
+	n, cmd = m.Update(second)
+	runAll(cmd)
+	if svc.callCount("Pause") != 2 {
+		t.Errorf("the second p runs on its own tick: Pause called %d time(s)", svc.callCount("Pause"))
+	}
+}
+
+// TestEnterDoesNotConfirm: enter ends a typed line as often as it answers,
+// so it leaves a confirmation open.
+func TestEnterDoesNotConfirm(t *testing.T) {
+	svc := newFakeService()
+	m, clk := clockOn(populatedModel(svc))
+	clk.step = 0
+	m, _ = key(m, "c")
+	clk.at = clk.at.Add(time.Second)
+	m, cmd := key(m, "enter")
+	runAll(cmd)
+	if m.mode != modeConfirm || svc.callCount("Cancel") != 0 {
+		t.Errorf("enter answered the confirmation: mode %v, Cancel %d", m.mode, svc.callCount("Cancel"))
+	}
+}
+
+// settle runs a command and every command it batches, and hands a held
+// key's due message back to the model, as the program does once its time
+// has come; its tick takes typingGap of real time. Other results are
+// dropped, as runAll drops them.
+func settle(m Model, cmd tea.Cmd) Model {
+	if cmd == nil {
+		return m
+	}
+	switch msg := cmd().(type) {
+	case tea.BatchMsg:
+		for _, c := range msg {
+			m = settle(m, c)
+		}
+	case heldKeyDueMsg:
+		n, more := m.Update(msg)
+		m = settle(n.(Model), more)
+	}
+	return m
 }
 
 // pasteBehindFrames sends keys through Update the way the Windows console

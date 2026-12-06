@@ -121,13 +121,32 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case tea.KeyMsg:
 		m = m.noteKey(msg)
-		wasText := m.mode.isText()
-		next, cmd := m.updateKey(msg)
-		if mm, ok := next.(Model); ok && wasText && !mm.mode.isText() {
-			mm.leftTextAt = mm.keyAt
-			next = mm
+		if !m.held.at.IsZero() {
+			// A key's action is held back (R3c): what comes next decides it.
+			switch {
+			case msg.Type == tea.KeyEsc:
+				m.held = heldKey{}
+				m.setStatus("not done")
+				return m, nil
+			case printable(msg) && within(m.held.at, m.keyAt, typingGap):
+				m.held = heldKey{}
+				return m.typedOver(), nil
+			case m.keyAt.Sub(m.held.at) >= typingGap:
+				// This key waited behind a slow frame while the held action
+				// fell due: run that first, so actions keep the order of
+				// their keys.
+				first, cmd := m.runHeld()
+				next, more := first.(Model).handleKey(msg)
+				return next, tea.Batch(cmd, more)
+			}
 		}
-		return next, cmd
+		return m.handleKey(msg)
+
+	case heldKeyDueMsg:
+		if m.held.at.IsZero() || !m.held.at.Equal(msg.at) {
+			return m, nil // cancelled, or a later key is held now
+		}
+		return m.runHeld()
 
 	case agentsLoadedMsg:
 		if msg.taskID != m.currentTaskID {
@@ -297,6 +316,35 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+// handleKey handles a key that noteKey has stamped. A question that the key
+// before it opened closes when this key looks like typing (R3b); otherwise
+// the key goes to the active mode, and the gate notes whether it left a
+// text field (R2) or opened a question (R3b).
+func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if m.closesAsTyping(msg) {
+		m.mode, m.confirm, m.prompt = modeNormal, confirmState{}, promptState{}
+		m.inputSelected = false
+		m.openedByKey, m.armSubject = time.Time{}, ""
+		return m.typedOver(), nil
+	}
+	wasText, wasNormal := m.mode.isText(), m.mode == modeNormal
+	next, cmd := m.updateKey(msg)
+	mm, ok := next.(Model)
+	if !ok {
+		return next, cmd
+	}
+	if wasText && !mm.mode.isText() {
+		mm.leftTextAt = mm.keyAt
+	}
+	// Only a key opens a question this way; one opened by dispatch or the
+	// palette has no openedByKey.
+	mm.openedByKey = time.Time{}
+	if wasNormal && mm.asksByKey() {
+		mm.openedByKey = mm.keyAt
+	}
+	return mm, cmd
+}
+
 // updateKey routes one key press to the active mode's handler.
 func (m Model) updateKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch m.mode {
@@ -339,38 +387,54 @@ func (m Model) updateKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.setStatus("ignored %s: it came with pasted text or right after a text field closed; press it again", msg.String())
 		return m, nil
 	}
+	if holdsBack(action) {
+		// It acts a moment later, unless typing follows (R3c).
+		return m.holdKey(action, arg)
+	}
 	return m.dispatch(action, arg)
 }
 
-// updateConfirm handles the answer to a confirmation: y or enter does it,
-// esc or n does not, and any other key leaves the question open.
+// updateConfirm handles the answer to a confirmation: y does it, esc or n
+// does not, and any other key leaves the question open. Enter does not
+// confirm: it ends a line typed in the wrong place as often as it answers.
 func (m Model) updateConfirm(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "esc", "n", "N":
 		m.mode = modeNormal
+		m.armSubject = ""
 		m.setStatus("not done")
 		return m, nil
-	case "y", "Y", "enter":
+	case "y", "Y":
 		if m.burst {
 			// A confirmation answered by a paste is not an answer.
 			m.setStatus("ignored %s: it came with pasted text; press y to confirm", msg.String())
 			return m, nil
 		}
+		if !m.armed(confirmSubject(m.confirm)) {
+			m.setStatus("ignored %s: the question had only just appeared; read it, then press y", msg.String())
+			return m, nil
+		}
 		c := m.confirm
 		m.mode = modeNormal
 		m.confirm = confirmState{}
+		m.armSubject = ""
 		return m.confirmed(c)
 	}
 	return m, nil
 }
 
-// askConfirm opens a confirmation for an action.
+// askConfirm opens a confirmation for an action, armed from now (R4): y
+// answers it only once it has been on screen for armDelay.
 func (m Model) askConfirm(c confirmState) Model {
 	m.mode = modeConfirm
 	m.confirm = c
 	m.inputSelected = false
-	return m
+	return m.arm(confirmSubject(c))
 }
+
+// confirmSubject names a confirmation as the question y answers, for
+// arming (R4).
+func confirmSubject(c confirmState) string { return "confirm:" + c.label }
 
 // confirmed carries out a confirmed action.
 func (m Model) confirmed(c confirmState) (Model, tea.Cmd) {

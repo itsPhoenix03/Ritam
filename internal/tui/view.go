@@ -326,7 +326,7 @@ func (m Model) commandRows(width, height int) []string {
 		body = m.inputBodyLines(inner)
 	case modeConfirm:
 		accent := colorYellow
-		spec = boxSpec{active: true, accent: &accent, right: keyLegend("y/enter confirm", "esc/n keep")}
+		spec = boxSpec{active: true, accent: &accent, right: keyLegend("y confirm", "esc/n keep")}
 		body = m.inputBodyLines(inner)
 	case modeApproval:
 		accent := colorYellow

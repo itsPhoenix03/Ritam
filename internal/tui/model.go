@@ -55,7 +55,7 @@ const (
 	// would exhaust the keyboard long before it covered the verbs.
 	modeCommand
 	// modeConfirm asks before an action that cannot be taken back (quit with
-	// runs going, cancel a task): y or enter does it, esc or n does not.
+	// runs going, cancel a task): y does it, esc or n does not.
 	modeConfirm
 	// modeApproval asks about a tool call waiting for the human (review.go):
 	// y allows it, n refuses it, esc leaves it for later.
@@ -372,6 +372,8 @@ type Model struct {
 	frames      *frameClock
 	lastTypedAt time.Time // the last typed key (R3)
 	typingUntil time.Time // the typing run lasts until then (R3)
+	openedByKey time.Time // when a key opened the question now open (R3b)
+	held        heldKey   // a key's action held back for a moment (R3c)
 	armSubject  string    // the question y and n would answer (R4)
 	armedAt     time.Time // when armSubject first showed (R4)
 
