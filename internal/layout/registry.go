@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"sync"
@@ -26,6 +27,46 @@ type Registry struct {
 	// pendingMigrated are former names already dealt with for folders not
 	// registered yet, applied when Touch registers them.
 	pendingMigrated map[string][]string
+	// recovered says what reading the file had to leave out, for the human.
+	recovered []string
+}
+
+// safeEntryID is the looser check for ids already recorded in the
+// registry: no separator and no dot, so an id can only ever name one
+// folder inside the app home. Ids ritam makes are 8 hex digits (ValidID);
+// this also keeps the shorter ids older records and tests hold.
+var safeEntryID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+
+// readEntries parses projects.json, leaving out entries whose id could name
+// anything but one folder in the app home: an earlier version recorded
+// whatever id a project's hidden folder held, and the key built from it
+// reaches os.RemoveAll. It returns what it left out, for the human.
+func readEntries(data []byte) ([]Entry, []string, error) {
+	var all []Entry
+	if err := json.Unmarshal(data, &all); err != nil {
+		return nil, nil, err
+	}
+	kept := all[:0]
+	var dropped []string
+	for _, e := range all {
+		if !safeEntryID.MatchString(e.ID) {
+			dropped = append(dropped, fmt.Sprintf("the record of project %q (%s) had the id %q, which ritam does not make; it was dropped", e.Name, e.Path, e.ID))
+			continue
+		}
+		kept = append(kept, e)
+	}
+	return kept, dropped, nil
+}
+
+// Recovered says what reading the registry had to leave out, for a
+// start-up notice; nil when nothing was.
+func (r *Registry) Recovered() []string {
+	if r == nil {
+		return nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]string(nil), r.recovered...)
 }
 
 // Entry is one known project.
@@ -100,7 +141,7 @@ func LoadRegistry(path string) (*Registry, error) {
 	if err != nil {
 		return nil, fmt.Errorf("projects: %w", err)
 	}
-	if err := json.Unmarshal(data, &r.entries); err != nil {
+	if r.entries, r.recovered, err = readEntries(data); err != nil {
 		return nil, fmt.Errorf("projects: %s: %w", path, err)
 	}
 	return r, nil
@@ -310,8 +351,9 @@ func (r *Registry) Save() error {
 		mine[e.ID] = e
 	}
 	if data, err := os.ReadFile(r.path); err == nil {
-		var onDisk []Entry
-		if json.Unmarshal(data, &onDisk) == nil {
+		// An unsafe id another process wrote is left out here too, so it is
+		// never written back.
+		if onDisk, _, err := readEntries(data); err == nil {
 			for _, e := range onDisk {
 				if _, ok := mine[e.ID]; !ok && !r.forgotten[e.ID] {
 					mine[e.ID] = e

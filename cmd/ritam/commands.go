@@ -147,7 +147,12 @@ func cmdBackups(args []string, out io.Writer) error {
 		}
 	case "projects":
 		for _, e := range pl.reg.Entries() {
-			list, _ := backup.List(filepath.Join(pl.home.BackupsDir(), e.Key()))
+			dir, err := pl.home.ProjectBackups(e.Key())
+			if err != nil {
+				fmt.Fprintf(out, "  skipped: %v\n", err)
+				continue
+			}
+			list, _ := backup.List(dir)
 			state := "last opened " + e.LastSeen.Format("2006-01-02")
 			if !e.MissingSince.IsZero() {
 				state = "GONE since " + e.MissingSince.Format("2006-01-02")
@@ -175,7 +180,12 @@ func cmdBackups(args []string, out io.Writer) error {
 		if e.ID == pl.proj.ID {
 			return errors.New("that is this project; run the command from somewhere else, or use `archive -clear`")
 		}
-		if err := os.RemoveAll(filepath.Join(pl.home.BackupsDir(), e.Key())); err != nil {
+		// Only a folder directly inside the backups folder is ever removed.
+		dir, err := pl.home.ProjectBackups(e.Key())
+		if err != nil {
+			return err
+		}
+		if err := os.RemoveAll(dir); err != nil {
 			return err
 		}
 		if !e.MissingSince.IsZero() {
@@ -268,7 +278,12 @@ func cmdArchive(args []string, out io.Writer) error {
 		return closeOrchFirst(err)
 	}
 	n, _ := countTasks(db)
-	zip := filepath.Join(pl.home.ArchivesDir(), pl.proj.Key(), time.Now().Format("20060102-150405")+".zip")
+	archives, err := pl.home.ProjectArchives(pl.proj.Key())
+	if err != nil {
+		_ = db.Close()
+		return err
+	}
+	zip := filepath.Join(archives, time.Now().Format("20060102-150405")+".zip")
 	err = backup.Archive(context.Background(), db, []string{pl.proj.TeamFile(), cfg.Sessions.File}, zip)
 	_ = db.Close()
 	if err != nil {

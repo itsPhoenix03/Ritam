@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"time"
@@ -137,7 +138,18 @@ type Project struct {
 	Name string
 	// Created reports that the hidden folder was made on this run.
 	Created bool
+	// RefusedID is the id project.json held when it was not of the form
+	// ritam makes, and so was replaced on this run; "" otherwise.
+	RefusedID string
 }
+
+// idForm is the form newID makes. A project's id comes from its hidden
+// folder, which travels with clones and copies, and it becomes part of
+// paths in the app home: an id of any other form is not ritam's.
+var idForm = regexp.MustCompile(`^[0-9a-f]{8}$`)
+
+// ValidID reports whether id has the form ritam gives project ids.
+func ValidID(id string) bool { return idForm.MatchString(id) }
 
 // projectFile is the hidden folder's record of the project's identity.
 type projectFile struct {
@@ -163,10 +175,17 @@ func OpenProject(root string, reg *Registry) (Project, error) {
 	}
 	idPath := filepath.Join(p.Dir, "project.json")
 	var pf projectFile
-	if data, err := os.ReadFile(idPath); err == nil && json.Unmarshal(data, &pf) == nil && pf.ID != "" {
+	data, err := os.ReadFile(idPath)
+	readable := err == nil && json.Unmarshal(data, &pf) == nil && pf.ID != ""
+	if readable && ValidID(pf.ID) {
 		p.ID = pf.ID
 	} else {
-		if known, ok := reg.ByPath(p.Root); ok {
+		if readable {
+			p.RefusedID = pf.ID
+		}
+		// The registry's id for this path is reused only when it is valid
+		// too: an earlier version may have recorded a hostile one.
+		if known, ok := reg.ByPath(p.Root); ok && ValidID(known.ID) {
 			p.ID = known.ID
 		} else {
 			p.ID = newID()
@@ -199,18 +218,46 @@ func (p Project) TmpDir() string { return filepath.Join(p.Dir, "tmp") }
 // projects with the same folder name stay apart.
 func (p Project) Key() string { return projectKey(p.Name, p.ID) }
 
+// projectKey passes the id through the same filter as the name. The id is
+// checked where it is read (OpenProject, the registry), so a valid one is
+// unchanged; the filter is a second line of defence that keeps any id from
+// adding a path separator to a folder in the app home.
 func projectKey(name, id string) string {
-	clean := strings.Map(func(r rune) rune {
+	keep := func(r rune) rune {
 		switch {
 		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '-', r == '_', r == '.':
 			return r
 		}
 		return '_'
-	}, name)
+	}
+	clean := strings.Map(keep, name)
 	if clean == "" {
 		clean = "project"
 	}
-	return clean + "-" + id
+	return clean + "-" + strings.Map(keep, id)
+}
+
+// ProjectBackups is the backups folder of the project with key, refusing a
+// key that would name anything but a folder directly inside BackupsDir.
+// Every removal of a project's backups goes through it.
+func (h Home) ProjectBackups(key string) (string, error) {
+	return childFolder(h.BackupsDir(), key)
+}
+
+// ProjectArchives is the archives folder of the project with key, with the
+// same check as ProjectBackups.
+func (h Home) ProjectArchives(key string) (string, error) {
+	return childFolder(h.ArchivesDir(), key)
+}
+
+// childFolder is parent/key when that names a folder directly inside
+// parent: no separator, no "." or "..", no volume.
+func childFolder(parent, key string) (string, error) {
+	dir := filepath.Join(parent, key)
+	if key == "" || key == "." || key == ".." || filepath.Dir(dir) != parent || filepath.Base(dir) != key {
+		return "", fmt.Errorf("projects: %q does not name a project's folder in %s", key, parent)
+	}
+	return dir, nil
 }
 
 // BackupDir is where the project's snapshots go.

@@ -57,6 +57,7 @@ func prepare(configPath string) (*config.Config, place, error) {
 	if pl.reg, err = layout.LoadRegistry(home.ProjectsFile()); err != nil {
 		return nil, pl, err
 	}
+	pl.notices = append(pl.notices, pl.reg.Recovered()...)
 
 	root, err := os.Getwd()
 	if err != nil {
@@ -104,6 +105,10 @@ func prepare(configPath string) (*config.Config, place, error) {
 	}
 	if pl.proj, err = layout.OpenProject(projectRoot, pl.reg); err != nil {
 		return nil, pl, err
+	}
+	if pl.proj.RefusedID != "" {
+		pl.notices = append(pl.notices, fmt.Sprintf("this project's %s held the id %q, which ritam does not make; it now has the id %s",
+			filepath.Join(brand.HiddenDir(), "project.json"), pl.proj.RefusedID, pl.proj.ID))
 	}
 	if err := pl.reg.Touch(pl.proj); err != nil {
 		return nil, pl, err
@@ -248,7 +253,12 @@ func (pl *place) handleMissing(bc config.BackupConfig) []string {
 		if e.ID == pl.proj.ID || e.Keep {
 			continue
 		}
-		dir := filepath.Join(pl.home.BackupsDir(), e.Key())
+		// Only a folder directly inside the backups folder is ever removed.
+		dir, err := pl.home.ProjectBackups(e.Key())
+		if err != nil {
+			notices = append(notices, fmt.Sprintf("the backups of deleted project %s (%s) were left alone: %v", e.Name, e.Path, err))
+			continue
+		}
 		switch bc.WhenProjectDeleted {
 		case "keep":
 		case "delete":
