@@ -118,7 +118,7 @@ Claude streams `stream-json` with partial messages (token deltas, thinking, tool
 - **Arguments are a slice, the prompt is stdin.** Nothing is assembled into a shell string; configured `args` pass only an allowlist of flags, and ritam's own flags come last.
 - **Read-only unless granted.** `AgentConfig.AllowWrites` is false unless set; recruits from the new-task form and providers that do not set `allowWrites` do set it, within the workspace. See the README's safety section for what protects a write-enabled agent and what does not.
 - **No credentials.** No settings field carries an API key; the CLIs use their own logins.
-- **Project settings are not trusted** like the global ones: they cannot pick executables or arguments, grant write access, switch the mock agents off, add commands, point outside the project, loosen limits, or change backups or the proxy (`config.RestrictProject`).
+- **Project settings are not trusted** like the global ones: they cannot pick executables or arguments, grant write access, switch the mock agents off, add commands, point outside the project, loosen limits, or change backups or the proxy (`config.RestrictProject`). Nor can the recruits in the project's `team.json`: with real agents each joins the team only once approved on this machine for this project, by a fingerprint of its name, provider, model, role and write access kept in the app home's approvals file, which the project's review hooks share (`app.Team.load`, `config.SaveApproval`). The others are held, listed with why, until `:team approve`.
 
 ## 9. Adding an agent
 

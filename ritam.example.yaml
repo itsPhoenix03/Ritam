@@ -41,6 +41,9 @@
 # under Recruit (Opus x2, Sonnet, GPT-6-Sol, ...), and tick one participant
 # as the authority. Agents are named after their model (opus-1, sonnet-1),
 # kept in .ritam/team.json, and started the way their provider says here.
+# Each recruit is approved on this machine as you make it; one that a
+# cloned, copied or restored project's team.json brings is held until you
+# approve it (:team approve <name|all>).
 providers:
   claude-code:
     # Resolved on PATH when not an absolute path. Never hard-code an install

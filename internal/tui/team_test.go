@@ -23,11 +23,56 @@ func run(t *testing.T, m Model, cmd tea.Cmd) Model {
 		for _, c := range msg {
 			m = run(t, m, c)
 		}
-	case modelsLoadedMsg, teamChangedMsg:
+	case modelsLoadedMsg, teamChangedMsg, heldRecruitsMsg:
 		next, more := m.Update(msg)
 		m = run(t, next.(Model), more)
 	}
 	return m
+}
+
+// TestHeldRecruitsAreShownAndApproved: the recruits team.json holds off the
+// team are listed in the team tab, each with why, and :team approve brings
+// one in, or all of them.
+func TestHeldRecruitsAreShownAndApproved(t *testing.T) {
+	svc := teamService()
+	svc.held = []ports.HeldRecruit{{Name: "helper", Provider: "codex", Model: "gpt-6", Role: domain.RoleImplementer,
+		AllowWrites: true, Why: "not approved on this machine"}}
+	m := populatedModel(svc)
+	m.width, m.height = 160, 44
+
+	next, cmd := m.runCommand("team")
+	m = run(t, next, cmd)
+	if m.centerOrDefault() != tabTeam || len(m.heldRecruits) != 1 {
+		t.Fatalf(":team shows the team tab with the held recruits: tab %s, %d held", m.centerOrDefault(), len(m.heldRecruits))
+	}
+	view := stripANSI(m.View())
+	for _, want := range []string{"HELD", "helper", "gpt-6", "writes", "not approved on this machine", ":team approve"} {
+		if !strings.Contains(view, want) {
+			t.Errorf("the team tab is missing %q", want)
+		}
+	}
+	checkFits(t, "team tab with a held recruit", m.View(), 160)
+
+	next, cmd = m.runCommand("team approve helper")
+	m = run(t, next, cmd)
+	if svc.callCount("ApproveRecruit") != 1 || svc.lastApproved != "helper" {
+		t.Errorf("ApproveRecruit called %d times, last with %q", svc.callCount("ApproveRecruit"), svc.lastApproved)
+	}
+	if !strings.Contains(m.statusLine, "approved and recruited helper") {
+		t.Errorf("status: %q", m.statusLine)
+	}
+	if _, cmd = m.runCommand("team approve all"); cmd == nil {
+		t.Fatal(":team approve all does something")
+	}
+	_ = cmd()
+	if svc.lastApproved != "all" {
+		t.Errorf("all is passed on: %q", svc.lastApproved)
+	}
+	for _, bad := range []string{"team approve", "team frobnicate x"} {
+		if mm, cmd := m.runCommand(bad); cmd != nil || !strings.Contains(mm.statusLine, "usage") {
+			t.Errorf("%q must only explain itself: %q", bad, mm.statusLine)
+		}
+	}
 }
 
 func teamService() *fakeService {

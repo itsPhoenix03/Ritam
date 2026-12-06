@@ -267,6 +267,9 @@ type Model struct {
 	modelsLoading bool
 	modelsErr     error
 	modelSel      int
+	// heldRecruits are the recruits team.json brings that are not on the
+	// team, until approved on this machine (:team approve).
+	heldRecruits []ports.HeldRecruit
 	// The settings tab: the workspace's access settings, and the level the
 	// cursor is on.
 	access       ports.AccessInfo
@@ -408,6 +411,7 @@ func (m Model) Init() tea.Cmd {
 		loadReviewCmd(m.ctx, m.svc),
 		loadApprovalsCmd(m.ctx, m.svc),
 		loadSpendCmd(m.ctx, m.svc),
+		loadHeldRecruitsCmd(m.ctx, m.svc),
 	}
 	if m.opts.DemoOnStart {
 		// Init cannot record a creation on the model (it returns only a

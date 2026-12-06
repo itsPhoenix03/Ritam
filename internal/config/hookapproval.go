@@ -25,7 +25,9 @@ import (
 // hook loads from anywhere else is not covered.
 //
 // Approvals are kept in the app home (hook-approvals.json), which agents
-// cannot write: the guard puts back a change made during a turn.
+// cannot write: the guard puts back a change made during a turn. The
+// recruits a project's team.json brings are approved in the same file, by
+// fingerprints of their own (internal/app).
 
 // HookApprovalsFile names the approvals file in the app home.
 const HookApprovalsFile = "hook-approvals.json"
@@ -324,10 +326,16 @@ func LoadHookApprovals(path string) (HookApprovals, error) {
 	return a, nil
 }
 
+// Has reports whether fingerprint fp was approved for the project at root.
+// An empty fingerprint is never approved: a hook that cannot be pinned has
+// one.
+func (a HookApprovals) Has(root, fp string) bool {
+	return fp != "" && slices.Contains(a[approvalKey(root)], fp)
+}
+
 // Approved reports whether h, as it stands now, was approved for root.
 func (a HookApprovals) Approved(h ReviewHook, root string) bool {
-	fp := HookFingerprint(h, root)
-	return fp != "" && slices.Contains(a[approvalKey(root)], fp)
+	return a.Has(root, HookFingerprint(h, root))
 }
 
 // SaveHookApproval records the approval of h, as it stands now, for root.
@@ -336,6 +344,16 @@ func SaveHookApproval(path string, h ReviewHook, root string) error {
 	fp, err := PinHook(h, root)
 	if err != nil {
 		return fmt.Errorf("the hook %s cannot be approved: %w", h.Name, err)
+	}
+	return SaveApproval(path, root, fp)
+}
+
+// SaveApproval records fingerprint fp as approved for the project at root.
+// A project's hooks and the recruits its team.json brings share the one
+// file. An empty fingerprint is refused, whatever it would stand for.
+func SaveApproval(path, root, fp string) error {
+	if fp == "" {
+		return errors.New("an empty fingerprint cannot be approved")
 	}
 	a, err := LoadHookApprovals(path)
 	if err != nil {

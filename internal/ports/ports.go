@@ -507,6 +507,18 @@ type RecruitInput struct {
 	AllowWrites bool
 }
 
+// HeldRecruit is a recruit the project's team.json brings that is not on
+// the team: one a cloned, copied or restored project brought, until it is
+// approved on this machine, or one that cannot join (Why says which).
+type HeldRecruit struct {
+	Name        domain.AgentID
+	Provider    string
+	Model       string
+	Role        domain.AgentRole
+	AllowWrites bool
+	Why         string
+}
+
 // ReviewInfo is how the agents' tool calls are approved, as the settings
 // tab shows it.
 type ReviewInfo struct {
@@ -619,8 +631,16 @@ type Service interface {
 	// Recruit adds an agent running a chosen model to the team. It is kept
 	// across restarts, alongside the agents in ritam.yaml.
 	Recruit(ctx context.Context, in RecruitInput) (domain.Agent, error)
-	// Dismiss removes a recruited agent. Agents from ritam.yaml stay.
+	// Dismiss removes a recruited agent, or a held recruit from team.json.
+	// Agents from ritam.yaml stay.
 	Dismiss(ctx context.Context, id domain.AgentID) error
+	// HeldRecruits lists the recruits team.json brings that are not on the
+	// team, and why.
+	HeldRecruits(ctx context.Context) []HeldRecruit
+	// ApproveRecruit approves a held recruit on this machine, for this
+	// project, and brings it onto the team; "all" approves every one that
+	// can be. It returns the agents added.
+	ApproveRecruit(ctx context.Context, name string) ([]domain.Agent, error)
 	// CheckModel makes one short call to see whether this account can run a
 	// model, and remembers the answer. It costs a little, so it runs only
 	// when asked.

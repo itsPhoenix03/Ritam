@@ -121,6 +121,73 @@ func dismissCmd(ctx context.Context, svc ports.Service, id domain.AgentID) tea.C
 	}
 }
 
+// heldRecruitsMsg carries the recruits team.json brings that are not on the
+// team: a cloned or copied project's, until approved on this machine.
+type heldRecruitsMsg struct{ held []ports.HeldRecruit }
+
+func loadHeldRecruitsCmd(ctx context.Context, svc ports.Service) tea.Cmd {
+	return func() tea.Msg { return heldRecruitsMsg{held: svc.HeldRecruits(ctx)} }
+}
+
+// teamCommand runs :team [approve <name|all>].
+func (m Model) teamCommand(rest string) (Model, tea.Cmd) {
+	verb, name, _ := strings.Cut(strings.TrimSpace(rest), " ")
+	name = strings.TrimSpace(name)
+	switch {
+	case verb == "" || verb == "list":
+		m.center, m.activePane, m.zoom = tabTeam, paneConversation, false
+		return m, loadHeldRecruitsCmd(m.ctx, m.svc)
+	case verb == "approve" && name != "":
+		m.setStatus("approving %s...", name)
+		return m, approveRecruitCmd(m.ctx, m.svc, name)
+	}
+	m.setStatus("usage: team approve <name|all> (the team tab lists the recruits team.json holds)")
+	return m, nil
+}
+
+func approveRecruitCmd(ctx context.Context, svc ports.Service, name string) tea.Cmd {
+	return func() tea.Msg {
+		added, err := svc.ApproveRecruit(ctx, name)
+		if len(added) == 0 {
+			return teamChangedMsg{err: err}
+		}
+		ids := make([]string, len(added))
+		for i, a := range added {
+			ids[i] = string(a.ID)
+		}
+		status := "approved and recruited " + strings.Join(ids, ", ") + ": pick them for a new task with n"
+		if err != nil {
+			status = "approved and recruited " + strings.Join(ids, ", ") + "; not the rest: " + collapse(err.Error())
+		}
+		return teamChangedMsg{status: status}
+	}
+}
+
+// heldLines lists in the team tab the recruits team.json holds off the
+// team, each with why.
+func (m Model) heldLines() []line {
+	if len(m.heldRecruits) == 0 {
+		return nil
+	}
+	out := []line{blank(), {st("HELD", sectionHeaderStyle), st("  "+itoa(len(m.heldRecruits))+" in team.json, not on the team "+
+		dot()+" :team approve <name|all> brings them in "+dot()+" :dismiss <name> removes one", dimStyle)}}
+	for _, h := range m.heldRecruits {
+		model := h.Model
+		if model == "" {
+			model = "(cli default)"
+		}
+		access := "read-only"
+		if h.AllowWrites {
+			access = "writes"
+		}
+		out = append(out,
+			line{txt("  "), st(fitWidth(string(h.Name), 12), warnStyle), st(fitWidth(h.Provider, 13), dimStyle),
+				st(fitWidth(model, 24), bodyStyle), st(fitWidth(shortRole(h.Role), 12), dimStyle), st(access, dimStyle)},
+			line{txt("    "), st(collapse(h.Why), dimStyle)})
+	}
+	return out
+}
+
 // modelList is every model, grouped by provider, the ones a CLI hides last
 // within their provider.
 func (m Model) modelList() []ports.ModelInfo {
@@ -186,6 +253,9 @@ func (m Model) teamLines(inner int) ([]line, []int) {
 		add(line{txt("  "), agentCell(idents, a.ID), st(strings.Repeat(" ", maxInt(1, 12-textWidth(string(a.ID)))), dimStyle),
 			st(fitWidth(string(a.Kind), 13), dimStyle), st(fitWidth(model, 24), bodyStyle),
 			st(shortRole(m.roleOn(a)), dimStyle)}, -1)
+	}
+	for _, l := range m.heldLines() {
+		add(l, -1)
 	}
 	add(blank(), -1)
 	add(line{st("MODELS", sectionHeaderStyle), st("  enter recruits the selected model "+dot()+

@@ -58,7 +58,8 @@ var commands = []command{
 	{name: "authority", usage: "authority <agent>", help: "hand the task's authority to another participant", argHint: "agent"},
 	{name: "models", usage: "models", help: "list every model you can recruit (the team tab)"},
 	{name: "recruit", usage: "recruit <provider> <model> [name] [role] [writes]", help: "add an agent running a model to the team"},
-	{name: "dismiss", usage: "dismiss <agent>", help: "remove a recruited agent from the team", argHint: "agent"},
+	{name: "dismiss", usage: "dismiss <agent>", help: "remove a recruited agent from the team, or a held recruit from team.json", argHint: "agent"},
+	{name: "team", usage: "team [approve <name|all>]", help: "bring in recruits team.json holds until approved on this machine (the team tab lists them)"},
 	{name: "check", usage: "check [provider model]", help: "check a model runs on your account (one short paid call)"},
 	{name: "settings", usage: "settings", help: "the workspace's access level and command list"},
 	{name: "hooks", usage: "hooks [approve <name>]", help: "approve one of this project's review hooks on this machine (the settings tab lists them)"},
@@ -335,6 +336,9 @@ func (m Model) runCommand(input string) (Model, tea.Cmd) {
 
 	case "hooks":
 		return m.hooksCommand(rest)
+
+	case "team":
+		return m.teamCommand(rest)
 
 	case "settings":
 		m.center, m.activePane, m.zoom = tabSettings, paneConversation, false

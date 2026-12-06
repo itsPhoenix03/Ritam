@@ -293,12 +293,28 @@ func (s *Service) Recruit(ctx context.Context, in ports.RecruitInput) (domain.Ag
 	return s.team.Recruit(ctx, in)
 }
 
-// Dismiss removes a recruited agent.
+// Dismiss removes a recruited agent, or a held recruit.
 func (s *Service) Dismiss(ctx context.Context, id domain.AgentID) error {
 	if s.team == nil {
 		return ports.ErrNotImplemented
 	}
 	return s.team.Dismiss(ctx, id)
+}
+
+// HeldRecruits lists the recruits team.json brings that are not on the team.
+func (s *Service) HeldRecruits(_ context.Context) []ports.HeldRecruit {
+	if s.team == nil {
+		return nil
+	}
+	return s.team.HeldRecruits()
+}
+
+// ApproveRecruit approves held recruits and brings them onto the team.
+func (s *Service) ApproveRecruit(ctx context.Context, name string) ([]domain.Agent, error) {
+	if s.team == nil {
+		return nil, ports.ErrNotImplemented
+	}
+	return s.team.ApproveRecruit(ctx, strings.TrimSpace(name))
 }
 
 // CheckModel makes one short call to see whether this account can run a model.

@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"ritam/internal/app"
@@ -103,6 +104,10 @@ func run(configPath string, demo, headless, useReal, useMock bool, taskTitle str
 		log.Warn("access held back", "reason", info.HeldBack)
 		pl.notices = append(pl.notices, "access "+info.HeldBack)
 	}
+	if msg := heldRecruitsNotice(sys.Service.HeldRecruits(context.Background())); msg != "" {
+		log.Warn("recruits held", "notice", msg)
+		pl.notices = append(pl.notices, msg)
+	}
 
 	// The local LLM proxy is optional and disabled by default. It is not the
 	// orchestrator: it only handles provider traffic.
@@ -146,6 +151,28 @@ func chooseAgents(cfg *config.Config, useReal, useMock bool) error {
 	}
 	cfg.ApplyRealAgentIdleFloor()
 	return nil
+}
+
+// heldRecruitsNotice tells the human at start-up of the recruits team.json
+// brings that are not on the team, why, and how to bring them in; "" when
+// there are none. After an upgrade that is every recruit, once.
+func heldRecruitsNotice(held []ports.HeldRecruit) string {
+	if len(held) == 0 {
+		return ""
+	}
+	parts := make([]string, len(held))
+	for i, h := range held {
+		what := h.Provider
+		if h.Model != "" {
+			what += " " + h.Model
+		}
+		if h.AllowWrites {
+			what += ", writes"
+		}
+		parts[i] = fmt.Sprintf("%s (%s: %s)", h.Name, what, h.Why)
+	}
+	return "recruits in team.json that are not on the team: " + strings.Join(parts, "; ") +
+		". The team tab lists them; :team approve <name|all> brings in those you trust on this machine"
 }
 
 // stopRunsWait bounds how long quitting waits for the agents' runs to stop.

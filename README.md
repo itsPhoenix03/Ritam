@@ -265,7 +265,8 @@ authority <agent>                hand the task's authority to another participan
 models                           list every model you can recruit (the team tab)
 recruit <provider> <model> [name] [role] [writes]
                                  add an agent to the team; read-only unless "writes" is given
-dismiss <agent>                  remove a recruited agent
+dismiss <agent>                  remove a recruited agent, or a held recruit from team.json
+team approve <name|all>          bring in recruits team.json holds until approved on this machine
 check [provider model]           check a model runs on your account (one short paid call)
 review [auto|manual]             who approves the agents' tool calls (see the review of tool calls)
 hooks approve <name>             let one of this project's review hooks run, on this machine, or run again once changed
@@ -404,6 +405,7 @@ The **team** tab lists the team and every model the providers offer: Claude Code
 - **Models your account cannot run** are recognised (see the failure table) and, for credits, plan or an unknown model, marked unavailable in the app home's `models.json`; the form will not let you pick them. `c` in the form's Recruit field, or `:check` in the team tab, makes one short paid call to check a model. In mock mode a check calls nothing and records nothing.
 - **The same agent, many tasks.** Each task gets its own instance of each of its agents, with its own CLI processes and session.
 - **Recruits are kept** in `.ritam/team.json`. `:dismiss` removes a recruit, not while it works on a running task. The names `human` and `orchestrator` are reserved.
+- **A recruit is approved on this machine**, for this project, as you make it: its name, provider, model, role and write access, in the app home's approvals (`hook-approvals.json`). `team.json` travels with clones, copies and restores, so with real agents a recruit it brings that this machine never approved, or one whose entry changed since (write access turned on, another model), is **held**: it stays off the team, writes nothing, and is named at start-up and in the team tab's held list with why. `:team approve <name>` brings one in and `:team approve all` every one that can join; `:dismiss <name>` removes a held recruit from `team.json`. A recruit that cannot join at all (a model name a command line could misread, an unknown provider, a name already taken) is listed there too, and kept in `team.json`, but cannot be approved. With no app home, or approvals that cannot be read, every recruit is held. Upgrading to this version holds every existing recruit once: approve them with `:team approve all`. With the scripted mock agents no recruit waits for approval; one that cannot join is still listed and kept.
 - **Changing the authority.** `:authority codex` hands the selected task's authority to another participant; the agents are told.
 
 ### Watching the agents work
@@ -432,7 +434,7 @@ Both entries are optional. The team is recruited in the TUI and kept in `.ritam/
 
 **The default.** Agents recruited from the new-task form, and providers that do not set `allowWrites`, **may edit files**. What protects you:
 
-- the scripted mock agents are the default, and a project's settings can neither switch them off nor grant write access;
+- the scripted mock agents are the default, and a project's settings can neither switch them off nor grant write access; nor can its `team.json`, whose recruits are held until approved on this machine (see [The team](#the-team-recruiting-agents-and-choosing-models));
 - writes are confined to the **workspace**: the folder holding `ritam.yaml` (or `workspace.root`). Claude Code edits with `--permission-mode acceptEdits` and no allow rule for its edit tools, so an edit anywhere else would need a permission nobody is there to give, and is refused; Codex runs in its `workspace-write` sandbox with temp folders and the network turned off. A `workingDir` must lie inside the workspace, links and junctions resolved first;
 - launched at a global location (a drive root, your home folder, a system folder, AppData, temp), agents work read-only in the app home's `workspace/` folder; `workspace.allowGlobal: true` lets them write there;
 - the **access level** (below) decides what commands they may run; level 0, the default, runs none for Claude Code;

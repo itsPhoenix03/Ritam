@@ -2,6 +2,8 @@ package app
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -46,6 +49,26 @@ type recruitRecord struct {
 	Added       time.Time `json:"added"`
 }
 
+// recruitFingerprint identifies a recruit by what decides what it runs and
+// whether it writes, for its approval; when it was added does not count.
+func recruitFingerprint(r recruitRecord) string {
+	data, _ := json.Marshal(struct {
+		Name, Provider, Model, Role string
+		AllowWrites                 bool
+	}{r.Name, r.Provider, r.Model, r.Role, r.AllowWrites})
+	sum := sha256.Sum256(append([]byte("recruit\x00"), data...))
+	return hex.EncodeToString(sum[:])
+}
+
+// heldRecord is a record of team.json kept off the team, and why: not
+// approved on this machine, or refused (a bad model, a name taken), which
+// no approval changes.
+type heldRecord struct {
+	recruitRecord
+	why        string
+	approvable bool
+}
+
 // Team adds and removes recruited agents and lists the models to recruit
 // from.
 type Team struct {
@@ -64,8 +87,14 @@ type Team struct {
 	log       *logging.Logger
 	catalogs  []ports.ModelCatalog
 	recruited map[domain.AgentID]recruitRecord
-	publish   func(domain.Event)
-	inUse     func(domain.AgentID) bool
+	// held are the records of team.json that are not on the team, in the
+	// order read; save keeps them in the file.
+	held    []heldRecord
+	publish func(domain.Event)
+	inUse   func(domain.AgentID) bool
+	// root is the project's folder, which approvals are kept by; approvals
+	// is the app home's approvals file, "" when there is no app home.
+	root, approvals string
 
 	models   []ports.ModelInfo
 	cachedAt time.Time
@@ -153,9 +182,16 @@ func defaultExecutable(provider string) string {
 	return "claude"
 }
 
-// load registers the agents recruited in earlier sessions.
+// load registers the agents recruited in earlier sessions. team.json is in
+// the project's folder, which clones, copies and archives carry, so with
+// real agents a record joins the team only once approved on this machine,
+// for this project. The others are held for the human (HeldRecruits,
+// ApproveRecruit): every one when there is no app home to keep approvals
+// in, or its approvals cannot be read. A record that cannot join at all is
+// held too, with the reason. Held records stay in team.json.
 func (tm *Team) load() error {
 	tm.recruited = map[domain.AgentID]recruitRecord{}
+	tm.held = nil
 	tm.loadAvailability()
 	if tm.path == "" {
 		return nil
@@ -171,12 +207,117 @@ func (tm *Team) load() error {
 	if err := json.Unmarshal(data, &list); err != nil {
 		return fmt.Errorf("team: %s is not valid (fix or remove it): %w", tm.path, err)
 	}
+	approvals, unread := tm.recruitApprovals()
 	for _, r := range list {
+		if !tm.cfg.TUI.UseMockAgents && !approvals.Has(tm.root, recruitFingerprint(r)) {
+			h := heldRecord{recruitRecord: r, why: "not approved on this machine", approvable: true}
+			if unread != "" {
+				h.why = "not approved: " + unread
+			}
+			if err := tm.check(r); err != nil {
+				h.why, h.approvable = err.Error(), false
+			}
+			tm.held = append(tm.held, h)
+			continue
+		}
 		if _, err := tm.register(r); err != nil {
 			tm.log.Warn("recruited agent not restored", "agent", r.Name, "error", err)
+			tm.held = append(tm.held, heldRecord{recruitRecord: r, why: err.Error()})
 		}
 	}
 	return nil
+}
+
+// recruitApprovals reads this machine's approvals. With no app home, or a
+// file that cannot be read, it approves none, and says why.
+func (tm *Team) recruitApprovals() (config.HookApprovals, string) {
+	if tm.approvals == "" {
+		return nil, "there is no app home to keep approvals in"
+	}
+	a, err := config.LoadHookApprovals(tm.approvals)
+	if err != nil {
+		return nil, fmt.Sprintf("the approvals could not be read (%v)", err)
+	}
+	return a, ""
+}
+
+// approve records on this machine that r may join the team in this
+// project. With no app home there is nowhere to keep it, and r is on the
+// team for this run only.
+func (tm *Team) approve(r recruitRecord) error {
+	if tm.approvals == "" {
+		return nil
+	}
+	return tm.guard.Write(tm.approvals, func() error {
+		return config.SaveApproval(tm.approvals, tm.root, recruitFingerprint(r))
+	})
+}
+
+// heldIndex finds the first held record called name; -1 when none is.
+// tm.mu is held.
+func (tm *Team) heldIndex(name string) int {
+	return slices.IndexFunc(tm.held, func(h heldRecord) bool { return h.Name == name })
+}
+
+// HeldRecruits lists the records of team.json that are not on the team,
+// and why.
+func (tm *Team) HeldRecruits() []ports.HeldRecruit {
+	tm.mu.Lock()
+	defer tm.mu.Unlock()
+	out := make([]ports.HeldRecruit, 0, len(tm.held))
+	for _, h := range tm.held {
+		out = append(out, ports.HeldRecruit{Name: domain.AgentID(h.Name), Provider: h.Provider, Model: h.Model,
+			Role: domain.AgentRole(h.Role), AllowWrites: h.AllowWrites, Why: h.why})
+	}
+	return out
+}
+
+// ApproveRecruit approves held records of team.json on this machine, for
+// this project, and brings them onto the team: the one called name, or
+// with "all" every one that can be approved. It returns the agents added.
+// The records are in team.json already, so the file does not change.
+func (tm *Team) ApproveRecruit(_ context.Context, name string) ([]domain.Agent, error) {
+	tm.mu.Lock()
+	var pick []heldRecord
+	for _, h := range tm.held {
+		if name == "all" && h.approvable || h.Name == name && len(pick) == 0 {
+			pick = append(pick, h)
+		}
+	}
+	tm.mu.Unlock()
+	if len(pick) == 0 {
+		if name == "all" {
+			return nil, errors.New("no recruit of team.json waits for approval")
+		}
+		return nil, fmt.Errorf("no recruit of team.json waits for approval as %q", name)
+	}
+	var added []domain.Agent
+	var errs []error
+	for _, h := range pick {
+		if !h.approvable {
+			errs = append(errs, fmt.Errorf("%s cannot join the team: %s", h.Name, h.why))
+			continue
+		}
+		a, err := tm.register(h.recruitRecord)
+		if err == nil {
+			if err = tm.approve(h.recruitRecord); err != nil {
+				tm.unregister(a.ID)
+			}
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", h.Name, err))
+			continue
+		}
+		tm.mu.Lock()
+		if i := slices.IndexFunc(tm.held, func(x heldRecord) bool { return x.recruitRecord == h.recruitRecord }); i >= 0 {
+			tm.held = slices.Delete(tm.held, i, i+1)
+		}
+		tm.mu.Unlock()
+		added = append(added, a)
+		tm.publish(domain.Event{Type: domain.EvtAgentRegistered, AgentID: a.ID,
+			Summary: fmt.Sprintf("approved and recruited %s (%s %s, %s)", a.ID, h.Provider, h.Model, strings.ToLower(h.Role))})
+	}
+	return added, errors.Join(errs...)
 }
 
 // Models lists every provider's models, cached for a few minutes.
@@ -441,15 +582,25 @@ func (tm *Team) Recruit(ctx context.Context, in ports.RecruitInput) (domain.Agen
 	if r.Role == "" {
 		r.Role = string(domain.RoleImplementer)
 	}
+	tm.mu.Lock()
+	taken := tm.heldIndex(r.Name) >= 0
+	tm.mu.Unlock()
+	if taken {
+		return domain.Agent{}, fmt.Errorf("team.json holds a recruit called %s that is not on the team: "+
+			":team approve %s brings it in, :dismiss %s removes it", r.Name, r.Name, r.Name)
+	}
 	a, err := tm.register(r)
 	if err != nil {
 		return domain.Agent{}, err
 	}
+	// Approved first: a recruit saved without its approval would be held at
+	// the next start.
+	if err := tm.approve(r); err != nil {
+		tm.unregister(a.ID)
+		return domain.Agent{}, err
+	}
 	if err := tm.save(); err != nil {
-		tm.reg.Unregister(a.ID)
-		tm.mu.Lock()
-		delete(tm.recruited, a.ID)
-		tm.mu.Unlock()
+		tm.unregister(a.ID)
 		return domain.Agent{}, err
 	}
 	tm.publish(domain.Event{Type: domain.EvtAgentRegistered, AgentID: a.ID,
@@ -457,10 +608,36 @@ func (tm *Team) Recruit(ctx context.Context, in ports.RecruitInput) (domain.Agen
 	return a, nil
 }
 
-// Dismiss removes a recruited agent that is not working on a task.
+// unregister takes back a recruit that register added.
+func (tm *Team) unregister(id domain.AgentID) {
+	tm.reg.Unregister(id)
+	if tm.access != nil {
+		tm.access.Forget(id)
+	}
+	tm.mu.Lock()
+	delete(tm.recruited, id)
+	tm.mu.Unlock()
+}
+
+// Dismiss removes a recruited agent that is not working on a task, or a
+// held record of team.json.
 func (tm *Team) Dismiss(_ context.Context, id domain.AgentID) error {
 	tm.mu.Lock()
 	_, ok := tm.recruited[id]
+	if i := tm.heldIndex(string(id)); !ok && i >= 0 {
+		h := tm.held[i]
+		tm.held = slices.Delete(tm.held, i, i+1)
+		tm.mu.Unlock()
+		if err := tm.save(); err != nil {
+			tm.mu.Lock()
+			tm.held = slices.Insert(tm.held, min(i, len(tm.held)), h)
+			tm.mu.Unlock()
+			return err
+		}
+		tm.publish(domain.Event{Type: domain.EvtAgentStopped, AgentID: id,
+			Summary: "dismissed " + string(id) + ", a recruit of team.json that was not on the team"})
+		return nil
+	}
 	tm.mu.Unlock()
 	if !ok {
 		if _, known := tm.reg.Get(id); known {
@@ -485,27 +662,38 @@ func (tm *Team) Dismiss(_ context.Context, id domain.AgentID) error {
 	return nil
 }
 
-// register validates a recruit and adds it to the registry.
-func (tm *Team) register(r recruitRecord) (domain.Agent, error) {
+// check refuses a recruit that cannot join the team: a bad or reserved
+// name, one taken, an unknown provider, or a model name a command line
+// could read as anything but a name.
+func (tm *Team) check(r recruitRecord) error {
 	id := domain.AgentID(r.Name)
 	if !agentName.MatchString(r.Name) {
-		return domain.Agent{}, fmt.Errorf("agent name %q: use 1-32 lowercase letters, digits, - or _", r.Name)
+		return fmt.Errorf("agent name %q: use 1-32 lowercase letters, digits, - or _", r.Name)
 	}
 	// The human and the orchestrator are senders of their own: an agent
 	// carrying either name could not be told apart from them in the history.
 	if id == domain.HumanAgentID || id == domain.OrchestratorID {
-		return domain.Agent{}, fmt.Errorf("agent name %q is reserved; choose another", r.Name)
+		return fmt.Errorf("agent name %q is reserved; choose another", r.Name)
 	}
 	if _, exists := tm.reg.Get(id); exists {
-		return domain.Agent{}, fmt.Errorf("an agent called %s already exists", id)
+		return fmt.Errorf("an agent called %s already exists", id)
 	}
-	// Recruit and load both come here, so a record team.json brought from a
-	// clone is checked like one the human typed.
+	// Recruit, load and ApproveRecruit all come here, so a record team.json
+	// brought from a clone is checked like one the human typed.
 	if err := domain.CheckModelName(r.Model); err != nil {
-		return domain.Agent{}, err
+		return err
 	}
 	if r.Provider != "claude-code" && r.Provider != "codex" {
-		return domain.Agent{}, fmt.Errorf("unknown provider %q (claude-code or codex)", r.Provider)
+		return fmt.Errorf("unknown provider %q (claude-code or codex)", r.Provider)
+	}
+	return nil
+}
+
+// register validates a recruit and adds it to the registry.
+func (tm *Team) register(r recruitRecord) (domain.Agent, error) {
+	id := domain.AgentID(r.Name)
+	if err := tm.check(r); err != nil {
+		return domain.Agent{}, err
 	}
 	// An empty model means the CLI's own default, like an agent in ritam.yaml
 	// that sets none.
@@ -548,18 +736,22 @@ func (tm *Team) Recruited(id domain.AgentID) bool {
 	return ok
 }
 
-// save writes team.json atomically.
+// save writes team.json atomically: the recruits on the team and the held
+// records, so that nothing the human put in it is lost.
 func (tm *Team) save() error {
 	if tm.path == "" {
 		return nil
 	}
 	tm.mu.Lock()
-	list := make([]recruitRecord, 0, len(tm.recruited))
+	list := make([]recruitRecord, 0, len(tm.recruited)+len(tm.held))
 	for _, r := range tm.recruited {
 		list = append(list, r)
 	}
+	for _, h := range tm.held {
+		list = append(list, h.recruitRecord)
+	}
 	tm.mu.Unlock()
-	sort.Slice(list, func(i, j int) bool { return list[i].Name < list[j].Name })
+	sort.SliceStable(list, func(i, j int) bool { return list[i].Name < list[j].Name })
 	data, err := json.MarshalIndent(list, "", "  ")
 	if err != nil {
 		return err

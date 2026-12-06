@@ -353,7 +353,7 @@ func (c *reviewControl) approveHook(ctx context.Context, name string) (ports.Rev
 		return c.info(), fmt.Errorf("this project's hook %s cannot be approved: %w", name, err)
 	}
 	if c.approvals != "" {
-		save := func() error { return config.SaveHookApproval(c.approvals, h, c.root) }
+		save := func() error { return config.SaveApproval(c.approvals, c.root, fp) }
 		var err error
 		if c.guard != nil {
 			err = c.guard.Write(c.approvals, save)

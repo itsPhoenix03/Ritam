@@ -109,8 +109,14 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.setStatus("%s", msg.status)
-		// The builders the settings tab names may have changed too.
-		return m, tea.Batch(loadAgentsCmd(m.ctx, m.svc, m.currentTaskID), loadAccessCmd(m.ctx, m.svc))
+		// The builders the settings tab names may have changed too, and an
+		// approval or a dismissal changes the held recruits.
+		return m, tea.Batch(loadAgentsCmd(m.ctx, m.svc, m.currentTaskID), loadAccessCmd(m.ctx, m.svc),
+			loadHeldRecruitsCmd(m.ctx, m.svc))
+
+	case heldRecruitsMsg:
+		m.heldRecruits = msg.held
+		return m, nil
 
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height

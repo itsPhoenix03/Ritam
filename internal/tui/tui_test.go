@@ -32,11 +32,15 @@ type fakeService struct {
 
 	lastRecruit ports.RecruitInput
 	recruits    []ports.RecruitInput
-	checkResult *ports.ModelInfo
-	access      ports.AccessInfo
-	review      ports.ReviewInfo
-	pending     []ports.Approval
-	answers     map[string]bool
+	// held are the recruits team.json holds; lastApproved is the name
+	// ApproveRecruit was last given.
+	held         []ports.HeldRecruit
+	lastApproved string
+	checkResult  *ports.ModelInfo
+	access       ports.AccessInfo
+	review       ports.ReviewInfo
+	pending      []ports.Approval
+	answers      map[string]bool
 
 	handlers []domain.EventHandler
 
@@ -215,6 +219,27 @@ func (f *fakeService) Dismiss(ctx context.Context, id domain.AgentID) error {
 	f.record("Dismiss")
 	f.lastTo = id
 	return nil
+}
+
+func (f *fakeService) HeldRecruits(ctx context.Context) []ports.HeldRecruit {
+	f.record("HeldRecruits")
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.held
+}
+
+func (f *fakeService) ApproveRecruit(ctx context.Context, name string) ([]domain.Agent, error) {
+	f.record("ApproveRecruit")
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.lastApproved = name
+	var added []domain.Agent
+	for _, h := range f.held {
+		if name == "all" || string(h.Name) == name {
+			added = append(added, domain.Agent{ID: h.Name})
+		}
+	}
+	return added, nil
 }
 
 func (f *fakeService) CheckModel(ctx context.Context, provider, model string) (ports.ModelInfo, error) {

@@ -274,6 +274,29 @@ func TestAFileThatCannotBeReadCannotBeApproved(t *testing.T) {
 	})
 }
 
+// TestAnEmptyFingerprintIsNeverApproved: the store hooks and recruits share
+// refuses to keep an empty fingerprint, and never finds one approved, so a
+// caller that failed to fingerprint something cannot approve it.
+func TestAnEmptyFingerprintIsNeverApproved(t *testing.T) {
+	root, file := t.TempDir(), filepath.Join(t.TempDir(), HookApprovalsFile)
+	if err := SaveApproval(file, root, ""); err == nil {
+		t.Error("an empty fingerprint cannot be saved")
+	}
+	if _, err := os.Stat(file); !os.IsNotExist(err) {
+		t.Errorf("nothing is written for it: %v", err)
+	}
+	if err := SaveApproval(file, root, "abc"); err != nil {
+		t.Fatal(err)
+	}
+	a, err := LoadHookApprovals(file)
+	if err != nil || !a.Has(root, "abc") || a.Has(t.TempDir(), "abc") {
+		t.Errorf("a saved fingerprint is approved for its project only: %v %v", a, err)
+	}
+	if (HookApprovals{approvalKey(root): {""}}).Has(root, "") {
+		t.Error("an empty fingerprint in the file approves nothing")
+	}
+}
+
 // TestAHooksFolderThatIsAFileCannotBeApproved: what is in the project's
 // place for hook code must be a folder; anything else is not pinned as
 // though it were an empty one.

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"os"
@@ -332,6 +333,12 @@ func Build(cfg *config.Config, log *logging.Logger) (*System, error) {
 		catalogs: catalogsFor(cfg),
 		publish:  func(e domain.Event) { orch.Events.Publish(context.Background(), e) },
 		inUse:    orch.AgentInUse,
+		// Recruits are approved for the project, as its hooks are; a run
+		// without a project (a test) has only the workspace to go by.
+		root: cmp.Or(cfg.Runtime.HookRoot, ws.Root),
+	}
+	if cfg.Runtime.HomeDir != "" {
+		team.approvals = filepath.Join(cfg.Runtime.HomeDir, config.HookApprovalsFile)
 	}
 	if err := team.load(); err != nil {
 		return nil, err
