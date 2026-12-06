@@ -47,7 +47,10 @@ func (m Model) View() string {
 	if helpH > 0 {
 		rows = append(rows, m.helpBarRow(width))
 	}
-	return strings.Join(rows, "\n")
+	out := strings.Join(rows, "\n")
+	// Stamped once the frame is built: a key read next waited behind it.
+	m.stampFrame()
+	return out
 }
 
 // screenSize is the terminal size View() lays out for, clamped to the floors.
@@ -147,9 +150,20 @@ func (m Model) headerLine(inner int) line {
 	return line{raw(left.render(avail), avail)}.join(right...)
 }
 
+// attentionKey is a key and what it does, as the header's second row names
+// them.
+func attentionKey(k, label string) []cell {
+	return []cell{st(" "+k+" ", badgeQuietStyle), st(" "+label+"  ", dimStyle)}
+}
+
 // attention is the header's second row: the one thing the human should act
-// on, if any, with the key that does it.
+// on, if any, with the key that does it. Calls waiting for approval come
+// first, task or no task: each blocks an agent and is refused at its
+// deadline.
 func (m Model) attention() (line, bool) {
+	if l, ok := m.approvalsWaiting(); ok {
+		return l, true
+	}
 	t := m.currentTask()
 	if t == nil {
 		if n := m.opts.WorkspaceNotice; n != "" {
@@ -160,9 +174,7 @@ func (m Model) attention() (line, bool) {
 		}
 		return nil, false
 	}
-	key := func(k, label string) []cell {
-		return []cell{st(" "+k+" ", badgeQuietStyle), st(" "+label+"  ", dimStyle)}
-	}
+	key := attentionKey
 	if d, ok := m.pendingDecision(); ok {
 		l := line{st(" DECISION "+string(d.ID)+" AWAITS YOUR APPROVAL ", badgeWarnStyle), txt("  ")}
 		l = append(l, key("a", "approve")...)
@@ -356,6 +368,9 @@ func (m Model) helpBarRow(width int) string {
 	keys := []keyHint{{"tab", "view"}, {"]", "pane"}, {"j/k", "move"}, {"enter", "open"}, {"v", "zoom"}}
 	if _, pending := m.pendingDecision(); pending {
 		keys = append(keys, keyHint{"a", "approve"}, keyHint{"x", "reject"})
+	}
+	if len(m.approvals) > 0 && m.mode != modeApproval {
+		keys = append(keys, keyHint{"A", "approvals"})
 	}
 	if t := m.currentTask(); t != nil && t.State == domain.TaskPaused {
 		keys = append(keys, keyHint{"r", "resume"})

@@ -194,9 +194,12 @@ func bytesPerView(m Model) uint64 {
 // handPaced gives m a clock that moves a second each time it is read, so
 // keys sent through Update look typed by hand rather than pasted (see the
 // paste defence in input.go). Tests of the defence install their own clock.
+// It starts now, not at a fixed date: a question opened before the clock was
+// installed was stamped with the real time, and keys stamped earlier than
+// it would never answer it (the key gate's arming delay).
 func handPaced(m Model) Model {
 	if m.now == nil {
-		at := time.Date(2026, 1, 1, 9, 0, 0, 0, time.UTC)
+		at := time.Now()
 		m.now = func() time.Time {
 			at = at.Add(time.Second)
 			return at

@@ -45,7 +45,56 @@ const (
 	burstGap = 15 * time.Millisecond
 	// textGuard is about the time it takes to notice a prompt has closed.
 	textGuard = 150 * time.Millisecond
+	// typingGap: the letters of a sentence typed by hand come 50 to 250 ms
+	// apart. Reading a question and answering it takes longer than that.
+	typingGap = 300 * time.Millisecond
+	// typingHold: a run outlasts the pause between two words, so the next
+	// word does not count as a fresh start.
+	typingHold = 800 * time.Millisecond
+	// armDelay is about the time it takes to notice a new question and read
+	// its first line.
+	armDelay = 600 * time.Millisecond
+	// openIdle: the approval prompt does not open under keys being typed.
+	openIdle = time.Second
 )
+
+// The key gate. Every key is classified before it is handled, by these
+// rules:
+//
+//   - R1, a burst: a key less than burstGap after the previous one is part
+//     of a paste (above).
+//   - R2: for textGuard after a text field closes, quit, cancel, approve and
+//     reject are ignored (guarded).
+//   - R3, a typing run: two typed keys less than typingGap apart start a
+//     run, each typed key holds it open for typingHold, and esc ends it.
+//     During a run, normal mode drops every key but esc, and the approval
+//     prompt and confirmations drop their answers. Someone typing a
+//     sentence outside a text field meant it for a text field: its letters
+//     are not commands, and a y or n inside it is not an answer.
+//   - R4, arming: y and n answer a call only once it has been on screen
+//     for armDelay, counted again whenever the call in front changes, so a
+//     key meant for one call never answers the next.
+//   - R5: a waiting call opens the approval prompt only after openIdle
+//     without a key, so the prompt never opens under the human's fingers.
+//
+// A typed key is a printable character that is not bound to a harmless
+// action. Keys in a text field never start or extend a run: typing there is
+// what the field is for.
+
+// frameClock records when the last frame finished and whether a key was
+// handled just before it. A key read right after a slow frame waited
+// behind it in the input channel.
+type frameClock struct {
+	done       time.Time
+	lastWasKey bool
+}
+
+// stampFrame records that a frame has just finished.
+func (m Model) stampFrame() {
+	if m.frames != nil {
+		m.frames.done = m.clock()
+	}
+}
 
 // clock is the time the paste defence reads.
 func (m Model) clock() time.Time {
@@ -55,13 +104,96 @@ func (m Model) clock() time.Time {
 	return time.Now()
 }
 
-// noteKey stamps the key about to be handled and decides whether it is part
-// of a burst.
-func (m Model) noteKey() Model {
+// noteKey stamps the key about to be handled, decides whether it is part
+// of a burst (R1), and tracks typing runs (R3).
+func (m Model) noteKey(msg tea.KeyMsg) Model {
 	now := m.clock()
-	m.burst = !m.lastKeyAt.IsZero() && now.Sub(m.lastKeyAt) >= 0 && now.Sub(m.lastKeyAt) < burstGap
+	m.burst = within(m.lastKeyAt, now, burstGap) // R1
 	m.lastKeyAt, m.keyAt = now, now
+	return m.noteTyping(msg)
+}
+
+// within reports whether now is less than d after t. A zero t, or a clock
+// that went backwards, is never within.
+func within(t, now time.Time, d time.Duration) bool {
+	return !t.IsZero() && now.Sub(t) >= 0 && now.Sub(t) < d
+}
+
+// noteTyping tracks typing runs (R3): letters typed outside a text field
+// less than typingGap apart are a sentence meant for a text field, not
+// commands.
+func (m Model) noteTyping(msg tea.KeyMsg) Model {
+	switch {
+	case m.mode.isText():
+		return m
+	case msg.Type == tea.KeyEsc:
+		m.typingUntil = time.Time{}
+		return m
+	case msg.Type == tea.KeyEnter:
+		// The end of a typed line is part of it, so it does not end the run.
+		if m.typing() {
+			m.typingUntil = m.keyAt.Add(typingHold)
+		}
+		return m
+	case !typedKey(msg):
+		return m
+	}
+	if m.typing() || within(m.lastTypedAt, m.keyAt, typingGap) {
+		m.typingUntil = m.keyAt.Add(typingHold)
+	}
+	m.lastTypedAt = m.keyAt
 	return m
+}
+
+// typing reports whether the key being handled falls inside a typing run.
+// A clock that went backwards keeps the run going, which drops keys rather
+// than letting them through.
+func (m Model) typing() bool { return m.keyAt.Before(m.typingUntil) }
+
+// typedKey reports whether a key is a typed key: a printable character,
+// without Alt, that is not bound to a harmless action.
+func typedKey(msg tea.KeyMsg) bool {
+	if msg.Alt || typedText(msg) == "" {
+		return false
+	}
+	a, _, bound := lookupAction(msg.String())
+	return !bound || !harmless(a)
+}
+
+// harmless reports whether an action only changes what is shown. People
+// hold these keys down, so they neither start nor extend a typing run.
+func harmless(a Action) bool {
+	switch a {
+	case ActionCursorUp, ActionCursorDown,
+		ActionNextPane, ActionPrevPane, ActionNextTab, ActionPrevTab,
+		ActionNextTask, ActionPrevTask, ActionFocusAgent,
+		ActionToggleFollow, ActionToggleThinking, ActionToggleHelpBar, ActionToggleInspector,
+		ActionInspectDecisions, ActionInspectEvents, ActionHelp:
+		return true
+	}
+	return isScrollAction(a)
+}
+
+// dropTyped ignores a key that came inside a typing run, and says so.
+func (m Model) dropTyped(msg tea.KeyMsg) Model {
+	m.setStatus("ignored %s: that looked like typing; pause, then press it again", msg.String())
+	return m
+}
+
+// arm starts the arming delay for the question y and n would now answer.
+// Arming the same question again keeps the first time, so a reload does
+// not restart the delay.
+func (m Model) arm(subject string) Model {
+	if subject != m.armSubject {
+		m.armSubject, m.armedAt = subject, m.clock()
+	}
+	return m
+}
+
+// armed reports whether subject had been on screen for armDelay when the
+// key being handled arrived. A clock that went backwards arms nothing.
+func (m Model) armed(subject string) bool {
+	return subject == m.armSubject && m.keyAt.Sub(m.armedAt) >= armDelay
 }
 
 // guarded reports whether a destructive single-key command arriving now must

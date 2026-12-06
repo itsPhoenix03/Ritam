@@ -277,7 +277,15 @@ type Model struct {
 	reviewLoaded   bool
 	approvals      []ports.Approval
 	approvalsLater bool
-	levelSel       int
+	// answered holds the calls this model has answered that the service may
+	// still list (review.go). It is copy-on-write: older copies of the
+	// model share it. approvalDeferred: a call waits but the prompt was held
+	// back because keys were coming (R5); approvalRetrying: a tick to try
+	// opening it again is on its way.
+	answered         []answeredCall
+	approvalDeferred bool
+	approvalRetrying bool
+	levelSel         int
 	// spendToday is today's spending against the daily limits (spend.go).
 	spendToday ports.DailySpend
 	spendErr   error
@@ -358,6 +366,14 @@ type Model struct {
 	lastKeyAt  time.Time
 	burst      bool
 	leftTextAt time.Time
+
+	// The key gate (input.go). frames is a pointer because View has a value
+	// receiver and must record when it finished; every copy shares it.
+	frames      *frameClock
+	lastTypedAt time.Time // the last typed key (R3)
+	typingUntil time.Time // the typing run lasts until then (R3)
+	armSubject  string    // the question y and n would answer (R4)
+	armedAt     time.Time // when armSubject first showed (R4)
 
 	// frameIdents is the identity table for the frame being rendered. It is
 	// set only on View()'s private copy of the Model (a value receiver), so it
@@ -699,6 +715,7 @@ func newModel(ctx context.Context, svc ports.Service, opts Options) Model {
 		showHelpBar:  true,
 		showThinking: true,
 		follow:       true,
+		frames:       &frameClock{},
 	}
 }
 

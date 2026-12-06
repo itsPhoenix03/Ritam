@@ -18,6 +18,11 @@ import (
 // arbitrary text input rather than single-key actions.
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	next, cmd := m.update(msg)
+	if m.frames != nil {
+		// The next frame follows this message: the key gate needs to know
+		// whether a key was handled just before it (frameClock).
+		_, m.frames.lastWasKey = msg.(tea.KeyMsg)
+	}
 	mm, ok := next.(Model)
 	if !ok || !(mm.needsModels() || mm.formNeedsModels()) {
 		return next, cmd
@@ -67,7 +72,11 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case approvalsLoadedMsg:
-		return m.applyApprovals(msg.list), nil
+		return m.applyApprovals(msg.list).retryApprovalsLater()
+
+	case approvalRetryMsg:
+		m.approvalRetrying = false
+		return m.showApprovals(m.approvals).retryApprovalsLater()
 
 	case approvalAnsweredMsg:
 		if msg.err != nil {
@@ -111,7 +120,7 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.handleMouse(msg)
 
 	case tea.KeyMsg:
-		m = m.noteKey()
+		m = m.noteKey(msg)
 		wasText := m.mode.isText()
 		next, cmd := m.updateKey(msg)
 		if mm, ok := next.(Model); ok && wasText && !mm.mode.isText() {
@@ -298,8 +307,14 @@ func (m Model) updateKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case modeCommand:
 		return m.updateCommandLine(msg)
 	case modeConfirm:
+		if m.typing() {
+			return m.dropTyped(msg), nil
+		}
 		return m.updateConfirm(msg)
 	case modeApproval:
+		if m.typing() {
+			return m.dropTyped(msg), nil
+		}
 		return m.updateApproval(msg)
 	case modeHelp:
 		// The reference is longer than most terminals, so the scroll keys
@@ -309,6 +324,12 @@ func (m Model) updateKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		m.mode = modeNormal
 		return m, nil
+	}
+	if m.typing() {
+		// A sentence typed outside a text field: its letters are not
+		// commands. Esc has already ended the run (noteTyping), so it gets
+		// here only outside one.
+		return m.dropTyped(msg), nil
 	}
 	action, arg, ok := lookupAction(msg.String())
 	if !ok {
