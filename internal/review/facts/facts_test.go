@@ -520,6 +520,58 @@ func TestPowerShellExeOptionsAreSkipped(t *testing.T) {
 	}
 }
 
+// TestPowerShellDashesAndDot: PowerShell takes U+2013, U+2014 and U+2015
+// as "-", and ". Command" runs the command.
+func TestPowerShellDashesAndDot(t *testing.T) {
+	for _, code := range []string{
+		"Remove-Item \u2013Recurse \u2013Force C:\\Users\\me", "Remove-Item \u2015Recurse C:\\Users\\me",
+		`. Remove-Item -Recurse -Force C:\Users\me`, `.("Remove-Item") -Recurse -Force C:\Users\me`,
+	} {
+		c := Shell(PowerShell, code, "", windowsEnv())
+		ri := find(c, "remove-item")
+		if ri == nil || !slices.Contains(zones(ri), "delete:home") ||
+			!slices.ContainsFunc(ri.Flags, func(f Flag) bool { return f.Name == "-recurse" }) {
+			t.Errorf("%q: programs %v, paths %v", code, progs(c), c.Paths)
+		}
+	}
+	if c := Shell(PowerShell, `. .\build.ps1`, "", windowsEnv()); !slices.Contains(zones(find(c, ".")), "exec:workspace") {
+		t.Errorf("dot-sourcing a script: %v", c.Paths)
+	}
+}
+
+// TestPowerShellDashesAndDotLeaveTheRestAlone: only the first rune of a
+// bare word is a dash to read as "-": a lone dash is an argument, and a
+// quoted one stays as written. The dot runs a command only when what
+// follows is known and names no script: . $profile and . $x still
+// dot-source a script, and .5 and ..\x.ps1 are words. powershell.exe
+// takes the dashes too, from any shell.
+func TestPowerShellDashesAndDotLeaveTheRestAlone(t *testing.T) {
+	c := Shell(PowerShell, "Write-Output \u2013 '\u2013Recurse'", "", windowsEnv())
+	wo := find(c, "write-output")
+	if wo == nil || len(wo.Flags) != 0 || len(wo.Args) != 2 || wo.Args[1].Value != "\u2013Recurse" {
+		t.Errorf("a lone dash and a quoted one are arguments: %+v", wo)
+	}
+	for _, tc := range []struct{ code, prog, want string }{
+		{`. $profile`, ".", "exec:home"},
+		{`. $x`, ".", "exec:unknown"},
+		{`..\x.ps1`, "x", "exec:home"},
+	} {
+		c := Shell(PowerShell, tc.code, "", windowsEnv())
+		if cmd := find(c, tc.prog); cmd == nil || !slices.Equal(zones(cmd), []string{tc.want}) {
+			t.Errorf("%q: programs %v, paths %v", tc.code, progs(c), c.Paths)
+		}
+	}
+	if c := Shell(PowerShell, ".5 + 1", "", windowsEnv()); find(c, ".5") == nil {
+		t.Errorf(".5 + 1: programs %v", progs(c))
+	}
+	for _, dialect := range []string{PowerShell, Cmd, Bash} {
+		c := Shell(dialect, "powershell \u2013c \"Remove-Item -Recurse C:/Users/me\"", "", windowsEnv())
+		if find(c, "remove-item") == nil {
+			t.Errorf("%s: powershell \u2013c: programs %v", dialect, progs(c))
+		}
+	}
+}
+
 // TestCommonParameterAliases: -ea, -wa and the other common aliases take
 // their value, so the path still binds to -Path.
 func TestCommonParameterAliases(t *testing.T) {

@@ -248,7 +248,11 @@ func psLex(src string) (toks []psTok, ok bool) {
 			i = j
 			glued = false
 			continue
-		case c == '.' && !glued && i+1 < n && (src[i+1] == ' ' || src[i+1] == '\t'):
+		case c == '.' && !glued && i+1 < n && (src[i+1] == ' ' || src[i+1] == '\t' ||
+			psStatementStart(toks) && (strings.IndexByte(`($'"{`, src[i+1]) >= 0 || isSmartQuote(src[i+1:]))):
+			// The dot operator. At the start of a statement it needs no
+			// blank after it: .("Remove-Item") and .{...} run what follows.
+			// .\x, ./x, .. and .5 stay words.
 			add(psTok{kind: tOp, text: "."})
 			i++
 			glued = false
@@ -305,6 +309,32 @@ func isSmartDouble(s string) bool {
 }
 
 func isSmartQuote(s string) bool { return isSmartSingle(s) || isSmartDouble(s) }
+
+// isDash reports whether PowerShell takes a rune as "-": it takes the en
+// dash, the em dash and the horizontal bar wherever it takes "-", and text
+// pasted from documents and chat often carries them.
+func isDash(r rune) bool { return r == '-' || r == '–' || r == '—' || r == '―' }
+
+// psDashed writes a word's leading Unicode dash as "-", so the word reads
+// as the parameter PowerShell takes it for. Only the first rune is a
+// parameter's dash.
+func psDashed(s string) string {
+	if r, sz := utf8.DecodeRuneInString(s); r != '-' && isDash(r) {
+		return "-" + s[sz:]
+	}
+	return s
+}
+
+// psStatementStart reports whether the next token starts a statement: it
+// is the first, or follows a line end, ;, |, &&, || or &.
+func psStatementStart(toks []psTok) bool {
+	if len(toks) == 0 {
+		return true
+	}
+	last := toks[len(toks)-1]
+	return last.kind == tNL || last.kind == tOp &&
+		(last.text == ";" || last.text == "|" || last.text == "&&" || last.text == "||" || last.text == "&")
+}
 
 // psSingle reads a single-quoted string starting at i; ” is a quote.
 func psSingle(src string, i int) (end int, inner string, ok bool) {
@@ -580,16 +610,14 @@ func (p *psParser) assignment(v psTok, op string, rhs []psTok, in pipeIn) ([]*Co
 func (p *psParser) command(toks []psTok, in pipeIn) ([]*Command, *string, []Path) {
 	rc := &rawCmd{raw: psText(toks), pipeFrom: in.from, piped: in.piped, stdin: in.text, pipeRoots: in.roots}
 	i := 0
+	dot := false
 	if toks[0].kind == tOp && (toks[0].text == "&" || toks[0].text == ".") {
 		i = 1
 		if i < len(toks) && toks[i].kind == tBlock {
 			cmds := p.b.nested(PowerShell, toks[i].inner, p.st, false)
 			return cmds, nil, nil
 		}
-		if toks[0].text == "." && i < len(toks) {
-			// Dot-sourcing runs a script in this scope.
-			rc.words = append(rc.words, lit("."))
-		}
+		dot = toks[0].text == "."
 	}
 	// comma is set by a comma and taken by the next word: a, b is one
 	// argument, an array, and psFlags binds b where a went. A comma
@@ -646,6 +674,11 @@ func (p *psParser) command(toks []psTok, in pipeIn) ([]*Command, *string, []Path
 	}
 	if len(rc.words) == 0 {
 		return nil, nil, nil
+	}
+	if dot && psDotSourced(rc.words[0]) {
+		// Dot-sourcing runs a script in this scope. Otherwise . runs the
+		// command that follows it, as & does: . Remove-Item ... deletes.
+		rc.words = append([]word{lit(".")}, rc.words...)
 	}
 	// & $x, & (...) and & ("a" + "b") build the program's name.
 	if toks[0].kind == tOp && len(toks) > 1 && toks[1].kind != tWord && toks[1].kind != tStr {
@@ -734,6 +767,16 @@ func (p *psParser) command(toks []psTok, in pipeIn) ([]*Command, *string, []Path
 		}
 	}
 	return cmds, out, roots
+}
+
+// psDotSourced reports whether what follows the dot operator is a script
+// to dot-source rather than a command to run: a path, a file with a
+// script's extension, or a value only known at run time. Taking the last
+// for a script keeps . $x what it was, code to run that nothing can check.
+func psDotSourced(w word) bool {
+	v := strings.ToLower(w.value)
+	return w.dynamic || strings.ContainsAny(v, `\/`) ||
+		strings.HasSuffix(v, ".ps1") || strings.HasSuffix(v, ".psm1") || strings.HasSuffix(v, ".psd1")
 }
 
 // join appends a token written against the previous one to its word.
@@ -1028,14 +1071,17 @@ func (p *psParser) word(t psTok) word {
 	case tType:
 		return word{value: t.text, raw: t.text, dynamic: true, varEnd: -1}
 	}
-	// A bare word: backticks escape; a $ in it expands.
-	if strings.Contains(t.text, "$") {
-		w := p.expand(t.text)
+	// A bare word: backticks escape; a $ in it expands. A leading Unicode
+	// dash reads as "-"; raw keeps the word as written, for the rules
+	// that match it and for the evidence.
+	text := psDashed(t.text)
+	if strings.Contains(text, "$") {
+		w := p.expand(text)
 		w.raw = t.text
 		w.glob = hasGlob(w.value)
 		return w
 	}
-	v := unbacktick(t.text, false)
+	v := unbacktick(text, false)
 	return word{value: v, raw: t.text, prefix: v, glob: strings.ContainsAny(v, "*?[") && !strings.HasPrefix(v, "-"), varEnd: -1}
 }
 

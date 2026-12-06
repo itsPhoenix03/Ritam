@@ -623,13 +623,15 @@ var (
 )
 
 // psExeName resolves one powershell.exe or pwsh option word: written with
-// - or /, in full, as a documented short form (-ep, -wd), or as a prefix.
+// - (or an en dash, em dash or horizontal bar, which it takes as -) or /,
+// in full, as a documented short form (-ep, -wd), or as a prefix.
 // A prefix of several names is the first of them in psExeParams, as
 // Windows PowerShell 5.1 reads it: -co and -comm are -Command. The name is
 // cut at ':' in the word itself and only then lowered, so the value keeps
 // its case and is cut inside the word. ok is false for a word that is no
 // option.
 func psExeName(v string) (name, inline string, hasInline, ok bool) {
+	v = psDashed(v) // cmd and bash words have not been through psLex
 	if len(v) < 2 || v[0] != '-' && v[0] != '/' {
 		return "", "", false, false
 	}
