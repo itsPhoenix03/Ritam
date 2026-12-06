@@ -498,6 +498,8 @@ The tests use mock agents, a scripted fake agent that fails the way the real CLI
 
 On some Windows machines an Application Control policy intermittently blocks a freshly built test binary; if a package fails to run for that reason, run `go test ./...` again.
 
+Line endings are LF in every checkout (`.gitattributes`); run `gofmt -l .` before committing, and it should print nothing.
+
 ## Directory structure
 
 ```

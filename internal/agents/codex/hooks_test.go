@@ -171,7 +171,9 @@ func TestHookTrustIsNotBypassedWhenTheWorkspaceHasHooksOfItsOwn(t *testing.T) {
 }
 
 func TestTheHookCommandLineSurvivesTheShellAndTOML(t *testing.T) {
-	cmd := func(p string) ports.HookCommand { return ports.HookCommand{Program: p, Args: []string{"hook", "pretool"}} }
+	cmd := func(p string) ports.HookCommand {
+		return ports.HookCommand{Program: p, Args: []string{"hook", "pretool"}}
+	}
 	for _, tc := range []struct{ program, goos, want string }{
 		{`C:\tools\ritam.exe`, "windows", `C:\tools\ritam.exe hook pretool`},
 		{`C:\Program Files\ritam\ritam.exe`, "windows", `"C:\Program Files\ritam\ritam.exe" hook pretool`},

@@ -192,7 +192,7 @@ func TestLimitsCanOnlyBeRaised(t *testing.T) {
 func TestTheReasonForAPauseIsTheMostImportantLimitReached(t *testing.T) {
 	now := time.Now()
 	over := &domain.Task{
-		Limits: domain.TaskLimits{MaxTotalMessages: 10, MaxMessages: 5, MaxCostUSD: 1, MaxDuration: time.Minute},
+		Limits:       domain.TaskLimits{MaxTotalMessages: 10, MaxMessages: 5, MaxCostUSD: 1, MaxDuration: time.Minute},
 		MessageCount: 10, AgentMessages: 5, CostUSD: 1.5, CreatedAt: now, SegmentStart: now.Add(-time.Hour),
 	}
 	for _, want := range []string{domain.PauseReasonBudget, domain.PauseReasonMaxDuration, domain.PauseReasonMaxTotal, domain.PauseReasonMaxMessages} {
