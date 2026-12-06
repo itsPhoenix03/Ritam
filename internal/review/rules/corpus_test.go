@@ -87,7 +87,7 @@ func TestOrdinaryWorkRaisesNothing(t *testing.T) {
 	ps := []string{
 		"Get-ChildItem -Recurse src", "Get-Content README.md", "go test ./...", "git status",
 		"Select-String -Path *.go -Pattern TODO", "dotnet build", "npm test", "Test-Path go.mod",
-		`New-Item -ItemType Directory -Path build\opus\x -Force`, "Write-Output hello",
+		`New-Item -ItemType Directory -Path build\opus\x -Force`, "Write-Output hello", "Write-Output a,b",
 	}
 	wenv := exampleEnv("windows")
 	wenv.Build = `C:\Users\me\proj\build\opus`

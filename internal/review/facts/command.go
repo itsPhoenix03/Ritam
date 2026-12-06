@@ -39,6 +39,9 @@ type word struct {
 	from []string
 	// block is the code of a PowerShell script block { ... }.
 	block *string
+	// listNext says the word follows a comma in PowerShell: it is another
+	// item of the previous word's array, and binds where that word bound.
+	listNext bool
 }
 
 func lit(s string) word { return word{value: s, raw: s, prefix: s, varEnd: -1} }
@@ -674,6 +677,12 @@ func psFlags(prog string, args []word) parsed {
 		if a, ok := cl.aliases[n]; ok {
 			return a
 		}
+		// The common parameters' aliases name them exactly, as the cmdlet's
+		// own do: -ea is a prefix of none of them, so it was read as a
+		// switch, and its value bound to -Path in the path's place.
+		if a, ok := psCommonAliases[n]; ok {
+			return a
+		}
 		if slices.Contains(all, n) {
 			return n
 		}
@@ -691,23 +700,41 @@ func psFlags(prog string, args []word) parsed {
 	p := parsed{vals: map[string][]int{}}
 	var sub []string
 	nextPos := 0
+	// lastBound is the parameter the last word bound to, by name or by
+	// position, or "" if it bound to none: the items of an array after it
+	// bind there too.
+	lastBound := ""
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		v := a.value
-		if !a.quoted && strings.HasPrefix(v, "-") && len(v) > 1 && !isNumber(v) && !a.dynamic {
+		if a.listNext && lastBound != "" {
+			// a, b is one argument, an array: b binds where a did, and does
+			// not take the next positional parameter, which the word after
+			// the array takes. Native programs get each item as an argument
+			// of its own, so b is still a positional word.
+			p.vals[lastBound] = append(p.vals[lastBound], i)
+			p.pos = append(p.pos, i)
+			sub = append(sub, v)
+			continue
+		}
+		// After a comma comes a value, never a parameter name.
+		if !a.listNext && !a.quoted && strings.HasPrefix(v, "-") && len(v) > 1 && !isNumber(v) && !a.dynamic {
 			// Cut, then lower the name: lowering can change a string's
 			// length in bytes (Ⱥ is two, ⱥ three), so the value cut at the
 			// lowered name's length was cut out of range.
 			head, val, inline := strings.Cut(v, ":")
 			name := resolve(strings.ToLower(head))
 			f := Flag{Name: name}
+			lastBound = ""
 			if inline {
 				f.Value = val
 				p.vals[name] = append(p.vals[name], -1)
+				lastBound = name
 			} else if takes(name) && i+1 < len(args) {
 				i++
 				f.Value = args[i].value
 				p.vals[name] = append(p.vals[name], i)
+				lastBound = name
 			}
 			p.flags = append(p.flags, f)
 			continue
@@ -716,10 +743,12 @@ func psFlags(prog string, args []word) parsed {
 		for nextPos < len(cl.positional) && len(p.vals[cl.positional[nextPos]]) > 0 {
 			nextPos++
 		}
+		lastBound = ""
 		if nextPos < len(cl.positional) {
 			name := cl.positional[nextPos]
 			p.vals[name] = append(p.vals[name], i)
 			nextPos++
+			lastBound = name
 		}
 		p.pos = append(p.pos, i)
 		sub = append(sub, v)

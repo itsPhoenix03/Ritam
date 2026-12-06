@@ -591,6 +591,11 @@ func (p *psParser) command(toks []psTok, in pipeIn) ([]*Command, *string, []Path
 			rc.words = append(rc.words, lit("."))
 		}
 	}
+	// comma is set by a comma and taken by the next word: a, b is one
+	// argument, an array, and psFlags binds b where a went. A comma
+	// before the first argument or after the last is a syntax error
+	// PowerShell reports itself; a word it marks binds as a word of its own.
+	comma := false
 	for ; i < len(toks); i++ {
 		t := toks[i]
 		switch {
@@ -607,6 +612,7 @@ func (p *psParser) command(toks []psTok, in pipeIn) ([]*Command, *string, []Path
 				rc.redirs = append(rc.redirs, redirect{op: op, target: p.word(toks[i])})
 			}
 		case t.kind == tComma:
+			comma = true
 		case (t.kind == tParen || t.kind == tSub || t.kind == tVar || t.kind == tType) && i+1 < len(toks) &&
 			toks[i+1].kind == tMember && toks[i+1].glued:
 			// (New-Object Net.WebClient).DownloadString(...) as an argument:
@@ -620,6 +626,7 @@ func (p *psParser) command(toks []psTok, in pipeIn) ([]*Command, *string, []Path
 			}
 			w := p.exprWord(toks[i:j])
 			w.raw = psText(toks[i:j])
+			w.listNext, comma = comma, false
 			rc.words = append(rc.words, w)
 			i = j - 1
 		case t.kind == tMember && len(rc.words) > 0:
@@ -632,7 +639,9 @@ func (p *psParser) command(toks []psTok, in pipeIn) ([]*Command, *string, []Path
 			last := &rc.words[len(rc.words)-1]
 			p.join(last, w)
 		default:
-			rc.words = append(rc.words, p.word(t))
+			w := p.word(t)
+			w.listNext, comma = comma, false
+			rc.words = append(rc.words, w)
 		}
 	}
 	if len(rc.words) == 0 {

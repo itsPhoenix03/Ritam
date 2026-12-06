@@ -366,6 +366,14 @@ var psCommon = []string{"-verbose", "-debug", "-erroraction", "-warningaction", 
 var psCommonValues = []string{"-erroraction", "-warningaction", "-informationaction", "-errorvariable",
 	"-warningvariable", "-informationvariable", "-outvariable", "-outbuffer", "-pipelinevariable"}
 
+// psCommonAliases are the aliases of the common parameters, which every
+// cmdlet accepts (Windows PowerShell 5.1:
+// (Get-Command Remove-Item).Parameters[<name>].Aliases).
+var psCommonAliases = map[string]string{"-ea": "-erroraction", "-wa": "-warningaction",
+	"-infa": "-informationaction", "-ev": "-errorvariable", "-wv": "-warningvariable",
+	"-iv": "-informationvariable", "-ov": "-outvariable", "-ob": "-outbuffer", "-pv": "-pipelinevariable",
+	"-vb": "-verbose", "-db": "-debug", "-wi": "-whatif", "-cf": "-confirm"}
+
 var psCmdlets = map[string]psCmdlet{
 	"remove-item": {switches: []string{"-recurse", "-force"}, values: []string{"-path", "-literalpath", "-filter", "-include", "-exclude", "-credential", "-stream"},
 		aliases: map[string]string{"-r": "-recurse", "-lp": "-literalpath", "-pspath": "-literalpath"}, positional: []string{"-path"}},

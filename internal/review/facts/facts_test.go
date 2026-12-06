@@ -357,3 +357,56 @@ func TestAFlagNameThatGrowsWhenLoweredIsCutInPlace(t *testing.T) {
 		}
 	}
 }
+
+// TestPowerShellArraysBindToOneParameter: a, b is one argument, an array,
+// bound to the parameter the first item binds to.
+func TestPowerShellArraysBindToOneParameter(t *testing.T) {
+	for _, code := range []string{
+		`Remove-Item -Recurse -Force src,C:\Users\me`,
+		`Remove-Item -Recurse -Force -Path 'src','C:\Users\me'`,
+		`Remove-Item -Recurse -Force src, C:\Users\me`,
+		`Remove-Item -Recurse -Force -Path:src,C:\Users\me`,
+	} {
+		c := Shell(PowerShell, code, "", windowsEnv())
+		got := zones(find(c, "remove-item"))
+		if !slices.Contains(got, "delete:workspace") || !slices.Contains(got, "delete:home") {
+			t.Errorf("%q: %v", code, got)
+		}
+	}
+}
+
+// TestPowerShellArraysLeaveTheOtherArgumentsInPlace: with every item of an
+// array bound where its first item went, the argument after the array
+// binds where it should: b.txt was bound to -Destination and recorded as a
+// write. An array no path parameter takes records no path, and a .NET
+// call, whose arguments are split on commas on their own, keeps them.
+func TestPowerShellArraysLeaveTheOtherArgumentsInPlace(t *testing.T) {
+	c := Shell(PowerShell, `Copy-Item a.txt,b.txt -Destination C:\Users\me\x`, "", windowsEnv())
+	got := zones(find(c, "copy-item"))
+	slices.Sort(got)
+	if want := []string{"read:workspace", "read:workspace", "write:home"}; !slices.Equal(got, want) {
+		t.Errorf("Copy-Item: %v, want %v", got, want)
+	}
+	if c := Shell(PowerShell, "Write-Output a,b", "", windowsEnv()); len(c.Paths) != 0 || len(c.URLs) != 0 {
+		t.Errorf("Write-Output a,b: paths %v, URLs %v", c.Paths, c.URLs)
+	}
+	c = Shell(PowerShell, "[IO.File]::Delete('a'), 'x'", "", windowsEnv())
+	if cmd := find(c, "system.io.file::delete"); cmd == nil || len(cmd.Args) != 1 || cmd.Args[0].Value != "a" {
+		t.Errorf("the .NET call's arguments changed: %v", progs(c))
+	}
+}
+
+// TestCommonParameterAliases: -ea, -wa and the other common aliases take
+// their value, so the path still binds to -Path.
+func TestCommonParameterAliases(t *testing.T) {
+	for _, tc := range []struct{ code, prog, want string }{
+		{`Remove-Item -ea 0 -Recurse -Force C:\Users\me`, "remove-item", "delete:home"},
+		{`Remove-Item -wa SilentlyContinue C:\Users\me\x`, "remove-item", "delete:home"},
+		{`Get-Content -ea 0 C:\Users\me\.ssh\id_rsa`, "get-content", "read:home"},
+	} {
+		c := Shell(PowerShell, tc.code, "", windowsEnv())
+		if p := find(c, tc.prog); p == nil || !slices.Equal(zones(p), []string{tc.want}) {
+			t.Errorf("%q: paths %v", tc.code, c.Paths)
+		}
+	}
+}
