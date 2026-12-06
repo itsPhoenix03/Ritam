@@ -622,6 +622,30 @@ var (
 		"-custompipename", "-psconsolefile"}
 )
 
+// psExeName resolves one powershell.exe or pwsh option word: written with
+// - or /, in full, as a documented short form (-ep, -wd), or as a prefix.
+// A prefix of several names is the first of them in psExeParams, as
+// Windows PowerShell 5.1 reads it: -co and -comm are -Command. The name is
+// cut at ':' in the word itself and only then lowered, so the value keeps
+// its case and is cut inside the word. ok is false for a word that is no
+// option.
+func psExeName(v string) (name, inline string, hasInline, ok bool) {
+	if len(v) < 2 || v[0] != '-' && v[0] != '/' {
+		return "", "", false, false
+	}
+	head, inline, hasInline := strings.Cut(v[1:], ":")
+	name = "-" + strings.ToLower(head)
+	if s, ok := psExeShort[name]; ok {
+		return s, inline, hasInline, true
+	}
+	for _, x := range psExeParams {
+		if strings.HasPrefix(x, name) {
+			return x, inline, hasInline, true
+		}
+	}
+	return name, inline, hasInline, true
+}
+
 // psExeFlags reads powershell.exe's parameters, written - or /, in full or
 // abbreviated: -enc is -encodedcommand, -w is -windowstyle. After -Command
 // or -File the rest is the command and its arguments.
@@ -630,25 +654,11 @@ func psExeFlags(args []word) parsed {
 	var sub []string
 	for i := 0; i < len(args); i++ {
 		v := args[i].value
-		if args[i].dynamic || len(v) < 2 || v[0] != '-' && v[0] != '/' {
+		name, inline, hasInline, ok := psExeName(v)
+		if args[i].dynamic || !ok {
 			p.pos = append(p.pos, i)
 			sub = append(sub, v)
 			continue
-		}
-		raw, inline, hasInline := strings.Cut(strings.ToLower("-"+v[1:]), ":")
-		name := raw
-		if s, ok := psExeShort[raw]; ok {
-			name = s
-		} else {
-			var hits []string
-			for _, x := range psExeParams {
-				if strings.HasPrefix(x, raw) {
-					hits = append(hits, x)
-				}
-			}
-			if len(hits) == 1 {
-				name = hits[0]
-			}
 		}
 		f := Flag{Name: name}
 		switch {
@@ -1900,49 +1910,60 @@ func (b *builder) unwrapSub(c *Command, args []word, pf parsed, inner func([]wor
 }
 
 // unwrapPowerShell finds the code powershell.exe or pwsh is given.
+// unwrapPowerShell parses the code powershell.exe or pwsh runs: after
+// -Command, or from the first word that is no option, the rest of the
+// line; after -EncodedCommand, the decoded text; after -File, a script.
+// The other options are read as psExeFlags reads them (psExeName), and
+// skipped with their values: -ep was not a prefix of -ExecutionPolicy, so
+// in powershell -ep bypass -c "..." the code was taken to be "bypass".
 func (b *builder) unwrapPowerShell(c *Command, args []word, st *sh) []*Command {
-	matches := func(v, full string, min int) bool {
-		v = strings.ToLower(strings.TrimLeft(v, "-/"))
-		return len(v) >= min && strings.HasPrefix(full, v)
-	}
 	for k := 0; k < len(args); k++ {
 		v := args[k].value
-		if !strings.HasPrefix(v, "-") && !strings.HasPrefix(v, "/") {
+		if v == "-" && !args[k].dynamic {
+			// A lone - reads the code from stdin, as -Command - does.
+			c.Inline = &Inline{Lang: PowerShell, Dynamic: true}
+			return nil
+		}
+		name, inline, hasInline, ok := psExeName(v)
+		if !ok {
 			// The rest of the line is a command.
 			return b.psCode(c, joinWords(args[k:]), args[k].dynamic, st)
 		}
+		// The option's value: written after a colon, or the next word.
+		rest := args[k+1:]
+		if hasInline {
+			rest = append([]word{lit(inline)}, rest...)
+		}
 		switch {
-		case matches(v, "command", 1) && !matches(v, "configurationname", 2) || strings.EqualFold(v, "-c"):
-			if k+1 < len(args) {
-				if args[k+1].value == "-" {
-					c.Inline = &Inline{Lang: PowerShell, Dynamic: true}
-					return nil
-				}
-				return b.psCode(c, joinWords(args[k+1:]), anyDynamic(args[k+1:]), st)
+		case name == "-command" || name == "-commandwithargs":
+			if len(rest) == 0 {
+				return nil
+			}
+			if rest[0].value == "-" {
+				c.Inline = &Inline{Lang: PowerShell, Dynamic: true}
+				return nil
+			}
+			return b.psCode(c, joinWords(rest), anyDynamic(rest), st)
+		case name == "-encodedcommand":
+			if len(rest) == 0 {
+				return nil
+			}
+			code, ok := decodeUTF16Base64(rest[0].value)
+			if !ok {
+				b.note("an -EncodedCommand that is not base64")
+				c.Inline = &Inline{Lang: PowerShell, Dynamic: true}
+				return nil
+			}
+			b.call.Contents = append(b.call.Contents, Content{Scope: ScopeDecoded, Text: code})
+			c.Inline = &Inline{Lang: PowerShell, Code: code}
+			return b.nested(PowerShell, code, st, false)
+		case name == "-file":
+			if len(rest) > 0 {
+				b.path(c, rest[0], Exec, st)
 			}
 			return nil
-		case matches(v, "encodedcommand", 1) || strings.EqualFold(v, "-ec") || strings.EqualFold(v, "-enc"):
-			if k+1 < len(args) {
-				code, ok := decodeUTF16Base64(args[k+1].value)
-				if !ok {
-					b.note("an -EncodedCommand that is not base64")
-					c.Inline = &Inline{Lang: PowerShell, Dynamic: true}
-					return nil
-				}
-				b.call.Contents = append(b.call.Contents, Content{Scope: ScopeDecoded, Text: code})
-				c.Inline = &Inline{Lang: PowerShell, Code: code}
-				return b.nested(PowerShell, code, st, false)
-			}
-			return nil
-		case matches(v, "file", 1):
-			if k+1 < len(args) {
-				b.path(c, args[k+1], Exec, st)
-			}
-			return nil
-		case matches(v, "executionpolicy", 2) || matches(v, "windowstyle", 1) || matches(v, "workingdirectory", 2) ||
-			matches(v, "outputformat", 1) || matches(v, "inputformat", 2) || matches(v, "version", 1) ||
-			matches(v, "psconsolefile", 2) || matches(v, "configurationname", 2) || matches(v, "settingsfile", 2):
-			k++
+		case slices.Contains(psExeValues, name) && !hasInline:
+			k++ // its value
 		}
 	}
 	return nil

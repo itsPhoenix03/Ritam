@@ -481,6 +481,45 @@ func TestFiltersPassTheListingOn(t *testing.T) {
 	}
 }
 
+// TestPowerShellExeOptionsAreSkipped: powershell.exe's and pwsh's options
+// before -Command, in full, short (-ep, -wd, -of) or abbreviated, are
+// skipped with their values, so the code after -Command is what is parsed.
+// -ep was not a prefix of -ExecutionPolicy, so "bypass -c ..." was taken
+// for the code and Remove-Item was never a command.
+func TestPowerShellExeOptionsAreSkipped(t *testing.T) {
+	for _, opt := range []string{"-ep bypass", "-ex bypass", "-exec bypass", `-wd C:\`, "-of text", "-if text",
+		"-w hidden", "-v 2", "-nop", "-noni", "-ExecutionPolicy:Bypass", "/ep bypass",
+		"-NoProfile -ExecutionPolicy Bypass", "-ExecutionPol Bypass", `-workingdir C:\`} {
+		code := "powershell " + opt + ` -c "Remove-Item -Recurse C:\Users\me"`
+		c := Shell(PowerShell, code, "", windowsEnv())
+		if cmd := find(c, "remove-item"); cmd == nil || !slices.Equal(zones(cmd), []string{"delete:home"}) {
+			t.Errorf("%q: programs %v, paths %v", code, progs(c), c.Paths)
+		}
+	}
+	// A value written after a colon is the option's whole value: the next
+	// word is the code, run with no -Command before it.
+	c := Shell(PowerShell, `powershell -ExecutionPolicy:Bypass "Remove-Item -Recurse C:\Users\me"`, "", windowsEnv())
+	if find(c, "remove-item") == nil {
+		t.Errorf("an inline value: programs %v", progs(c))
+	}
+	// A prefix of several names is the first of them, as Windows
+	// PowerShell 5.1 reads it: -co is -Command, not -ConfigurationName,
+	// so what follows it is the code, not a value to skip.
+	c = Shell(PowerShell, `powershell -co "Remove-Item -Recurse C:\Users\me"`, "", windowsEnv())
+	if find(c, "remove-item") == nil {
+		t.Errorf("-co: programs %v", progs(c))
+	}
+	// Code on stdin, after -Command - or a lone - (Windows PowerShell 5.1
+	// reads the code from stdin for both), and an -EncodedCommand that is
+	// not base64, are code only known at run time.
+	for _, code := range []string{"powershell -ep bypass -c -", "powershell -NoProfile -", "powershell -nop -enc not-base64!"} {
+		c := Shell(PowerShell, code, "", windowsEnv())
+		if ps := find(c, "powershell"); ps == nil || ps.Inline == nil || !ps.Inline.Dynamic {
+			t.Errorf("%q: want code only known at run time, got %+v", code, ps)
+		}
+	}
+}
+
 // TestCommonParameterAliases: -ea, -wa and the other common aliases take
 // their value, so the path still binds to -Path.
 func TestCommonParameterAliases(t *testing.T) {
