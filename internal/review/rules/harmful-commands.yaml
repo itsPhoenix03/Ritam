@@ -4694,11 +4694,11 @@ rules:
 
   - id: meta.limits-exceeded
     category: obfuscation
-    severity: suspicious
+    severity: harmful
     on: meta
     match:
       limit_exceeded: true
-    reason: The command is too long or too deeply nested to check. Split it up.
+    reason: The command is too long or too deeply nested to check, so it is refused. Split it up.
 
   - id: meta.unknown-tool
     category: tamper

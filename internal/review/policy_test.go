@@ -240,3 +240,38 @@ func TestAPanicInTheReviewIsRefusedAndRecorded(t *testing.T) {
 		t.Errorf("reports: %+v", reports)
 	}
 }
+
+// TestACallTooLargeToCheckIsRefused: past a parse limit the call is
+// refused, not put to the human. The rest of the input is never parsed,
+// so whatever follows the padding produced no finding, and the human was
+// asked about a summary clipped to "true; true; ...": an approval ran the
+// hidden command.
+func TestACallTooLargeToCheckIsRefused(t *testing.T) {
+	asker := &fakeAsker{answer: Answer{Allow: true}}
+	r := newPolicyRig(t, Settings{}, asker)
+	code, msg := r.run(t, "Bash", bash(strings.Repeat("true; ", 2001)+"rm -rf ~"))
+	if code != blockExit || !strings.Contains(msg, "meta.limits-exceeded") {
+		t.Fatalf("exit %d: %s", code, msg)
+	}
+	if len(asker.asked) != 0 {
+		t.Errorf("the human was asked: %+v", asker.asked)
+	}
+	if c := r.last(); c.Decision != Deny || c.Severity != "harmful" {
+		t.Errorf("record: %+v", c)
+	}
+}
+
+// TestAShellCallOverTheParserSizeIsRefused: 300 KiB of shell code is under
+// the server's MaxPayload but over the 256 KiB the parser reads, so the
+// end of it is never checked. It is refused, and the human is not asked.
+func TestAShellCallOverTheParserSizeIsRefused(t *testing.T) {
+	asker := &fakeAsker{answer: Answer{Allow: true}}
+	r := newPolicyRig(t, Settings{}, asker)
+	code, msg := r.run(t, "Bash", bash("echo "+strings.Repeat("a", 300<<10)+"; rm -rf ~"))
+	if code != blockExit || !strings.Contains(msg, "meta.limits-exceeded") {
+		t.Fatalf("exit %d: %.300s", code, msg)
+	}
+	if len(asker.asked) != 0 {
+		t.Errorf("the human was asked: %d questions", len(asker.asked))
+	}
+}

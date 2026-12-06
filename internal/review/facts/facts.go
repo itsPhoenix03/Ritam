@@ -12,8 +12,9 @@
 // rather than guessed.
 //
 // The parser fails closed: what it cannot parse, or that is too large or
-// too deeply nested to parse, is reported in Meta, and the rules treat that
-// as suspicious. It never decides that a call is harmless.
+// too deeply nested to parse, is reported in Meta. The rules ask about a
+// call that would not parse, and refuse one past the limits, since the rest
+// of it was never read. The parser never decides that a call is harmless.
 //
 // The design follows command-parsing.md in the review plan.
 package facts

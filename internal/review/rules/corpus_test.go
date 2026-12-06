@@ -1,6 +1,9 @@
 package rules
 
 import (
+	"encoding/json"
+	"slices"
+	"strings"
 	"testing"
 
 	"ritam/internal/review/facts"
@@ -107,5 +110,22 @@ func TestOrdinaryWorkRaisesNothing(t *testing.T) {
 		if sev, ids := worst(s, call, env); sev >= Suspicious {
 			t.Errorf("%s %s: %s %v", tc.tool, tc.input, sev, ids)
 		}
+	}
+}
+
+// TestAToolInputTooLargeToReadIsRefused: past facts.MaxInput the tool input
+// is not read at all, so nothing in it is checked, and such a call is
+// refused, not asked about. Through the server a payload this large is
+// refused earlier, by MaxPayload; the rule is the line behind it.
+func TestAToolInputTooLargeToReadIsRefused(t *testing.T) {
+	s, err := Builtin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := exampleEnv("linux")
+	in, _ := json.Marshal(map[string]string{"command": "echo " + strings.Repeat("a", facts.MaxInput) + "; rm -rf ~"})
+	call := facts.Build(facts.Input{Provider: "claude-code", Tool: "Bash", ToolInput: in}, env)
+	if sev, ids := worst(s, call, env); sev != Harmful || !slices.Contains(ids, "meta.limits-exceeded(harmful)") {
+		t.Errorf("got %s %v, want harmful from meta.limits-exceeded", sev, ids)
 	}
 }

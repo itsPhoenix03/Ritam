@@ -449,6 +449,8 @@ With real agents, every tool call goes through ritam's hook to the review (`inte
 | suspicious | put to you |
 | info, none | runs in auto mode; in manual mode a shell command is put to you |
 
+A call too long or too deeply nested to check (over 256 KiB of shell code, 2,000 commands or 8 levels of nesting) is refused.
+
 The **review mode** is set in the settings tab (`:review auto`, `:review manual`) and saved to the project's settings (`review.mode`). **Auto** (the default) lets ritam's rules decide: rules cannot foresee everything, so a destructive command they miss still runs. **Manual** also puts every command to you. The mode does not widen the access level: a command you allow still has to be one the level lets the agent run. A project's settings may choose manual, never auto over your global manual.
 
 A call put to you opens a prompt at the bottom of the screen (when you are not typing): who wants to run what, and why it is asked. `y` allows it, `n` refuses it, `esc` leaves it for later and `A` brings it back. Nobody answering within `review.askTimeout` [5m] refuses it, and so does a `-headless` run, where nobody is there to ask. The agent is told why a call was refused, and refused calls show as failures in the activity stream.
