@@ -500,6 +500,8 @@ On some Windows machines an Application Control policy intermittently blocks a f
 
 Line endings are LF in every checkout (`.gitattributes`); run `gofmt -l .` before committing, and it should print nothing.
 
+CI (`.github/workflows/ci.yml`) builds, vets and runs the tests on Windows and Linux for every push to `main` or `dev` and every pull request. On Linux it also runs the tests under the race detector, `gofmt -l`, `go mod tidy -diff` and `govulncheck`. Live tests (`TestLive…`) need `RITAM_LIVE=1`, which CI never sets. The race detector needs cgo, so on Windows it runs only with a C compiler on `PATH` (for example MSYS2's `mingw-w64-ucrt-x86_64-gcc`): `go test -race ./...`.
+
 ## Directory structure
 
 ```

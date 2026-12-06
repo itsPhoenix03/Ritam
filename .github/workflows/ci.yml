@@ -1,0 +1,49 @@
+# Build, vet and test every push and pull request on Windows (ritam's
+# first platform) and Linux, where the race detector and the tidy,
+# format and vulnerability checks also run.
+name: ci
+on:
+  push:
+    branches: [main, dev]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Build
+        run: go build ./...
+      - name: Vet
+        run: go vet ./...
+      - name: Test
+        # Live tests (TestLive...) start the real CLIs and need RITAM_LIVE=1,
+        # which CI never sets: they are skipped, and no secrets are needed.
+        run: go test -count=1 ./...
+      - name: Race detector
+        if: runner.os == 'Linux'
+        # Non-blocking until the first run's races are triaged (HYG-08). The
+        # race detector needs cgo, which the Windows machines ritam is
+        # developed on lack, so this is the only place it runs.
+        continue-on-error: true
+        run: go test -race -count=1 ./...
+      - name: Formatting
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then echo "$unformatted"; exit 1; fi
+      - name: Module tidiness
+        if: runner.os == 'Linux'
+        run: go mod tidy -diff
+      - name: Known vulnerabilities
+        if: runner.os == 'Linux'
+        run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
