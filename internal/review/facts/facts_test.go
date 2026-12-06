@@ -586,3 +586,139 @@ func TestCommonParameterAliases(t *testing.T) {
 		}
 	}
 }
+
+// TestCmdNamesAndDelimiters: cmd ends a command name at "/" and separates
+// a built-in's arguments with "," ";" "=" as well as blanks.
+func TestCmdNamesAndDelimiters(t *testing.T) {
+	for _, code := range []string{
+		`rd/s/q C:\Users\me`, `rd,/s,/q,C:\Users\me`, `rd;/s /q C:\Users\me`, `rd /s /q,C:\Users\me`,
+		`cmd/c rd /s /q C:\Users\me`, `cmd /c"rd /s /q C:\Users\me"`, `cmd /crd /s /q C:\Users\me`,
+	} {
+		c := Shell(Cmd, code, "", windowsEnv())
+		rd := find(c, "rd")
+		if rd == nil || !slices.Contains(zones(rd), "delete:home") ||
+			!slices.ContainsFunc(rd.Flags, func(f Flag) bool { return f.Name == "/s" }) {
+			t.Errorf("%q: programs %v, paths %v", code, progs(c), c.Paths)
+		}
+	}
+}
+
+// TestCmdNamesEndWhereCmdEndsThem: the other spellings that cmd.exe runs,
+// each checked on Windows 11 with echo in place of rd. cmd drops leading
+// delimiters, a caret does not keep a delimiter from ending a name, a
+// quoted name ends at its closing quote, and a relative path with a "\"
+// ends at a "/". call, if and for run a command that is read the same
+// way. cmd.exe reads /c glued to its other switches, and Start-Process
+// and bash hand it the switch and the code in one string.
+func TestCmdNamesEndWhereCmdEndsThem(t *testing.T) {
+	for _, tc := range []struct{ dialect, code string }{
+		{Cmd, `;rd /s /q C:\Users\me`},
+		{Cmd, `, ;rd /s /q C:\Users\me`},
+		{Cmd, `rd=/s=/q=C:\Users\me`},
+		{Cmd, `rd /s /q^,C:\Users\me`},
+		{Cmd, `cmd^/c rd /s /q C:\Users\me`},
+		{Cmd, `cmd^,/c rd /s /q C:\Users\me`},
+		{Cmd, `cmd.exe/c rd /s /q C:\Users\me`},
+		{Cmd, `"cmd"/c rd /s /q C:\Users\me`},
+		{Cmd, `"C:\Windows\System32\cmd.exe"/c rd /s /q C:\Users\me`},
+		{Cmd, `..\..\..\Windows\System32\cmd.exe/c rd /s /q C:\Users\me`},
+		{Cmd, `cmd /d/c rd /s /q C:\Users\me`},
+		{Cmd, `cmd /e:on/c rd /s /q C:\Users\me`},
+		{Cmd, `cmd /rrd /s /q C:\Users\me`},
+		{Cmd, `call rd/s/q C:\Users\me`},
+		{Cmd, `if exist C:\Users\me rd/s/q C:\Users\me`},
+		{Cmd, `for %f in (x) do rd/s/q C:\Users\me`},
+		{PowerShell, `Start-Process cmd -ArgumentList '/crd /s /q C:\Users\me'`},
+		{PowerShell, `Start-Process cmd -ArgumentList '/d /c rd /s /q C:\Users\me'`},
+		{Bash, `cmd "/c rd /s /q C:/Users/me"`},
+	} {
+		c := Shell(tc.dialect, tc.code, "", windowsEnv())
+		rd := find(c, "rd")
+		if rd == nil || !slices.Contains(zones(rd), "delete:home") ||
+			!slices.ContainsFunc(rd.Flags, func(f Flag) bool { return f.Name == "/s" }) {
+			t.Errorf("%s %q: programs %v, paths %v", tc.dialect, tc.code, progs(c), c.Paths)
+		}
+	}
+	// A name that starts with a quote ends at its closing quote, even when
+	// the word ends the way a batch file's name does.
+	if c := Shell(Cmd, `"cmd"/cbuild.bat`, "", windowsEnv()); find(c, "build") == nil {
+		t.Errorf(`"cmd"/cbuild.bat: programs %v`, progs(c))
+	}
+	// A name only known at run time might be a built-in, so its arguments
+	// are split as a built-in's are, and the folder stays a path. The name
+	// is not split inside the value.
+	c := Shell(Cmd, `%X:~0,2% /s /q,C:\Users\me`, "", windowsEnv())
+	i := slices.IndexFunc(c.Commands, func(cmd *Command) bool { return cmd.ProgramRaw == "%X:~0,2%" })
+	if i < 0 || !slices.ContainsFunc(c.Commands[i].Paths, func(p Path) bool { return p.Path == "C:/Users/me" }) {
+		t.Errorf("%%X:~0,2%% /s /q,C:\\Users\\me: programs %v, paths %v", progs(c), c.Paths)
+	}
+}
+
+// TestCmdDelimitersLeaveTheRestAlone: set, echo, cd, pushd, start and
+// programs outside cmd keep "," ";" and "=" in their arguments, as cmd.exe
+// does. A name that cmd runs whole as a path keeps its "/": one with a
+// drive, one that starts with . or .., and a batch file.
+func TestCmdDelimitersLeaveTheRestAlone(t *testing.T) {
+	c := Shell(Cmd, "set X=a,b\necho %X%", "", windowsEnv())
+	if e := find(c, "echo"); e == nil || len(e.Args) != 1 || e.Args[0].Value != "a,b" {
+		t.Errorf("set X=a,b, then echo %%X%%: %+v", e)
+	}
+	c = Shell(Cmd, `echo a,b > out.txt`, "", windowsEnv())
+	if e := find(c, "echo"); e == nil || len(e.Args) != 1 || e.Args[0].Value != "a,b" ||
+		!slices.Equal(zones(e), []string{"write:workspace"}) {
+		t.Errorf("echo a,b > out.txt: %+v", e)
+	}
+	c = Shell(Cmd, `if exist a.txt del a.txt`, "", windowsEnv())
+	if d := find(c, "del"); d == nil || !slices.Equal(zones(d), []string{"delete:workspace"}) {
+		t.Errorf("if exist a.txt del a.txt: %v", c.Paths)
+	}
+	// Quoted text and a value only known at run time are not split.
+	c = Shell(Cmd, `del "a,b.txt"`, "", windowsEnv())
+	if d := find(c, "del"); d == nil || len(d.Paths) != 1 || !strings.HasSuffix(d.Paths[0].Path, "/proj/a,b.txt") {
+		t.Errorf(`del "a,b.txt": %v`, c.Paths)
+	}
+	c = Shell(Cmd, `rd /s /q %X:~0,5%`, "", windowsEnv())
+	if rd := find(c, "rd"); rd == nil || len(rd.Paths) != 1 || !rd.Paths[0].Dynamic {
+		t.Errorf("rd /s /q %%X:~0,5%%: %v", c.Paths)
+	}
+	for _, tc := range []struct{ code, prog, dir string }{
+		{`C:/tools/x.exe /q`, "x", "C:/tools"},
+		{`"C:/tools/x,y.exe" /q`, "x,y", "C:/tools"},
+		{`./build.bat`, "build", "."},
+		{`./gradlew build`, "gradlew", "."},
+		{`../x.bat a`, "x", ".."},
+		{`tools/x.bat a`, "x", "tools"},
+		{`tools/x.exe /q`, "tools", ""},
+	} {
+		c := Shell(Cmd, tc.code, "", windowsEnv())
+		if p := find(c, tc.prog); p == nil || p.ProgramPath != tc.dir {
+			t.Errorf("%q: programs %v, paths %v", tc.code, progs(c), c.Paths)
+		}
+	}
+	for _, tc := range []struct {
+		code, prog string
+		args       []string
+	}{
+		{`x.exe a,b c;d e=f`, "x", []string{"a,b", "c;d", "e=f"}},
+		{`start "" x.exe a,b`, "x", []string{"a,b"}},
+		{`start /b,x.exe`, "start", []string{"/b,x.exe"}},
+	} {
+		c := Shell(Cmd, tc.code, "", windowsEnv())
+		p := find(c, tc.prog)
+		var args []string
+		if p != nil {
+			for _, a := range p.Args {
+				args = append(args, a.Value)
+			}
+		}
+		if !slices.Equal(args, tc.args) {
+			t.Errorf("%q: %s has arguments %q, want %q", tc.code, tc.prog, args, tc.args)
+		}
+	}
+	for _, code := range []string{`cd z,3 & del a.txt`, `pushd z,3 & del a.txt`} {
+		c := Shell(Cmd, code, "", windowsEnv())
+		if d := find(c, "del"); d == nil || len(d.Paths) != 1 || !strings.HasSuffix(d.Paths[0].Path, "/proj/z,3/a.txt") {
+			t.Errorf("%q: the folder is z,3: %v", code, c.Paths)
+		}
+	}
+}

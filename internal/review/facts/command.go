@@ -1681,16 +1681,20 @@ func (b *builder) unwrap(c *Command, rc *rawCmd, args []word, pf parsed, st *sh,
 		return b.unwrapSub(c, args, pf, inner)
 	case wrapCmdC:
 		for k, a := range args {
-			v := strings.ToLower(a.value)
-			if v == "/c" || v == "/k" || v == "/r" || strings.HasPrefix(v, "/c ") {
-				var parts []string
-				for _, w := range args[k+1:] {
-					parts = append(parts, w.value)
-				}
-				code := strings.Join(parts, " ")
-				c.Inline = &Inline{Lang: Cmd, Code: code}
-				return b.nested(Cmd, code, st, false)
+			glued, ok := cmdSwitchCode(a.value)
+			if !ok {
+				continue
 			}
+			var parts []string
+			if glued != "" {
+				parts = append(parts, glued)
+			}
+			for _, w := range args[k+1:] {
+				parts = append(parts, w.value)
+			}
+			code := strings.Join(parts, " ")
+			c.Inline = &Inline{Lang: Cmd, Code: code}
+			return b.nested(Cmd, code, st, false)
 		}
 	case wrapStart:
 		if st.dialect == PowerShell {
@@ -2047,6 +2051,49 @@ func (b *builder) unwrapRemote(c *Command, args []word, pf parsed, st *sh) []*Co
 	return nil
 }
 
+// cmdSwitchCode finds the code of cmd /c, /k or /r in one word. cmd.exe
+// takes the code glued to the switch (/crd, /c"rd ...") and the switch
+// glued to its other switches (/d/c, /e:on/c), and runs a "/" after the
+// switch as part of the code (cmd /c/x runs /x). Git Bash users write //c
+// so that MSYS does not take /c for a path; cmd.exe itself does not read
+// //c as /c, so taking it as code errs toward checking it.
+func cmdSwitchCode(v string) (code string, ok bool) {
+	if !strings.HasPrefix(v, "/") {
+		return "", false
+	}
+	for i := 0; i+1 < len(v) && v[i] != ' ' && v[i] != '\t'; i++ {
+		if v[i] != '/' {
+			continue
+		}
+		switch v[i+1] {
+		case 'c', 'C', 'k', 'K', 'r', 'R':
+			return strings.TrimLeft(v[i+2:], " \t"), true
+		}
+	}
+	return "", false
+}
+
+// cmdLineCode finds the code in a command line handed to cmd.exe as one
+// string: what follows its /c, /k or /r, wherever that switch is. A line
+// with no such switch is read as code, which errs toward checking it.
+func cmdLineCode(line string) string {
+	rest := line
+	for {
+		rest = strings.TrimLeft(rest, " \t")
+		if rest == "" {
+			return line
+		}
+		end := strings.IndexAny(rest, " \t")
+		if end < 0 {
+			end = len(rest)
+		}
+		if glued, ok := cmdSwitchCode(rest[:end]); ok {
+			return strings.TrimSpace(glued + rest[end:])
+		}
+		rest = rest[end:]
+	}
+}
+
 func (b *builder) unwrapStartProcess(c *Command, args []word, pf parsed, st *sh, inner func([]word) []*Command) []*Command {
 	i, ok := pf.value("-filepath")
 	if !ok || i < 0 {
@@ -2065,11 +2112,7 @@ func (b *builder) unwrapStartProcess(c *Command, args []word, pf parsed, st *sh,
 	case shells[prog]:
 		return append(inner(words), b.nested(Bash, line, st, false)...)
 	case prog == "cmd":
-		code := line
-		if l := strings.ToLower(code); strings.HasPrefix(l, "/c ") || strings.HasPrefix(l, "/k ") {
-			code = code[3:]
-		}
-		return append(inner(words), b.nested(Cmd, code, st, false)...)
+		return append(inner(words), b.nested(Cmd, cmdLineCode(line), st, false)...)
 	case prog == "powershell" || prog == "pwsh":
 		return b.nested(PowerShell, args[i].value+" "+line, st, false)
 	}

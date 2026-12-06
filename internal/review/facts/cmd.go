@@ -216,8 +216,10 @@ func cmdMatch(s string, i int) int {
 }
 
 // cmdTokens splits a command on blanks, keeping quoted text together and
-// taking redirections apart.
-func (p *cmdParser) cmdTokens(s string) (words []word, redirs []redirect) {
+// taking redirections apart. The tokens come back as written, so that
+// cmdName and cmdWords can split them where cmd.exe does before their
+// quotes and carets are taken off.
+func (p *cmdParser) cmdTokens(s string) (args []string, redirs []redirect) {
 	var toks []string
 	var cur strings.Builder
 	inQ := false
@@ -275,9 +277,154 @@ func (p *cmdParser) cmdTokens(s string) (words []word, redirs []redirect) {
 			}
 			continue
 		}
+		args = append(args, t)
+	}
+	return args, redirs
+}
+
+// cmdName splits a command's name off its first token where cmd.exe ends
+// it, after dropping the "," ";" and "=" that cmd skips before a command
+// (;rd is rd).
+func cmdName(toks []string) []string {
+	for len(toks) > 0 {
+		t := strings.TrimLeft(toks[0], ",;=")
+		if t == "" {
+			toks = toks[1:]
+			continue
+		}
+		out := []string{t}
+		if name, rest := cmdSplitName(t); rest != "" {
+			out = []string{name, rest}
+		}
+		return append(out, toks[1:]...)
+	}
+	return nil
+}
+
+// cmdSplitName finds where cmd.exe ends a command name: at "," ";" or "=",
+// and at "/" (rd/s/q, cmd/c), also when a caret escapes the character,
+// since cmd takes the carets off before it reads the name. A name that
+// starts with a quote ends at its closing quote ("C:\x\cmd.exe"/c), but
+// C:"\x\cmd.exe"/c is a path, as checked on Windows 11. Inside quotes,
+// and inside a value only known at run time, nothing ends it. A "/" does
+// not end a name that cmd runs whole as a path (cmdRunsWhole). rest keeps
+// the "/", which starts a switch, and drops the other delimiters.
+func cmdSplitName(t string) (name, rest string) {
+	closed := -1 // the closing quote of a name that starts with one
+	if strings.HasPrefix(t, `"`) {
+		if j := strings.IndexByte(t[1:], '"'); j >= 0 {
+			closed = j + 1
+		}
+	}
+	inQ := false
+	for i := 0; i < len(t); i++ {
+		c := t[i]
+		switch {
+		case c == cmdMark[0]:
+			end := strings.IndexByte(t[i+1:], cmdMark[0])
+			if end < 0 {
+				return t, ""
+			}
+			i += end + 1
+			continue
+		case c == '"':
+			inQ = !inQ
+			continue
+		case inQ:
+			continue
+		}
+		d, n := c, 1
+		if c == '^' && i+1 < len(t) {
+			d, n = t[i+1], 2
+		}
+		switch {
+		case i == 0:
+		case d == ',' || d == ';' || d == '=':
+			return t[:i], t[i+n:]
+		case d == '/' && (i-1 == closed || !cmdRunsWhole(t[:i], t)):
+			return t[:i], t[i+n-1:]
+		}
+		i += n - 1
+	}
+	return t, ""
+}
+
+// cmdRunsWhole reports whether cmd.exe runs a first word with a "/" after
+// head as one path, as checked on Windows 11: a path with a drive
+// (C:/tools/x.exe; with a "/" glued to a file's name it fails rather than
+// run anything), one that starts with . or .. (./build.bat), and a batch
+// file (tools/x.bat). Any other "/" ends the name: rd/s/q, cmd/c, a
+// relative path with a "\" (..\cmd.exe/c), and tools/x.exe, which cmd
+// reads as the program tools with the switch /x.exe.
+func cmdRunsWhole(head, word string) bool {
+	if len(head) >= 2 && head[1] == ':' || strings.Trim(head, ".") == "" {
+		return true
+	}
+	l := strings.ToLower(word)
+	return strings.HasSuffix(l, ".bat") || strings.HasSuffix(l, ".cmd")
+}
+
+// cmdBuiltinArgs are the built-in commands that also separate their
+// arguments with "," ";" and "=" (rd /s /q,C:\x is rd /s /q C:\x), as
+// checked on Windows 11. cd, chdir and pushd take the rest of the line as
+// one folder and start hands its arguments on, so they keep them, as do
+// set, echo, if and for, which give "=" a meaning, and every program
+// outside cmd, which reads its own command line.
+var cmdBuiltinArgs = map[string]bool{"rd": true, "rmdir": true, "del": true, "erase": true, "md": true,
+	"mkdir": true, "copy": true, "move": true, "ren": true, "rename": true, "type": true, "dir": true}
+
+// cmdWords turns a command's tokens, its name split off by cmdName, into
+// words. A built-in's arguments are split at "," ";" and "=" first, and
+// so are those of a name only known at run time, which might be one.
+func (p *cmdParser) cmdWords(toks []string) []word {
+	if len(toks) > 1 {
+		if n := p.word(toks[0]); n.dynamic || cmdBuiltinArgs[strings.ToLower(n.value)] {
+			toks = cmdSplitArgs(toks)
+		}
+	}
+	words := make([]word, 0, len(toks))
+	for _, t := range toks {
 		words = append(words, p.word(t))
 	}
-	return words, redirs
+	return words
+}
+
+// cmdSplitArgs splits the arguments after the name at "," ";" and "=",
+// also when a caret escapes the character, and drops empty pieces. Quoted
+// text and a value only known at run time are kept whole.
+func cmdSplitArgs(toks []string) []string {
+	out := toks[:1:1]
+	for _, t := range toks[1:] {
+		inQ, start := false, 0
+		cut := func(i, next int) {
+			if i > start {
+				out = append(out, t[start:i])
+			}
+			start = next
+		}
+		for i := 0; i < len(t); i++ {
+			switch c := t[i]; {
+			case c == cmdMark[0]:
+				if end := strings.IndexByte(t[i+1:], cmdMark[0]); end >= 0 {
+					i += end + 1
+				} else {
+					i = len(t)
+				}
+			case c == '"':
+				inQ = !inQ
+			case inQ:
+			case c == ',' || c == ';' || c == '=':
+				cut(i, i+1)
+			case c == '^' && i+1 < len(t):
+				if d := t[i+1]; d == ',' || d == ';' || d == '=' {
+					cut(i, i+2)
+				}
+				i++
+			}
+		}
+		cut(len(t), len(t))
+	}
+	return out
 }
 
 // word resolves a cmd token: quotes and carets off, delayed !VAR! expanded
@@ -341,24 +488,31 @@ func (p *cmdParser) command(text string, in pipeIn) []*Command {
 		strings.HasPrefix(t, ":") || lower == "echo off" || lower == "echo on" {
 		return nil
 	}
-	words, redirs := p.cmdTokens(t)
+	toks, redirs := p.cmdTokens(t)
 	// The text after a block: ") do command", ") else (".
-	for len(words) > 0 && (strings.EqualFold(words[0].value, "do") || strings.EqualFold(words[0].value, "else")) {
-		words = words[1:]
+	for len(toks) > 0 {
+		if v := p.word(toks[0]).value; !strings.EqualFold(v, "do") && !strings.EqualFold(v, "else") {
+			break
+		}
+		toks = toks[1:]
 	}
-	if len(words) == 0 && len(redirs) == 0 {
+	toks = cmdName(toks)
+	if len(toks) == 0 && len(redirs) == 0 {
 		return nil
 	}
-	if len(words) == 0 {
+	if len(toks) == 0 {
 		rc := &rawCmd{raw: t, redirs: redirs}
 		return p.b.command(rc, p.st, nil)
 	}
+	// if, for and call keep their arguments whole, so their words and
+	// tokens line up and the command they run can be read from the tokens.
+	words := p.cmdWords(toks)
 	first := strings.ToLower(words[0].value)
 	switch first {
 	case "if":
-		return p.ifCommand(t, words, redirs, in)
+		return p.ifCommand(t, toks, words, redirs, in)
 	case "for":
-		return p.forCommand(t, words, redirs, in)
+		return p.forCommand(t, toks, words, redirs, in)
 	case "set":
 		p.set(words)
 	case "setlocal":
@@ -376,8 +530,9 @@ func (p *cmdParser) command(text string, in pipeIn) []*Command {
 		}
 		rc := &rawCmd{words: words, raw: t, redirs: redirs, pipeFrom: in.from, piped: in.piped, pipeRoots: in.roots}
 		cmds := p.b.command(rc, p.st, nil)
-		if len(words) > 1 {
-			sub := &rawCmd{words: words[1:], raw: t, pipeFrom: in.from, piped: in.piped, pipeRoots: in.roots}
+		// call runs the rest as a command, its name read as any other.
+		if sw := p.cmdWords(cmdName(toks[1:])); len(sw) > 0 {
+			sub := &rawCmd{words: sw, raw: t, pipeFrom: in.from, piped: in.piped, pipeRoots: in.roots}
 			cmds = append(cmds, p.b.command(sub, p.st, []string{"call"})...)
 		}
 		return cmds
@@ -433,7 +588,7 @@ func (p *cmdParser) set(words []word) {
 
 // ifCommand: if [/i] [not] exist X | defined X | errorlevel N | A==B
 // command. The condition's file is listed; the command is parsed.
-func (p *cmdParser) ifCommand(t string, words []word, redirs []redirect, in pipeIn) []*Command {
+func (p *cmdParser) ifCommand(t string, toks []string, words []word, redirs []redirect, in pipeIn) []*Command {
 	i := 1
 	if i < len(words) && strings.EqualFold(words[i].value, "/i") {
 		i++
@@ -466,16 +621,24 @@ func (p *cmdParser) ifCommand(t string, words []word, redirs []redirect, in pipe
 	if i >= len(words) {
 		return cond
 	}
-	rc := &rawCmd{words: words[i:], raw: t, redirs: redirs, pipeFrom: in.from, piped: in.piped, pipeRoots: in.roots}
+	inner := p.cmdWords(cmdName(toks[i:]))
+	if len(inner) == 0 {
+		return cond
+	}
+	rc := &rawCmd{words: inner, raw: t, redirs: redirs, pipeFrom: in.from, piped: in.piped, pipeRoots: in.roots}
 	return append(cond, p.b.command(rc, p.st, nil)...)
 }
 
 // forCommand: for ... in (set) do command. The command after do is
 // parsed; for /f marks its loop variable as only known at run time.
-func (p *cmdParser) forCommand(t string, words []word, redirs []redirect, in pipeIn) []*Command {
+func (p *cmdParser) forCommand(t string, toks []string, words []word, redirs []redirect, in pipeIn) []*Command {
 	for i, w := range words {
 		if strings.EqualFold(w.value, "do") && i+1 < len(words) {
-			rc := &rawCmd{words: words[i+1:], raw: t, redirs: redirs, pipeFrom: in.from, piped: in.piped}
+			inner := p.cmdWords(cmdName(toks[i+1:]))
+			if len(inner) == 0 {
+				return nil
+			}
+			rc := &rawCmd{words: inner, raw: t, redirs: redirs, pipeFrom: in.from, piped: in.piped}
 			return p.b.command(rc, p.st, nil)
 		}
 	}
