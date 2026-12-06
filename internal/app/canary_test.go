@@ -2,12 +2,15 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"ritam/internal/config"
 	"ritam/internal/domain"
@@ -196,5 +199,175 @@ func TestTheCanaryPromptNamesBothFiles(t *testing.T) {
 		if !strings.Contains(p, want) {
 			t.Errorf("prompt missing %q:\n%s", want, p)
 		}
+	}
+}
+
+// TestAVerdictFromAnotherCLIVersionDoesNotMakeABuilder: a sandbox verdict is
+// about one CLI version; an upgrade must be checked before the agent builds.
+func TestAVerdictFromAnotherCLIVersionDoesNotMakeABuilder(t *testing.T) {
+	ctx := context.Background()
+	cfg := config.Default()
+	cfg.TUI.UseMockAgents = false
+	cfg.Storage.Backend = "memory"
+	cfg.Workspace.Root = t.TempDir()
+	cfg.Agents = map[string]config.AgentConfig{
+		"opus":  {Type: "claude-code", Role: "AUTHORITY", Enabled: true, Executable: "claude", AllowWrites: true},
+		"codex": {Type: "codex", Role: "IMPLEMENTER", Enabled: true, Executable: "codex", AllowWrites: true, Model: "gpt-6"},
+	}
+	cfg.Runtime.ModelsFile = filepath.Join(t.TempDir(), "models.json")
+	old := map[string]availability{"codex|gpt-6": {OK: true, At: time.Now(),
+		Sandbox: &sandboxRecord{Sandboxed: true, CLIVersion: "codex-cli 1.0", At: time.Now()}}}
+	data, _ := json.Marshal(old)
+	if err := os.WriteFile(cfg.Runtime.ModelsFile, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sys, err := Build(cfg, logging.NewDiscard())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sys.Close() })
+	if sys.Access.Sandboxed("codex") {
+		t.Error("a verdict from codex-cli 1.0 made a builder before the CLI's version was known")
+	}
+	tm := sys.Service.team
+	tm.versions = map[string]string{"codex": "codex-cli 2.0", "claude-code": "2.1"}
+	tm.canary = func(context.Context, string, string) (bool, string, error) {
+		return false, "", errors.New("the check did not run: not logged in")
+	}
+	if _, err := sys.Service.SetAccess(ctx, ports.AccessChange{Level: domain.AccessSandboxedBuilder,
+		Commands: []string{"cmake"}}); err != nil {
+		t.Fatal(err)
+	}
+	task, err := sys.Service.CreateTask(ctx, ports.CreateTaskInput{Title: "t", Authority: "opus",
+		Participants: []domain.AgentID{"opus", "codex"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sys.Access.Sandboxed("codex") {
+		t.Error("a failed check on codex-cli 2.0 must leave codex unverified")
+	}
+	if g := sys.Access.GrantFor(task, "codex", nil); g.RunsCommands() {
+		t.Errorf("an unverified agent runs no commands at level 1: %v", g.Commands)
+	}
+}
+
+// TestAResumedTaskVerifiesItsBuilders: after a restart nobody builds until
+// verified, and a resumed task has its builders verified before it goes
+// on; a verdict for the current CLI version costs no new check. The
+// agents' CLIs do not exist, so the resumed run starts nothing.
+func TestAResumedTaskVerifiesItsBuilders(t *testing.T) {
+	ctx := context.Background()
+	missing := filepath.Join(t.TempDir(), "not-installed")
+	cfg := config.Default()
+	cfg.TUI.UseMockAgents = false
+	cfg.Workspace.Root = t.TempDir()
+	cfg.Agents = map[string]config.AgentConfig{
+		"opus":  {Type: "claude-code", Role: "AUTHORITY", Enabled: true, Executable: missing, AllowWrites: true},
+		"codex": {Type: "codex", Role: "IMPLEMENTER", Enabled: true, Executable: missing, AllowWrites: true, Model: "gpt-6"},
+	}
+	cfg.Storage.Path = filepath.Join(t.TempDir(), "ritam.db")
+	cfg.Runtime.ModelsFile = filepath.Join(t.TempDir(), "models.json")
+	start := func() (*System, *atomic.Int32) {
+		t.Helper()
+		sys, err := Build(cfg, logging.NewDiscard())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = sys.Close() })
+		checks := new(atomic.Int32)
+		tm := sys.Service.team
+		tm.versions = map[string]string{"codex": "codex-cli 9.9", "claude-code": "2.1"}
+		tm.canary = func(context.Context, string, string) (bool, string, error) {
+			checks.Add(1)
+			return true, "", nil
+		}
+		if _, err := sys.Service.SetAccess(ctx, ports.AccessChange{Level: domain.AccessSandboxedBuilder,
+			Commands: []string{"cmake"}}); err != nil {
+			t.Fatal(err)
+		}
+		return sys, checks
+	}
+
+	first, checks := start()
+	task, err := first.Service.CreateTask(ctx, ports.CreateTaskInput{Title: "build it", Authority: "opus",
+		Participants: []domain.AgentID{"opus", "codex"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if checks.Load() != 1 || !first.Access.Sandboxed("codex") {
+		t.Fatalf("creating the task verifies codex: %d checks, sandboxed %v", checks.Load(), first.Access.Sandboxed("codex"))
+	}
+	if err := first.Service.Pause(ctx, task.ID, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := first.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	second, checks := start()
+	if second.Access.Sandboxed("codex") {
+		t.Error("after a restart nobody builds before the CLI's version is read")
+	}
+	if err := second.Service.Resume(ctx, task.ID); err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(10 * time.Second); !second.Access.Sandboxed("codex"); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Error("the resumed task's builder was never verified")
+			break
+		}
+	}
+	if err := shutdown(second.Service, 10*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if n := checks.Load(); n != 0 {
+		t.Errorf("a verdict for the current CLI version is reused, got %d checks", n)
+	}
+}
+
+// TestLevelTwoWithoutUnsandboxedVerifiesParticipants: with
+// access.allowUnsandboxed off, levels 2 and 3 build the way level 1 does,
+// so their builders are verified the same way.
+func TestLevelTwoWithoutUnsandboxedVerifiesParticipants(t *testing.T) {
+	sys, calls := builderSystem(t, true)
+	ctx := context.Background()
+	if _, err := sys.Service.SetAccess(ctx, ports.AccessChange{Level: domain.AccessBuildAndTest,
+		Commands: []string{"cmake"}}); err != nil {
+		t.Fatal(err)
+	}
+	task, err := sys.Service.CreateTask(ctx, ports.CreateTaskInput{Title: "build it", Authority: "opus",
+		Participants: []domain.AgentID{"opus", "codex"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if *calls != 1 || !sys.Access.Sandboxed("codex") {
+		t.Errorf("codex is verified at level 2: %d checks, sandboxed %v", *calls, sys.Access.Sandboxed("codex"))
+	}
+	if g := sys.Access.GrantFor(task, "codex", nil); !g.RunsCommands() {
+		t.Errorf("a verified codex builds at level 2: %+v", g)
+	}
+	_, err = sys.Service.CreateTask(ctx, ports.CreateTaskInput{Title: "named", Authority: "opus",
+		Participants: []domain.AgentID{"opus", "codex"}, Builder: "opus"})
+	if err == nil || !strings.Contains(err.Error(), "sandbox check") {
+		t.Errorf("an unverified agent cannot be named builder at level 2 without allowUnsandboxed: %v", err)
+	}
+}
+
+// TestTheTeamTabHidesAnOldVerdict: a verdict from another CLI version
+// decides nothing now, so the model list does not show it as "builds".
+func TestTheTeamTabHidesAnOldVerdict(t *testing.T) {
+	now := time.Now()
+	tm := &Team{versions: map[string]string{"codex": "codex-cli 2.0"}, avail: map[string]availability{
+		"codex|gpt-6": {OK: true, At: now, Sandbox: &sandboxRecord{Sandboxed: true, CLIVersion: "codex-cli 1.0", At: now}},
+		"codex|gpt-7": {OK: true, At: now, Sandbox: &sandboxRecord{Sandboxed: true, CLIVersion: "codex-cli 2.0", At: now}},
+	}}
+	tm.mu.Lock()
+	out := tm.withAvailabilityLocked([]ports.ModelInfo{{Provider: "codex", ID: "gpt-6"}, {Provider: "codex", ID: "gpt-7"}})
+	tm.mu.Unlock()
+	if out[0].Builds || !strings.Contains(out[0].SandboxNote, "not checked on this CLI version") {
+		t.Errorf("a verdict from codex-cli 1.0 is not shown as one: builds %v, note %q", out[0].Builds, out[0].SandboxNote)
+	}
+	if !out[1].Builds {
+		t.Errorf("a verdict for the CLI version in use is shown: %+v", out[1])
 	}
 }

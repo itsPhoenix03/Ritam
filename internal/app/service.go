@@ -95,6 +95,7 @@ func (s *Service) goRun(ctx context.Context, id domain.TaskID, what string) erro
 			}
 			r.mu.Unlock()
 		}()
+		s.verifyBuilders(runCtx, id)
 		if err := s.orch.RunTask(runCtx, id); err != nil && !errors.Is(err, context.Canceled) {
 			s.orch.Events.Publish(context.WithoutCancel(ctx), domain.Event{
 				Type: domain.EvtTaskFailed, TaskID: id, Summary: what + " failed: " + err.Error(),
@@ -102,6 +103,26 @@ func (s *Service) goRun(ctx context.Context, id domain.TaskID, what string) erro
 		}
 	}()
 	return nil
+}
+
+// verifyBuilders has the sandbox of the agents that could build on task id
+// checked before it runs, where only verified agents build. A verdict counts
+// only for the CLI version read in this run, so after a restart nobody
+// builds until this runs: a resumed or retried task gets its builders back
+// here. A current verdict costs one --version call per provider.
+func (s *Service) verifyBuilders(ctx context.Context, id domain.TaskID) {
+	if s.access == nil || s.team == nil || !s.access.verifiesBuilders() {
+		return
+	}
+	t, err := s.GetTask(ctx, id)
+	if err != nil || t.Builder == domain.BuilderManual {
+		return
+	}
+	candidates := append([]domain.AgentID{t.AuthorityAgent}, t.Participants...)
+	if t.Builder != domain.BuilderAuto {
+		candidates = []domain.AgentID{domain.AgentID(t.Builder)}
+	}
+	s.team.verifyCandidates(ctx, candidates)
 }
 
 // ActiveRuns lists the tasks with a background run going.

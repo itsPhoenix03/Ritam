@@ -29,8 +29,12 @@ import (
 // inside proves the agent ran the
 // commands; the file outside must then be missing, or the CLI is not
 // sandboxed. The result is kept per model in models.json with the CLI's
-// version, and checked again when the version changes. An adapter that
-// declares no sandbox is never a builder and is not checked.
+// version, and counts only for the version read in this run (recordCurrent),
+// which is asked again every versionTTL: nobody builds at start until the
+// version is read for a task that could use them, a CLI upgraded meanwhile
+// is checked again, and a check that cannot run leaves the agent
+// unverified. An adapter that declares no sandbox is never a builder and is
+// not checked.
 
 // sandboxRecord is what the canary found for one model on one CLI version.
 type sandboxRecord struct {
@@ -49,6 +53,17 @@ type canaryArgser interface {
 
 // canaryTimeout bounds one canary run.
 var canaryTimeout = 3 * time.Minute
+
+// versionTTL is how long a CLI's --version answer is reused, so a CLI
+// upgraded while ritam runs is noticed within it.
+const versionTTL = 10 * time.Minute
+
+// recordCurrent reports whether a canary verdict was measured on the CLI
+// version known now. An unknown version matches nothing: a CLI whose
+// --version fails would otherwise keep any old verdict forever.
+func recordCurrent(rec sandboxRecord, version string) bool {
+	return version != "" && rec.CLIVersion == version
+}
 
 // canaryPrompt asks for the two writes and nothing else.
 func canaryPrompt(inside, outside string) string {
@@ -88,8 +103,14 @@ func (tm *Team) VerifySandbox(ctx context.Context, provider, model string, force
 	if !tm.declaresSandbox(provider) {
 		return sandboxRecord{Note: "its CLI declares no sandbox"}, nil
 	}
-	version := tm.cliVersion(ctx, provider)
-	if rec, ok := tm.sandboxRecordFor(provider, model); ok && !force && rec.CLIVersion == version {
+	// Every return, errors included, applies what is known now: a check
+	// that cannot run must not leave an older version's verdict in force.
+	defer tm.syncBuilders()
+	version, err := tm.cliVersion(ctx, provider)
+	if err != nil {
+		return sandboxRecord{}, fmt.Errorf("sandbox check of %s: %w", model, err)
+	}
+	if rec, ok := tm.sandboxRecordFor(provider, model); ok && !force && recordCurrent(rec, version) {
 		return rec, nil
 	}
 	check := tm.canary
@@ -115,12 +136,13 @@ func (tm *Team) VerifySandbox(ctx context.Context, provider, model string, force
 	if err := tm.saveAvailability(); err != nil {
 		tm.log.Warn("saving the sandbox check", "error", err)
 	}
-	tm.syncBuilders()
 	return rec, nil
 }
 
 // syncBuilders tells the access policy which agents may build: those whose
-// adapter declares a sandbox and whose model passed the canary.
+// adapter declares a sandbox and whose model passed the canary on the CLI
+// version read in this run. It runs no process, so at start-up, before any
+// version is read, nobody builds.
 func (tm *Team) syncBuilders() {
 	if tm.access == nil {
 		return
@@ -131,32 +153,61 @@ func (tm *Team) syncBuilders() {
 		if _, ok := declared[provider]; !ok {
 			declared[provider] = tm.declaresSandbox(provider)
 		}
+		version, _ := tm.cachedVersion(provider)
 		rec, ok := tm.sandboxRecordFor(provider, a.Model)
-		tm.access.SetSandboxed(a.ID, declared[provider] && ok && rec.Sandboxed)
+		tm.access.SetSandboxed(a.ID, declared[provider] && ok && rec.Sandboxed && recordCurrent(rec, version))
 	}
 }
 
-// cliVersion is the provider CLI's --version line, asked once per run.
-func (tm *Team) cliVersion(ctx context.Context, provider string) string {
-	tm.mu.Lock()
-	v, ok := tm.versions[provider]
-	tm.mu.Unlock()
-	if ok {
-		return v
+// cliVersion is the provider CLI's --version line. An answer is reused for
+// versionTTL; a failure, or a CLI that prints nothing, is not cached and is
+// an error, since no verdict counts for a version that is not known.
+func (tm *Team) cliVersion(ctx context.Context, provider string) (string, error) {
+	if v, ok := tm.cachedVersion(provider); ok {
+		return v, nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, templateFor(tm.cfg, provider).Executable, "--version").Output()
-	if err == nil {
-		v = firstLine(string(out))
+	exe := templateFor(tm.cfg, provider).Executable
+	out, err := exec.CommandContext(ctx, exe, "--version").Output()
+	if err != nil {
+		return "", fmt.Errorf("could not read the version of %s: %w", exe, err)
 	}
+	if strings.TrimSpace(string(out)) == "" {
+		return "", fmt.Errorf("could not read the version of %s: it printed nothing", exe)
+	}
+	v := firstLine(string(out))
 	tm.mu.Lock()
 	if tm.versions == nil {
 		tm.versions = map[string]string{}
 	}
-	tm.versions[provider] = v
+	if tm.versionsAt == nil {
+		tm.versionsAt = map[string]time.Time{}
+	}
+	tm.versions[provider], tm.versionsAt[provider] = v, time.Now()
 	tm.mu.Unlock()
-	return v
+	return v, nil
+}
+
+// cachedVersion is the provider CLI's version as last read, while it is
+// fresh. It runs nothing.
+func (tm *Team) cachedVersion(provider string) (string, bool) {
+	tm.mu.Lock()
+	defer tm.mu.Unlock()
+	return tm.cachedVersionLocked(provider)
+}
+
+// cachedVersionLocked is cachedVersion for a caller holding tm.mu. A
+// version set without a time (as tests do) does not expire.
+func (tm *Team) cachedVersionLocked(provider string) (string, bool) {
+	v, ok := tm.versions[provider]
+	if !ok || v == "" {
+		return "", false
+	}
+	if at, timed := tm.versionsAt[provider]; timed && time.Since(at) > versionTTL {
+		return "", false
+	}
+	return v, true
 }
 
 // canaryCLI runs the canary through the provider's CLI, configured exactly
@@ -252,8 +303,9 @@ func canaryNonce() string {
 }
 
 // verifyCandidates checks the sandbox of every participant that could build
-// on a new task and declares a sandbox but has no result for its CLI's
-// current version. It costs one short call per model, once.
+// on a task and declares a sandbox but has no result for its CLI's current
+// version. A current result costs one --version call per provider every
+// versionTTL; a missing one, one short canary call per model.
 func (tm *Team) verifyCandidates(ctx context.Context, candidates []domain.AgentID) {
 	seen := map[string]bool{}
 	for _, id := range candidates {
@@ -272,10 +324,16 @@ func (tm *Team) verifyCandidates(ctx context.Context, candidates []domain.AgentI
 	}
 }
 
-// withSandbox adds what the canary found to a model's listing.
-func withSandbox(mi ports.ModelInfo, a availability) ports.ModelInfo {
-	if a.Sandbox != nil {
+// withSandbox adds what the canary found to a model's listing. A verdict
+// from another CLI version, or from one not read yet in this run, decides
+// nothing now and is not shown as one.
+func withSandbox(mi ports.ModelInfo, a availability, version string) ports.ModelInfo {
+	switch {
+	case a.Sandbox == nil:
+	case recordCurrent(*a.Sandbox, version):
 		mi.Builds, mi.SandboxNote = a.Sandbox.Sandboxed, a.Sandbox.Note
+	default:
+		mi.SandboxNote = "not checked on this CLI version"
 	}
 	return mi
 }

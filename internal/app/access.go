@@ -212,15 +212,35 @@ func (s *Service) prepareBuilder(ctx context.Context, in ports.CreateTaskInput) 
 		}
 		participants = []domain.AgentID{named}
 	}
-	if level == domain.AccessSandboxedBuilder && in.Builder != domain.BuilderManual && s.team != nil {
+	verifies := s.access.verifiesBuilders()
+	if verifies && in.Builder != domain.BuilderManual && s.team != nil {
 		s.team.verifyCandidates(ctx, participants)
 	}
-	if level == domain.AccessSandboxedBuilder && in.Builder != domain.BuilderAuto && in.Builder != domain.BuilderManual &&
+	if verifies && in.Builder != domain.BuilderAuto && in.Builder != domain.BuilderManual &&
 		!s.access.live.Sandboxed(domain.AgentID(in.Builder)) {
-		return fmt.Errorf("%s has not passed the sandbox check, and at access level 1 only sandboxed agents build: "+
-			"choose Auto or Manual, or raise the level in :settings", in.Builder)
+		if level == domain.AccessSandboxedBuilder {
+			return fmt.Errorf("%s has not passed the sandbox check, and at access level 1 only sandboxed agents build: "+
+				"choose Auto or Manual, or raise the level in :settings", in.Builder)
+		}
+		return fmt.Errorf("%s has not passed the sandbox check, and at access level %d only sandboxed agents build "+
+			"unless your global settings set access.allowUnsandboxed: choose Auto or Manual", in.Builder, int(level))
 	}
 	return nil
+}
+
+// verifiesBuilders reports whether only agents with a verified sandbox
+// build now: at level 1, and at levels 2 and 3 unless the global settings
+// let unsandboxed agents run commands. Their sandbox is then checked before
+// a task starts or goes on.
+func (c *accessControl) verifiesBuilders() bool {
+	level, _ := c.live.Get()
+	switch level {
+	case domain.AccessFilesOnly:
+		return false
+	case domain.AccessSandboxedBuilder:
+		return true
+	}
+	return !c.live.AllowsUnsandboxed()
 }
 
 // missingPrograms lists the commands whose program is not on PATH, so the

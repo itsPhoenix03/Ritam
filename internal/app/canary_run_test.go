@@ -5,6 +5,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -21,6 +22,10 @@ import (
 // with "wait" in it then waits for the test's go-ahead (see awaitCanary).
 const canaryHelperEnv = "RITAM_CANARY_HELPER"
 
+// canaryVersionEnv is what the fake CLI prints for --version; unset, its
+// --version fails, as a broken install's does.
+const canaryVersionEnv = "RITAM_CANARY_VERSION"
+
 func TestMain(m *testing.M) {
 	if os.Getenv(canaryHelperEnv) == "1" {
 		fakeCanaryCLI()
@@ -30,6 +35,14 @@ func TestMain(m *testing.M) {
 }
 
 func fakeCanaryCLI() {
+	if slices.Contains(os.Args[1:], "--version") {
+		v := os.Getenv(canaryVersionEnv)
+		if v == "" {
+			os.Exit(1)
+		}
+		_, _ = os.Stdout.WriteString(v + "\n")
+		return
+	}
 	model := ""
 	for i, a := range os.Args {
 		if a == "--model" && i+1 < len(os.Args) {
@@ -191,5 +204,56 @@ func TestTwoSandboxChecksAtOnceDoNotAffectEachOther(t *testing.T) {
 	}
 	if left, _ := filepath.Glob(filepath.Join(scratch, "canary-*.txt")); len(left) != 0 {
 		t.Errorf("both checks remove their files in the workspace: %v", left)
+	}
+}
+
+// TestAVerdictWithNoKnownVersionNeverCounts: a CLI whose --version failed
+// had "" cached as its version, and a verdict stored with "" then matched
+// it for the rest of the run.
+func TestAVerdictWithNoKnownVersionNeverCounts(t *testing.T) {
+	tm, _, _ := canaryTeam(t) // its --version fails: canaryVersionEnv is unset
+	now := time.Now()
+	tm.avail = map[string]availability{"codex|gpt-6": {OK: true, At: now,
+		Sandbox: &sandboxRecord{Sandboxed: true, At: now}}}
+	checks := 0
+	tm.canary = func(context.Context, string, string) (bool, string, error) {
+		checks++
+		return true, "", nil
+	}
+	if rec, err := tm.VerifySandbox(context.Background(), "codex", "gpt-6", false); err == nil {
+		t.Errorf("an unknown CLI version proves nothing, yet the check returned %+v", rec)
+	}
+	if checks != 0 {
+		t.Errorf("no check runs on a version that is not known, got %d", checks)
+	}
+	if v, ok := tm.cachedVersion("codex"); ok {
+		t.Errorf("a failed --version is not cached: %q", v)
+	}
+	if recordCurrent(sandboxRecord{Sandboxed: true}, "") {
+		t.Error("a verdict with no version never counts")
+	}
+}
+
+// TestTheCLIVersionIsAskedAgainAfterItsTTL: the version was asked once per
+// run, so a CLI upgraded while ritam ran kept the old version's verdict.
+func TestTheCLIVersionIsAskedAgainAfterItsTTL(t *testing.T) {
+	tm, _, _ := canaryTeam(t)
+	ctx := context.Background()
+	t.Setenv(canaryVersionEnv, "codex-cli 1.0")
+	if v, err := tm.cliVersion(ctx, "codex"); err != nil || v != "codex-cli 1.0" {
+		t.Fatalf("cliVersion = %q, %v", v, err)
+	}
+	t.Setenv(canaryVersionEnv, "codex-cli 2.0")
+	if v, _ := tm.cliVersion(ctx, "codex"); v != "codex-cli 1.0" {
+		t.Errorf("an answer is reused within versionTTL: %q", v)
+	}
+	tm.mu.Lock()
+	tm.versionsAt["codex"] = time.Now().Add(-versionTTL - time.Second)
+	tm.mu.Unlock()
+	if v, ok := tm.cachedVersion("codex"); ok {
+		t.Errorf("an answer older than versionTTL is not used: %q", v)
+	}
+	if v, err := tm.cliVersion(ctx, "codex"); err != nil || v != "codex-cli 2.0" {
+		t.Errorf("the upgrade is noticed after versionTTL: %q, %v", v, err)
 	}
 }

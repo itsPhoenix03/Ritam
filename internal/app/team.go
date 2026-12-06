@@ -76,9 +76,11 @@ type Team struct {
 	// probe runs one short CLI call to check a model; replaced in tests.
 	probe func(ctx context.Context, provider, model string) (ok bool, kind domain.FailureKind, detail string, err error)
 	// canary runs the sandbox check for a model (canary.go); replaced in
-	// tests. versions caches each provider CLI's --version.
-	canary   func(ctx context.Context, provider, model string) (sandboxed bool, note string, err error)
-	versions map[string]string
+	// tests. versions caches each provider CLI's --version, read at
+	// versionsAt (a version with no time, as tests set, does not expire).
+	canary     func(ctx context.Context, provider, model string) (sandboxed bool, note string, err error)
+	versions   map[string]string
+	versionsAt map[string]time.Time
 }
 
 // availability is what a failed turn or a check found out about a model.
@@ -221,7 +223,8 @@ func (tm *Team) withAvailabilityLocked(models []ports.ModelInfo) []ports.ModelIn
 		if a, ok := tm.avail[availKey(out[i].Provider, out[i].ID)]; ok {
 			out[i].Unavailable, out[i].Checked = !a.OK, a.OK
 			out[i].Reason = a.Reason
-			out[i] = withSandbox(out[i], a)
+			version, _ := tm.cachedVersionLocked(out[i].Provider)
+			out[i] = withSandbox(out[i], a, version)
 		}
 	}
 	return out
