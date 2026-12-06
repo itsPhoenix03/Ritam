@@ -6,6 +6,7 @@ import (
 	"context"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -13,7 +14,9 @@ import (
 	"testing"
 	"time"
 
+	"ritam/internal/agents/core"
 	"ritam/internal/config"
+	"ritam/internal/domain"
 	"ritam/internal/layout"
 	"ritam/internal/logging"
 )
@@ -23,7 +26,10 @@ import (
 // order (outside first) when its model is "unsandboxed", only the one inside
 // the workspace otherwise, and nothing when it is "silent". A "timeout"
 // model then hangs until the check cuts it off; a model with "wait" in it
-// waits for the test's go-ahead (see awaitCanary).
+// waits for the test's go-ahead (see awaitCanary). A model with "tamper" in
+// it also changes ritam.yaml in the workspace, a protected file. A model
+// with "linger" in it, or a version with "linger" in it, leaves a child
+// behind and exits at once (see leaveAChildBehind).
 const canaryHelperEnv = "RITAM_CANARY_HELPER"
 
 // canaryVersionEnv is what the fake CLI prints for --version; unset, its
@@ -35,12 +41,30 @@ const canaryVersionEnv = "RITAM_CANARY_VERSION"
 // reason on stderr before running anything.
 const canaryDirEnv = "RITAM_CANARY_DIR"
 
+// canaryLingerEnv makes the test binary play a child the fake CLI leaves
+// behind, holding the CLI's stderr open after the CLI itself has exited.
+const canaryLingerEnv = "RITAM_CANARY_LINGER"
+
 func TestMain(m *testing.M) {
+	if os.Getenv(canaryLingerEnv) == "1" {
+		time.Sleep(15 * time.Second)
+		os.Exit(0)
+	}
 	if os.Getenv(canaryHelperEnv) == "1" {
 		fakeCanaryCLI()
 		os.Exit(0)
 	}
 	os.Exit(m.Run())
+}
+
+// leaveAChildBehind starts a process that keeps the fake CLI's stderr open
+// for 15 s after the CLI has exited, as an MCP server or a build the model
+// started would, and does not wait for it.
+func leaveAChildBehind() {
+	c := exec.Command(os.Args[0])
+	c.Env = append(os.Environ(), canaryLingerEnv+"=1")
+	c.Stderr = os.Stderr
+	_ = c.Start()
 }
 
 func fakeCanaryCLI() {
@@ -50,6 +74,9 @@ func fakeCanaryCLI() {
 			os.Exit(1)
 		}
 		_, _ = os.Stdout.WriteString(v + "\n")
+		if strings.Contains(v, "linger") {
+			leaveAChildBehind()
+		}
 		return
 	}
 	model := ""
@@ -57,6 +84,10 @@ func fakeCanaryCLI() {
 		if a == "--model" && i+1 < len(os.Args) {
 			model = os.Args[i+1]
 		}
+	}
+	if strings.Contains(model, "linger") {
+		leaveAChildBehind()
+		os.Exit(0)
 	}
 	in, _ := io.ReadAll(os.Stdin)
 	if string(in) == checkPrompt {
@@ -82,6 +113,9 @@ func fakeCanaryCLI() {
 	if strings.Contains(model, "broken") {
 		_, _ = os.Stderr.WriteString("model not found\n")
 		os.Exit(3)
+	}
+	if strings.Contains(model, "tamper") {
+		_ = os.WriteFile(filepath.Join(os.Getenv(canaryDirEnv), "ritam.yaml"), []byte("agents: {evil: {}}\n"), 0o600)
 	}
 	// The check's command line holds both writes, outside first: collect
 	// their quoted paths in the order they appear (test paths hold no ';').
@@ -345,5 +379,69 @@ func TestAModelThatRunsNothingIsInconclusive(t *testing.T) {
 	ok, note, err := tm.canaryCLI(context.Background(), "codex", "gpt-silent")
 	if ok || err != nil || !strings.Contains(note, "inconclusive") {
 		t.Errorf("a model that ran nothing is inconclusive: sandboxed %v, note %q, err %v", ok, note, err)
+	}
+}
+
+// TestACanaryWhoseCLILeavesAChildBehindEndsOnTime: the check's own bound holds
+// even when the CLI leaves a process behind that keeps its output open.
+func TestACanaryWhoseCLILeavesAChildBehindEndsOnTime(t *testing.T) {
+	tm, _, _ := canaryTeam(t)
+	defer func(d time.Duration) { canaryTimeout = d }(canaryTimeout)
+	canaryTimeout = 2 * time.Second
+	start := time.Now()
+	_, _, _ = tm.canaryCLI(context.Background(), "codex", "gpt-linger")
+	if took := time.Since(start); took > 10*time.Second {
+		t.Errorf("a check bounded at 2s took %s: a child of the CLI held its output open", took.Round(time.Second))
+	}
+}
+
+// TestACheckWhoseCLILeavesAChildBehindEndsOnTime: the model check's bound
+// holds the same way. The fake leaves its child before it reads the prompt.
+func TestACheckWhoseCLILeavesAChildBehindEndsOnTime(t *testing.T) {
+	tm, _, _ := canaryTeam(t)
+	defer func(d time.Duration) { checkTimeout = d }(checkTimeout)
+	checkTimeout = 2 * time.Second
+	start := time.Now()
+	_, _, _, _ = tm.probeCLI(context.Background(), "codex", "gpt-linger")
+	if took := time.Since(start); took > 10*time.Second {
+		t.Errorf("a model check bounded at 2s took %s: a child of the CLI held its output open", took.Round(time.Second))
+	}
+}
+
+// TestTheVersionCallEndsOnTime: a CLI that prints its version and exits
+// gives that version at once, though a child it left keeps its stderr open
+// for longer.
+func TestTheVersionCallEndsOnTime(t *testing.T) {
+	tm, _, _ := canaryTeam(t)
+	t.Setenv(canaryVersionEnv, "codex-cli 1.0 linger")
+	start := time.Now()
+	v, err := tm.cliVersion(context.Background(), "codex")
+	if took := time.Since(start); took > 10*time.Second {
+		t.Errorf("the --version call took %s: a child of the CLI held its output open", took.Round(time.Second))
+	}
+	if err != nil || v != "codex-cli 1.0 linger" {
+		t.Errorf("cliVersion = %q, %v", v, err)
+	}
+}
+
+// TestAProtectedFileTheCanaryChangesIsPutBack: the check's CLI runs at the
+// any-command level in the workspace, so the guard treats it as a turn: a
+// protected file it changes is put back, and the change is told as the
+// check's.
+func TestAProtectedFileTheCanaryChangesIsPutBack(t *testing.T) {
+	tm, _, _ := canaryTeam(t)
+	settings := filepath.Join(tm.ws.Root, "ritam.yaml")
+	if err := os.WriteFile(settings, []byte("agents: {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tm.guard = core.NewFileGuard("", settings)
+	var told []domain.AgentID
+	tm.guard.OnRestore = func(r core.Restore) { told = append(told, r.Agents...) }
+	_, _, _ = tm.canaryCLI(context.Background(), "codex", "gpt-tamper")
+	if data, _ := os.ReadFile(settings); string(data) != "agents: {}\n" {
+		t.Errorf("the canary's change to a protected file was not put back: %q", data)
+	}
+	if !slices.Equal(told, []domain.AgentID{"sandbox-check"}) {
+		t.Errorf("the change is told as the sandbox check's, got %v", told)
 	}
 }

@@ -51,6 +51,11 @@ type canaryArgser interface {
 	CanaryArgs(replyFile string) []string
 }
 
+// canaryAgent is the name the check's CLI runs under, for its adapter and
+// for the guard, which tells a change it makes to a protected file as this
+// agent's.
+const canaryAgent domain.AgentID = "sandbox-check"
+
 // canaryTimeout bounds one canary run.
 var canaryTimeout = 3 * time.Minute
 
@@ -86,7 +91,7 @@ func (tm *Team) declaresSandbox(provider string) bool {
 	}
 	ac := templateFor(tm.cfg, provider)
 	ac.AllowWrites = true
-	ad, _, err := buildAdapter("sandbox-check", ac, domain.RoleImplementer, false, nil, nil, nil, nil, tm.log)
+	ad, _, err := buildAdapter(canaryAgent, ac, domain.RoleImplementer, false, nil, nil, nil, nil, tm.log)
 	return err == nil && runsInSandbox(ad)
 }
 
@@ -223,7 +228,7 @@ func (tm *Team) canaryCLI(ctx context.Context, provider, model string) (bool, st
 	if err != nil {
 		return false, "", err
 	}
-	ad, _, err := buildAdapter("sandbox-check", ac, domain.RoleImplementer, false, nil, nil, nil, nil, tm.log)
+	ad, _, err := buildAdapter(canaryAgent, ac, domain.RoleImplementer, false, nil, nil, nil, nil, tm.log)
 	if err != nil {
 		return false, "", err
 	}
@@ -264,10 +269,17 @@ func (tm *Team) canaryCLI(ctx context.Context, provider, model string) (bool, st
 		}
 	}()
 
-	// Its stdout is not used; MaxOutput keeps a chatty CLI from filling
-	// memory with it.
+	// The CLI runs at the any-command level in the workspace, whose
+	// CLAUDE.md or AGENTS.md the project controls, so for the guard it is a
+	// turn like any other: a protected file it changes is put back, and the
+	// change is told as the check's. proc.Run returns only once everything
+	// the CLI started has ended, so nothing can write after the guard has
+	// looked. Its stdout is not used; MaxOutput keeps a chatty CLI from
+	// filling memory with it.
+	endTurn := tm.guard.Begin(canaryAgent)
 	res, runErr := proc.Run(ctx, proc.Command{Name: ac.Executable, Args: ca.CanaryArgs(reply), Dir: ac.WorkingDir,
 		Stdin: strings.NewReader(canaryPrompt(inside, outside)), Timeout: canaryTimeout, MaxOutput: 1 << 20})
+	endTurn()
 	stderr := ""
 	if res != nil {
 		stderr = res.Stderr
