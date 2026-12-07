@@ -12,6 +12,7 @@ import (
 	"ritam/internal/backup"
 	"ritam/internal/brand"
 	"ritam/internal/config"
+	"ritam/internal/fsutil"
 	"ritam/internal/layout"
 )
 
@@ -221,15 +222,21 @@ func (pl *place) trustAccess(cfg *config.Config, global config.AccessConfig) {
 }
 
 // adoptOldModelsFile moves what an older version learned about models from
-// the project's hidden folder to the app home, where it now belongs.
+// the project's hidden folder to the app home, where it now belongs. The
+// move is recorded like every ritam's write to the app home's shared files,
+// so the file guard of another ritam running a turn keeps it.
 func (pl *place) adoptOldModelsFile() {
 	old := filepath.Join(pl.proj.Dir, "models.json")
 	if _, err := os.Stat(old); err != nil {
 		return
 	}
-	if _, err := os.Stat(pl.home.ModelsFile()); errors.Is(err, os.ErrNotExist) {
-		_ = os.Rename(old, pl.home.ModelsFile())
-	}
+	models := pl.home.ModelsFile()
+	_ = fsutil.SharedWrites{Home: pl.home.Root}.Write(models, func() error {
+		if _, err := os.Stat(models); !errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return os.Rename(old, models)
+	})
 }
 
 // replacedNotice names what a restore that was cut short left behind: the

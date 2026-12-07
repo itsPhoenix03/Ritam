@@ -21,6 +21,7 @@ import (
 	"ritam/internal/config"
 	"ritam/internal/decisions"
 	"ritam/internal/domain"
+	"ritam/internal/fsutil"
 	"ritam/internal/knowledge"
 	"ritam/internal/layout"
 	"ritam/internal/logging"
@@ -361,6 +362,8 @@ func Build(cfg *config.Config, log *logging.Logger) (*System, error) {
 	// it now; pause it so it says so and can be resumed.
 	access.publish = func(e domain.Event) { orch.Events.Publish(context.Background(), e) }
 	guard.OnRestore = guardReport(orch, log)
+	guard.OnChangedBetweenTurns = betweenTurnsReport(orch, log)
+	guard.OnWarning = func(msg string, err error) { log.Warn(msg, "error", err) }
 	access.openTasks = func(ctx context.Context) []domain.TaskID {
 		tasks, err := store.Tasks.List(ctx)
 		if err != nil {
@@ -542,8 +545,10 @@ func sensitivePaths(root string) []string {
 //
 // The app home's files are shared: every ritam on the machine writes them
 // and the user edits them, so they are guarded as of when agent activity
-// starts (core.FileGuard.GuardShared), not as of this start. The project's
-// own files and the workspace's are this ritam's alone.
+// starts (core.FileGuard.GuardShared), not as of this start, and a write
+// another ritam records while a turn runs here is kept
+// (core.FileGuard.ShareWrites). The project's own files and the workspace's
+// are this ritam's alone.
 func newGuard(cfg *config.Config, ws config.Workspace) *core.FileGuard {
 	paths := []string{filepath.Join(ws.Root, brand.ConfigFile()), cfg.Runtime.ProjectConfig, cfg.Sessions.File,
 		teamFile(cfg)}
@@ -582,6 +587,9 @@ func newGuard(cfg *config.Config, ws config.Workspace) *core.FileGuard {
 	g := core.NewFileGuard(keep, paths...)
 	g.SetRoots(guardRoots(cfg, ws)...)
 	g.GuardShared(shared...)
+	if h := cfg.Runtime.HomeDir; h != "" {
+		g.ShareWrites(fsutil.SharedWrites{Home: h})
+	}
 	if ws.Writable {
 		for _, d := range sensitiveDirs {
 			g.WatchDirs(filepath.Join(ws.Root, filepath.FromSlash(d)))
@@ -615,12 +623,13 @@ func guardRoots(cfg *config.Config, ws config.Workspace) []string {
 }
 
 // guardReport tells the human of each protected file the guard found
-// changed after an agent's turn, on each running task of the agent's. A file
-// the guard could not put back may still hold the agent's version, which
-// runs later (a git hook, an editor task) or decides how agents run next
-// time, so the agent's tasks are paused too, for the human to look before
-// any more turns. The guard tries again after the next turn and says so
-// again.
+// changed after agents' turns, on each running task of every agent whose
+// turn ran since the guard last looked: with turns overlapping, it cannot
+// tell which made the change. A file the guard could not put back may
+// still hold the agent's version, which runs later (a git hook, an editor
+// task) or decides how agents run next time, so those agents' tasks are
+// paused too, for the human to look before any more turns. The guard tries
+// again after the next turn and says so again.
 func guardReport(orch *orchestrator.Orchestrator, log *logging.Logger) func(core.Restore) {
 	return func(r core.Restore) {
 		names := make([]string, len(r.Agents))
@@ -633,19 +642,23 @@ func guardReport(orch *orchestrator.Orchestrator, log *logging.Logger) func(core
 				}
 			}
 		}
-		who := strings.Join(names, " or ")
+		who := strings.Join(names, ", ")
+		turns := "the turns of " + who
+		switch len(names) {
+		case 0:
+			turns = "an agent's turn"
+		case 1:
+			turns = "the turn of " + who
+		}
 		ev := domain.Event{Type: domain.EvtProtectedFileRestored,
-			Details: map[string]string{"file": r.Path, "kept": r.Kept}}
-		if len(r.Agents) > 0 {
+			Details: map[string]string{"file": r.Path, "kept": r.Kept, "agents": who}}
+		if len(r.Agents) == 1 {
 			ev.AgentID = r.Agents[0]
 		}
 		var after string
 		if r.Found != "" {
 			ev.Details["found"] = r.Found
 			after += "; " + r.Found + " was in its place"
-		}
-		if r.Kept != "" {
-			after += "; the changed version is kept in " + r.Kept
 		}
 		// A folder is reported when a link or a file took its place on the
 		// way to protected files (.git, .vscode, .git/hooks).
@@ -654,19 +667,28 @@ func guardReport(orch *orchestrator.Orchestrator, log *logging.Logger) func(core
 			what = "a folder that holds protected files"
 		}
 		if r.Err == nil {
-			ev.Summary = fmt.Sprintf("%s changed %s, %s; it was put back%s", who, r.Path, what, after)
-			log.Warn("an agent changed a protected file; put back", "agent", who, "file", r.Path,
+			ev.Summary = fmt.Sprintf("%s, %s, changed during %s; it was put back%s", r.Path, what, turns, after)
+			if r.Kept != "" {
+				ev.Summary += ". If you made this change yourself, copy it back from " + r.Kept
+			}
+			log.Warn("a protected file changed during agents' turns; put back", "agents", who, "file", r.Path,
 				"found", r.Found, "kept", r.Kept)
 		} else {
 			ev.Type = domain.EvtProtectedFileNotRestored
 			ev.Details["error"] = r.Err.Error()
-			ev.Summary = fmt.Sprintf("%s changed %s, %s, and %s could not put it back: %v%s",
-				who, r.Path, what, brand.Name, r.Err, after)
-			if len(tasks) > 0 {
-				ev.Summary += "; the task is paused"
+			ev.Summary = fmt.Sprintf("%s, %s, changed during %s, and %s could not put it back: %v%s",
+				r.Path, what, turns, brand.Name, r.Err, after)
+			if r.Kept != "" {
+				ev.Summary += "; the changed version is kept in " + r.Kept
 			}
-			log.Error("an agent changed a protected file that could not be put back", "agent", who, "file", r.Path,
-				"found", r.Found, "kept", r.Kept, "error", r.Err)
+			switch {
+			case len(tasks) == 1:
+				ev.Summary += "; the task is paused"
+			case len(tasks) > 1:
+				ev.Summary += "; the tasks are paused"
+			}
+			log.Error("a protected file changed during agents' turns and could not be put back", "agents", who,
+				"file", r.Path, "found", r.Found, "kept", r.Kept, "error", r.Err)
 		}
 		if len(tasks) == 0 {
 			orch.Events.Publish(context.Background(), ev)
@@ -678,11 +700,59 @@ func guardReport(orch *orchestrator.Orchestrator, log *logging.Logger) func(core
 		if r.Err == nil {
 			return
 		}
-		reason := fmt.Sprintf("%s could not put back %s, a protected file %s changed: %v", brand.Name, r.Path, who, r.Err)
+		reason := fmt.Sprintf("%s could not put back %s, a protected file that changed during %s: %v",
+			brand.Name, r.Path, turns, r.Err)
 		for _, id := range tasks {
 			if err := orch.Pause(context.Background(), id, reason); err != nil {
 				log.Error("pausing a task after a protected file was not put back", "task", string(id), "error", err)
 			}
+		}
+	}
+}
+
+// betweenTurnsReport tells the human of each protected file the guard found
+// changed when an agent's turn was about to start: changed while no turn
+// ran, most likely by the human, and kept. It may still be something an
+// agent arranged to happen later, a scheduled task for one, so the human
+// hears of it, on the tasks of the agent whose turn found it, which did
+// not make it and is not named.
+func betweenTurnsReport(orch *orchestrator.Orchestrator, log *logging.Logger) func(core.Change) {
+	return func(c core.Change) {
+		what := "a protected file"
+		if c.Folder {
+			what = "a folder that holds protected files"
+		}
+		var summary string
+		switch {
+		case c.Was == "nothing":
+			summary = fmt.Sprintf("%s, %s, appeared while no agent turn was running; it was kept", c.Path, what)
+		case c.Now == "nothing":
+			summary = fmt.Sprintf("%s, %s, was removed while no agent turn was running; that was kept", c.Path, what)
+		case c.Was != c.Now:
+			summary = fmt.Sprintf("%s, %s, changed while no agent turn was running: %s is in its place now; "+
+				"the change was kept", c.Path, what, c.Now)
+		default:
+			summary = fmt.Sprintf("%s, %s, changed while no agent turn was running; the change was kept", c.Path, what)
+		}
+		switch {
+		case c.Previous != "":
+			summary += fmt.Sprintf(". If you did not make it, %s's previous version is in %s", brand.Name, c.Previous)
+		case c.Was == "nothing":
+			summary += ". If you did not make it, remove it"
+		default:
+			summary += ". If you did not make it, put it back yourself"
+		}
+		ev := domain.Event{Type: domain.EvtProtectedFileChangedBetweenTurns, Summary: summary,
+			Details: map[string]string{"file": c.Path, "was": c.Was, "now": c.Now, "previous": c.Previous}}
+		log.Warn("a protected file changed while no agent turn ran; kept", "file", c.Path, "was", c.Was,
+			"now", c.Now, "previous", c.Previous)
+		tasks := orch.TasksOf(c.Starting)
+		if len(tasks) == 0 {
+			orch.Events.Publish(context.Background(), ev)
+		}
+		for _, id := range tasks {
+			ev.TaskID = id
+			orch.Events.Publish(context.Background(), ev)
 		}
 	}
 }

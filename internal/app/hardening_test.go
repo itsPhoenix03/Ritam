@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"ritam/internal/agents/core"
+	"ritam/internal/brand"
 	"ritam/internal/config"
 	"ritam/internal/domain"
 	"ritam/internal/layout"
@@ -227,8 +228,9 @@ func TestTheHooksFolderIsGuarded(t *testing.T) {
 
 // TestAnotherInstancesWritesToTheAppHomeRaiseNoAlarm: another ritam records
 // its start, an approval and a model verdict in the app home's files while
-// no agent turn runs here. The next turn here keeps them all; the
-// workspace's ritam.yaml, this project's own, is still put back.
+// no agent turn runs here. The next turn here keeps them all without a
+// word. The workspace's ritam.yaml, this project's own, changed then too,
+// is kept as well, but the human hears of it.
 func TestAnotherInstancesWritesToTheAppHomeRaiseNoAlarm(t *testing.T) {
 	root, h := t.TempDir(), layout.Home{Root: t.TempDir()}
 	cfg := &config.Config{}
@@ -240,18 +242,20 @@ func TestAnotherInstancesWritesToTheAppHomeRaiseNoAlarm(t *testing.T) {
 		_ = os.WriteFile(p, []byte("before\n"), 0o600)
 	}
 	g := newGuard(cfg, config.Workspace{Root: root})
-	var told []string
+	var told, changed []string
 	g.OnRestore = func(r core.Restore) { told = append(told, filepath.Base(r.Path)) }
+	g.OnChangedBetweenTurns = func(c core.Change) { changed = append(changed, filepath.Base(c.Path)) }
 
 	for _, p := range append(shared, visible) {
 		_ = os.WriteFile(p, []byte("another instance\n"), 0o600)
 	}
-	if got := g.Begin("codex")(); len(got) != 1 || !slices.Equal(told, []string{"ritam.yaml"}) {
-		t.Errorf("only the project's own file is put back: %v, told %v", got, told)
+	if got := g.Begin("codex")(); len(got) != 0 || len(told) != 0 || !slices.Equal(changed, []string{"ritam.yaml"}) {
+		t.Errorf("nothing is put back, and only the project's own file is reported: %v, told %v, changed %v",
+			got, told, changed)
 	}
-	for _, p := range shared {
+	for _, p := range append(shared, visible) {
 		if data, _ := os.ReadFile(p); string(data) != "another instance\n" {
-			t.Errorf("%s must keep the other instance's write: %q", p, data)
+			t.Errorf("%s must keep the write: %q", p, data)
 		}
 	}
 
@@ -262,6 +266,51 @@ func TestAnotherInstancesWritesToTheAppHomeRaiseNoAlarm(t *testing.T) {
 	}
 	if data, _ := os.ReadFile(h.ProjectsFile()); string(data) != "another instance\n" {
 		t.Errorf("projects.json must be as the turn found it: %q", data)
+	}
+}
+
+// TestAGrantSavedThroughTheGuardIsKeptByEveryRitam: the access tab saves a
+// grant inside the guard's write of projects.json, and the registry's save
+// takes the lock for the app home's shared files again. It does not wait
+// for itself, and neither this ritam's guard nor another's, both with a
+// turn running, puts the grant back.
+func TestAGrantSavedThroughTheGuardIsKeptByEveryRitam(t *testing.T) {
+	root, h := t.TempDir(), layout.Home{Root: t.TempDir()}
+	cfg := &config.Config{}
+	cfg.Runtime.HomeDir = h.Root
+	cfg.Runtime.ModelsFile = h.ModelsFile()
+	reg, err := layout.LoadRegistry(h.ProjectsFile())
+	if err != nil {
+		t.Fatal(err)
+	}
+	proj, err := layout.OpenProject(root, reg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.Touch(proj); err != nil {
+		t.Fatal(err)
+	}
+	here, other := newGuard(cfg, config.Workspace{Root: root}), newGuard(cfg, config.Workspace{Root: t.TempDir()})
+	var told []string
+	for _, g := range []*core.FileGuard{here, other} {
+		g.OnRestore = func(r core.Restore) { told = append(told, r.Path) }
+	}
+
+	endHere, endOther := here.Begin("codex"), other.Begin("claude")
+	err = here.Write(h.ProjectsFile(), func() error {
+		return reg.SetGrant(proj.ID, layout.AccessGrant{Path: root, Level: 2})
+	})
+	if err != nil {
+		t.Fatalf("the grant is saved: %v", err)
+	}
+	endHere()
+	endOther()
+	if len(told) != 0 {
+		t.Errorf("no guard puts the grant back: %v", told)
+	}
+	fresh, _ := layout.LoadRegistry(h.ProjectsFile())
+	if g, ok := fresh.Grant(proj.ID, root); !ok || g.Level != 2 {
+		t.Errorf("the grant is on disk: %+v, %v", g, ok)
 	}
 }
 
@@ -305,5 +354,38 @@ func TestFilesThatRunCodeLaterAreGuardedAndDenied(t *testing.T) {
 		if _, err := os.Stat(p); !os.IsNotExist(err) {
 			t.Errorf("%s must be taken away", p)
 		}
+	}
+}
+
+// TestAChangeBetweenTurnsReachesTheHuman: from Build to the event, a
+// protected file changed while no agent turn ran is kept and told.
+func TestAChangeBetweenTurnsReachesTheHuman(t *testing.T) {
+	cfg := config.Default()
+	cfg.Storage.Backend = "memory"
+	cfg.Workspace.Root = t.TempDir()
+	settings := filepath.Join(cfg.Workspace.Root, brand.ConfigFile())
+	if err := os.WriteFile(settings, []byte("agents: {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sys, err := Build(cfg, logging.NewDiscard())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sys.Close() })
+	events := &eventLog{}
+	defer sys.Service.Subscribe(events.add)()
+
+	edit := "agents: {opus: {model: o3}}\n"
+	if err := os.WriteFile(settings, []byte(edit), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sys.Service.team.guard.Begin("lead")()
+	evs := events.ofType(domain.EvtProtectedFileChangedBetweenTurns)
+	if len(evs) != 1 || filepath.Base(evs[0].Details["file"]) != brand.ConfigFile() ||
+		!strings.Contains(evs[0].Summary, "the change was kept") {
+		t.Errorf("the human is told of the change: %+v", evs)
+	}
+	if data, _ := os.ReadFile(settings); string(data) != edit {
+		t.Errorf("the change is kept: %q", data)
 	}
 }

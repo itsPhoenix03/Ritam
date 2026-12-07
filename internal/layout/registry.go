@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -11,25 +12,39 @@ import (
 	"sort"
 	"sync"
 	"time"
+
+	"ritam/internal/fsutil"
 )
 
 // Registry is the app home's record of known projects, kept in
 // projects.json. It is how backups are found again after a project's hidden
 // folder is deleted, and how a deleted project is noticed.
+//
+// Every ritam on the machine writes it. Each change is applied to this
+// process's copy at once and kept until Save applies it again to the file
+// as it is on disk then, under the lock every ritam takes for the app
+// home's shared files (fsutil.SharedWrites). So a copy loaded earlier never
+// undoes another process's change: a grant lowered in one ritam is not
+// raised again by another that loaded the record before.
 type Registry struct {
 	path string
 
 	mu      sync.Mutex
 	entries []Entry
-	// forgotten are ids this process removed, which a merge with the file
-	// on disk must not bring back.
-	forgotten map[string]bool
+	// pending are this process's changes not written yet, in order.
+	pending []func([]Entry) []Entry
 	// pendingMigrated are former names already dealt with for folders not
 	// registered yet, applied when Touch registers them.
 	pendingMigrated map[string][]string
 	// recovered says what reading the file had to leave out, for the human.
 	recovered []string
 }
+
+// recordMu keeps this process's loads and saves of the file apart, also
+// those of two Registry values: the lock that keeps other processes out is
+// shared by every caller in this one, and on Windows a file that is being
+// replaced cannot be opened.
+var recordMu sync.Mutex
 
 // safeEntryID is the looser check for ids already recorded in the
 // registry: no separator and no dot, so an id can only ever name one
@@ -118,33 +133,82 @@ func (r *Registry) Grant(id, path string) (AccessGrant, bool) {
 // SetGrant records the access approved for project id.
 func (r *Registry) SetGrant(id string, g AccessGrant) error {
 	r.mu.Lock()
-	for i := range r.entries {
-		if r.entries[i].ID == id {
-			g := g
-			r.entries[i].Access = &g
+	r.change(func(list []Entry) []Entry {
+		for i := range list {
+			if list[i].ID == id {
+				g := g
+				list[i].Access = &g
+			}
 		}
-	}
+		return list
+	})
 	r.mu.Unlock()
 	return r.Save()
+}
+
+// change applies fn to this process's copy now, and keeps it for Save to
+// apply to the file as it is then. The caller holds r.mu.
+func (r *Registry) change(fn func([]Entry) []Entry) {
+	r.entries = fn(r.entries)
+	r.pending = append(r.pending, fn)
 }
 
 // Key names the project's folders in the app home.
 func (e Entry) Key() string { return projectKey(e.Name, e.ID) }
 
-// LoadRegistry reads the registry, empty when it does not exist yet.
+// LoadRegistry reads the registry, empty when it does not exist yet. A file
+// that cannot be read as a record is kept aside, and Recovered says so:
+// every command reads the registry, so a torn one would stop them all.
 func LoadRegistry(path string) (*Registry, error) {
 	r := &Registry{path: path}
-	data, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return r, nil
+	recordMu.Lock()
+	defer recordMu.Unlock()
+	err := r.shared().Write(path, func() error {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		var err error
+		r.entries, err = r.read()
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return r, nil
+}
+
+// shared is the lock and record every ritam keeps for the app home's
+// shared files; the registry is one of them, in the app home.
+func (r *Registry) shared() fsutil.SharedWrites {
+	return fsutil.SharedWrites{Home: filepath.Dir(r.path)}
+}
+
+// read reads the file as it is now, under the shared lock and r.mu: no
+// entries when there is none, and none from a torn one, which is kept
+// aside for the human. Unsafe ids are left out (see readEntries).
+func (r *Registry) read() ([]Entry, error) {
+	data, err := os.ReadFile(r.path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
 	}
 	if err != nil {
 		return nil, fmt.Errorf("projects: %w", err)
 	}
-	if r.entries, r.recovered, err = readEntries(data); err != nil {
-		return nil, fmt.Errorf("projects: %s: %w", path, err)
+	list, dropped, err := readEntries(data)
+	if err != nil {
+		kept, mvErr := fsutil.SetAside(r.path)
+		if mvErr != nil {
+			return nil, fmt.Errorf("projects: %s: %w", r.path, err)
+		}
+		dropped = []string{fmt.Sprintf("the record of known projects %s could not be read (%v); it was kept as %s. "+
+			"Projects are recorded again as they are opened; their backups are still in %s",
+			r.path, err, kept, Home{Root: filepath.Dir(r.path)}.BackupsDir())}
 	}
-	return r, nil
+	for _, n := range dropped {
+		if !slices.Contains(r.recovered, n) {
+			r.recovered = append(r.recovered, n)
+		}
+	}
+	return list, nil
 }
 
 // Entries lists the known projects.
@@ -189,26 +253,26 @@ func (r *Registry) Find(what string) (Entry, bool) {
 
 // Touch records that the project was opened now, from where it is now.
 func (r *Registry) Touch(p Project) error {
+	now := time.Now()
 	r.mu.Lock()
-	found := false
-	for i := range r.entries {
-		if r.entries[i].ID == p.ID {
-			r.entries[i].Name, r.entries[i].Path = p.Name, p.Root
-			r.entries[i].LastSeen, r.entries[i].MissingSince, r.entries[i].Keep = time.Now(), time.Time{}, false
-			found = true
-		}
-	}
-	if !found {
-		r.entries = append(r.entries, Entry{ID: p.ID, Name: p.Name, Path: p.Root, LastSeen: time.Now()})
-	}
-	if names, ok := r.pendingMigrated[filepath.Clean(p.Root)]; ok {
-		for i := range r.entries {
-			if r.entries[i].ID == p.ID {
-				r.entries[i].Migrated = addNames(r.entries[i].Migrated, names...)
+	key := filepath.Clean(p.Root)
+	names := r.pendingMigrated[key]
+	delete(r.pendingMigrated, key)
+	r.change(func(list []Entry) []Entry {
+		found := false
+		for i := range list {
+			if list[i].ID == p.ID {
+				list[i].Name, list[i].Path = p.Name, p.Root
+				list[i].LastSeen, list[i].MissingSince, list[i].Keep = now, time.Time{}, false
+				list[i].Migrated = addNames(list[i].Migrated, names...)
+				found = true
 			}
 		}
-		delete(r.pendingMigrated, filepath.Clean(p.Root))
-	}
+		if !found {
+			list = append(list, Entry{ID: p.ID, Name: p.Name, Path: p.Root, LastSeen: now, Migrated: addNames(nil, names...)})
+		}
+		return list
+	})
 	r.mu.Unlock()
 	return r.Save()
 }
@@ -238,11 +302,17 @@ func (r *Registry) markMigrated(path, oldName string) {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	for i := range r.entries {
-		if samePath(r.entries[i].Path, path) {
-			r.entries[i].Migrated = addNames(r.entries[i].Migrated, oldName)
-			return
-		}
+	if slices.ContainsFunc(r.entries, func(e Entry) bool { return samePath(e.Path, path) }) {
+		r.change(func(list []Entry) []Entry {
+			for i := range list {
+				if samePath(list[i].Path, path) {
+					list[i].Migrated = addNames(list[i].Migrated, oldName)
+					break
+				}
+			}
+			return list
+		})
+		return
 	}
 	if r.pendingMigrated == nil {
 		r.pendingMigrated = map[string][]string{}
@@ -266,21 +336,35 @@ func addNames(list []string, names ...string) []string {
 // be reached is not missing: deleting its backups because a USB drive is
 // unplugged would lose them for nothing.
 func (r *Registry) Missing() []Entry {
+	now := time.Now()
 	r.mu.Lock()
-	var out []Entry
+	var gone []string
 	changed := false
-	for i := range r.entries {
-		if _, err := os.Stat(r.entries[i].Path); !errors.Is(err, os.ErrNotExist) {
+	for _, e := range r.entries {
+		if _, err := os.Stat(e.Path); !errors.Is(err, os.ErrNotExist) {
 			continue
 		}
-		if !reachable(r.entries[i].Path) {
+		if !reachable(e.Path) {
 			continue
 		}
-		if r.entries[i].MissingSince.IsZero() {
-			r.entries[i].MissingSince = time.Now()
-			changed = true
+		gone = append(gone, e.ID)
+		changed = changed || e.MissingSince.IsZero()
+	}
+	if changed {
+		r.change(func(list []Entry) []Entry {
+			for i := range list {
+				if slices.Contains(gone, list[i].ID) && list[i].MissingSince.IsZero() {
+					list[i].MissingSince = now
+				}
+			}
+			return list
+		})
+	}
+	var out []Entry
+	for _, e := range r.entries {
+		if slices.Contains(gone, e.ID) {
+			out = append(out, e)
 		}
-		out = append(out, r.entries[i])
 	}
 	r.mu.Unlock()
 	if changed {
@@ -310,11 +394,14 @@ func reachable(path string) bool {
 // SetKeep records that a missing project's backups are to be kept.
 func (r *Registry) SetKeep(id string) error {
 	r.mu.Lock()
-	for i := range r.entries {
-		if r.entries[i].ID == id {
-			r.entries[i].Keep = true
+	r.change(func(list []Entry) []Entry {
+		for i := range list {
+			if list[i].ID == id {
+				list[i].Keep = true
+			}
 		}
-	}
+		return list
+	})
 	r.mu.Unlock()
 	return r.Save()
 }
@@ -322,54 +409,45 @@ func (r *Registry) SetKeep(id string) error {
 // Remove forgets a project.
 func (r *Registry) Remove(id string) error {
 	r.mu.Lock()
-	out := r.entries[:0]
-	for _, e := range r.entries {
-		if e.ID != id {
-			out = append(out, e)
-		}
-	}
-	r.entries = out
-	if r.forgotten == nil {
-		r.forgotten = map[string]bool{}
-	}
-	r.forgotten[id] = true
+	r.change(func(list []Entry) []Entry {
+		return slices.DeleteFunc(list, func(e Entry) bool { return e.ID == id })
+	})
 	r.mu.Unlock()
 	return r.Save()
 }
 
-// Save writes the registry. Each process re-reads it before writing and
-// merges in its own entries, so two projects starting at once do not erase
-// each other's record.
+// Save writes this process's changes on top of the file as it is now, and
+// takes the result as this process's copy. It reads and writes under the
+// lock every ritam takes for the app home's shared files, so two saves
+// never interleave, and another ritam's file guard knows the write for a
+// ritam's. An unsafe id another process wrote is left out here too, so it
+// is never written back. When the write fails, the changes are kept for the
+// next Save.
 func (r *Registry) Save() error {
 	if r == nil || r.path == "" {
 		return nil
 	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	mine := map[string]Entry{}
-	for _, e := range r.entries {
-		mine[e.ID] = e
-	}
-	if data, err := os.ReadFile(r.path); err == nil {
-		// An unsafe id another process wrote is left out here too, so it is
-		// never written back.
-		if onDisk, _, err := readEntries(data); err == nil {
-			for _, e := range onDisk {
-				if _, ok := mine[e.ID]; !ok && !r.forgotten[e.ID] {
-					mine[e.ID] = e
-				}
-			}
+	recordMu.Lock()
+	defer recordMu.Unlock()
+	return r.shared().Write(r.path, func() error {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		list, err := r.read()
+		if err != nil {
+			return err
 		}
-	}
-	list := make([]Entry, 0, len(mine))
-	for _, e := range mine {
-		list = append(list, e)
-	}
-	sort.Slice(list, func(i, j int) bool { return list[i].Name+list[i].ID < list[j].Name+list[j].ID })
-	r.entries = list
-	data, err := json.MarshalIndent(list, "", "  ")
-	if err != nil {
-		return err
-	}
-	return writeAtomic(r.path, data)
+		for _, fn := range r.pending {
+			list = fn(list)
+		}
+		sort.Slice(list, func(i, j int) bool { return list[i].Name+list[i].ID < list[j].Name+list[j].ID })
+		data, err := json.MarshalIndent(list, "", "  ")
+		if err != nil {
+			return err
+		}
+		if err := fsutil.WriteAtomic(r.path, data); err != nil {
+			return err
+		}
+		r.entries, r.pending = list, nil
+		return nil
+	})
 }

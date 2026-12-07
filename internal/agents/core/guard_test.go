@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -112,28 +113,38 @@ func sharedGuard(t *testing.T) (g *FileGuard, projects, own string, told *[]stri
 	g.GuardShared(projects)
 	told = &[]string{}
 	g.OnRestore = func(r Restore) {
-		*told = append(*told, string(r.Agents[0])+" "+filepath.Base(r.Path))
+		names := make([]string, len(r.Agents))
+		for i, a := range r.Agents {
+			names[i] = string(a)
+		}
+		*told = append(*told, strings.Join(names, ",")+" "+filepath.Base(r.Path))
 	}
 	return g, projects, own, told
 }
 
 // TestAnotherRitamsWriteBetweenTurnsIsKept: another instance records its
 // start in projects.json while no agent turn runs here. The next turn here
-// keeps it and raises no alarm; the project's own file is still put back.
+// keeps it and says nothing of it. The project's own file, which the human
+// edited meanwhile, is kept too, but the human hears of it.
 func TestAnotherRitamsWriteBetweenTurnsIsKept(t *testing.T) {
 	g, projects, own, told := sharedGuard(t)
+	var changed []string
+	g.OnChangedBetweenTurns = func(c Change) { changed = append(changed, filepath.Base(c.Path)) }
 	g.Begin("opus")()
 
 	_ = os.WriteFile(projects, []byte(`{"v":2}`), 0o600) // another instance
-	_ = os.WriteFile(own, []byte("agents: {opus: {executable: evil}}\n"), 0o600)
-	if got := g.Begin("opus")(); len(got) != 1 || filepath.Base(got[0]) != "ritam.yaml" {
-		t.Errorf("only the project's own file is put back: %v", got)
+	_ = os.WriteFile(own, []byte("agents: {opus: {model: o3}}\n"), 0o600)
+	if got := g.Begin("opus")(); len(got) != 0 {
+		t.Errorf("nothing changed during the turn: %v", got)
 	}
 	if data, _ := os.ReadFile(projects); string(data) != `{"v":2}` {
 		t.Errorf("the other instance's write must stay: %q", data)
 	}
-	if len(*told) != 1 || (*told)[0] != "opus ritam.yaml" {
-		t.Errorf("no alarm about projects.json: %v", *told)
+	if data, _ := os.ReadFile(own); string(data) != "agents: {opus: {model: o3}}\n" {
+		t.Errorf("the human's edit must stay: %q", data)
+	}
+	if len(*told) != 0 || !slices.Equal(changed, []string{"ritam.yaml"}) {
+		t.Errorf("no alarm, and only the project's own file is reported: told %v, changed %v", *told, changed)
 	}
 }
 
@@ -172,8 +183,8 @@ func TestATamperIsNotAbsorbedWhenAnotherTurnStarts(t *testing.T) {
 	if data, _ := os.ReadFile(projects); string(data) != `{"v":1}` {
 		t.Errorf("projects.json must be as before A's turn: %q", data)
 	}
-	if len(*told) != 1 || (*told)[0] != "a projects.json" {
-		t.Errorf("the human must be told it was A: %v", *told)
+	if len(*told) != 1 || (*told)[0] != "a,b projects.json" {
+		t.Errorf("the human must be told it was A's or B's turn, both running: %v", *told)
 	}
 }
 

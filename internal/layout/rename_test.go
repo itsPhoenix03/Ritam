@@ -109,6 +109,28 @@ func TestTheFormerFolderIsMigratedOnceAndRecorded(t *testing.T) {
 	}
 }
 
+// TestAKnownProjectsRenameIsRecordedWithoutOpeningIt: the start-up rename
+// looks at every known project, and one this ritam does not open must
+// have the rename recorded all the same, or it is looked at again at every
+// start.
+func TestAKnownProjectsRenameIsRecordedWithoutOpeningIt(t *testing.T) {
+	const old = "oldorch"
+	reg, _ := LoadRegistry(filepath.Join(t.TempDir(), "projects.json"))
+	elsewhere := t.TempDir()
+	if err := reg.Touch(Project{ID: "e1", Name: "elsewhere", Root: elsewhere}); err != nil {
+		t.Fatal(err)
+	}
+	formerProject(t, elsewhere, old)
+
+	if notices, err := MigrateFormerName(old, reg, t.TempDir()); err != nil || len(notices) != 1 {
+		t.Fatalf("the known project's folder is renamed: %v %v", notices, err)
+	}
+	reloaded, _ := LoadRegistry(reg.path)
+	if e, _ := reloaded.ByPath(elsewhere); len(e.Migrated) != 1 || e.Migrated[0] != old {
+		t.Errorf("the rename is recorded for the project opened elsewhere: %+v", e)
+	}
+}
+
 func TestAProjectWithBothFoldersIsAWarningNotAnError(t *testing.T) {
 	const old = "oldorch"
 	reg, _ := LoadRegistry(filepath.Join(t.TempDir(), "projects.json"))

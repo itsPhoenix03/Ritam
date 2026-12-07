@@ -416,6 +416,7 @@ func cmdRename(args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	printNotices(out, reg.Recovered())
 	wd, _ := os.Getwd()
 	done, err := layout.RenameAll(from, reg, wd)
 	for _, d := range done {

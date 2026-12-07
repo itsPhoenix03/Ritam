@@ -98,6 +98,13 @@ const (
 	// again after the next turn. Details: file, kept, found (what was there
 	// when it was no file: a folder, a link), error.
 	EvtProtectedFileNotRestored EventType = "ProtectedFileNotRestored"
+	// EvtProtectedFileChangedBetweenTurns records that a guarded file
+	// changed while no agent turn was running, most likely by the human,
+	// and the change was kept. It is posted on the tasks of the agent whose
+	// turn found it, which did not make it. Details: file, was and now
+	// (what the path held: "a file", "nothing", "a link to <target>"),
+	// previous (where ritam's version from before was kept).
+	EvtProtectedFileChangedBetweenTurns EventType = "ProtectedFileChangedBetweenTurns"
 	// EvtToolCall records a tool call an agent's CLI was about to make, as
 	// ritam's hook saw it before the call ran: the tool, what it does (the
 	// summary: a command, a file, an address) and what ritam answered.

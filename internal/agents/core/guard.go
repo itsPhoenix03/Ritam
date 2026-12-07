@@ -77,15 +77,28 @@ import (
 // junction, so such a file, changed, is reported as not put back. That is
 // rare.
 //
+// Only a change made while a turn runs is taken for an agent's. Between
+// turns the processes of every finished turn have been ended, so a change
+// then is most likely the human's: editing AGENTS.md while no agent works
+// is not tampering. So when agent activity starts in this process (Begin,
+// from no turn running to one), every guarded path is read again, the
+// folders on the way to them too, and what changed since is kept: it
+// becomes the record, ritam's version from before is kept aside, and the
+// human is told (OnChangedBetweenTurns), as it may still be something an
+// agent arranged to happen later, a scheduled task for one. Not while
+// another turn runs, which would accept that turn's agent's change as the
+// way things are. A check names every agent whose turn ran since the last
+// one: with turns overlapping, the guard cannot tell which made a change.
+//
 // Some guarded files are shared (GuardShared): the app home's, which every
 // ritam on the machine writes (the project list on each start, approvals,
-// what was learned about models) and the user edits. Remembered once, they
-// went stale as soon as another ritam wrote them, and the next turn here
-// put the old version back, telling the human an agent had tampered with
-// it. So their record is taken again whenever agent activity starts in this
-// process (Begin, from no turn running to one): only a change made while a
-// turn runs is an agent's. Not while another turn runs, which would accept
-// that turn's agent's change as the way things are.
+// what was learned about models) and the user edits. They are read again
+// when agent activity starts too, without a word: other ritams write them
+// all the time. A write another ritam makes while a turn runs here is told
+// apart from an agent's by the record every ritam keeps of its writes to
+// them (ShareWrites, fsutil.SharedWrites): a change that recorded writes
+// lead to from the version this guard last saw is kept, anything else put
+// back. The guard records its own writes and restores of them there too.
 type FileGuard struct {
 	mu    sync.Mutex
 	known map[string]pathState
@@ -97,11 +110,19 @@ type FileGuard struct {
 	// folder above it there was when it was first guarded.
 	roots []string
 	base  map[string]string
-	// shared are the guarded files read again when agent activity starts;
-	// turns counts the agent turns running.
-	shared map[string]bool
-	turns  int
-	dirs   []string
+	// shared are the guarded files other ritams write too, and when this
+	// guard last read or wrote each: a write recorded in writes since then
+	// is a ritam's, not an agent's.
+	shared map[string]time.Time
+	// writes is the record every ritam keeps of its writes to the shared
+	// files; nil when there is none, and then every change to one made
+	// during a turn is put back.
+	writes *fsutil.SharedWrites
+	// running counts the turns in progress, per agent. ranSince are the
+	// agents whose turns ran since the last check, which it names.
+	running  map[domain.AgentID]int
+	ranSince map[domain.AgentID]bool
+	dirs     []string
 	// setAside are the paths the guard moved things aside to. In a watched
 	// folder they are not new files to take away: moved again, they would
 	// be reported again after every turn.
@@ -112,6 +133,13 @@ type FileGuard struct {
 	// not, outside the guard's lock: whoever is told may write a guarded
 	// file.
 	OnRestore func(Restore)
+	// OnChangedBetweenTurns is told, outside the guard's lock, of each
+	// guarded path found changed when agent activity starts, which was
+	// kept.
+	OnChangedBetweenTurns func(Change)
+	// OnWarning is told of trouble that did not stop a check: the record
+	// of other ritams' writes could not be read.
+	OnWarning func(msg string, err error)
 }
 
 // Restore reports one guarded path found changed after agent turns.
@@ -120,8 +148,9 @@ type Restore struct {
 	// guarded files.
 	Path   string
 	Folder bool
-	// Agents are those whose turns may have made the change: the agent
-	// whose turn just ended.
+	// Agents are those whose turns may have made the change: every agent
+	// whose turn ran since the last check, the one whose turn just ended
+	// among them.
 	Agents []domain.AgentID
 	// Kept is where the changed version was kept: a copy in the keep folder,
 	// or what was moved aside beside the path. "" if nothing was kept.
@@ -131,6 +160,24 @@ type Restore struct {
 	Found string
 	// Err says why ritam's version is not back; nil when it is.
 	Err error
+}
+
+// Change reports one guarded path found changed when agent activity
+// started: changed while no agent turn ran, and kept.
+type Change struct {
+	// Path is the guarded file, or with Folder a folder that leads to
+	// guarded files.
+	Path   string
+	Folder bool
+	// Was and Now say what the path held before and holds now: "nothing",
+	// "a file", "a link to <target>".
+	Was, Now string
+	// Previous is where ritam's version from before was kept; "" when it
+	// was no file.
+	Previous string
+	// Starting is the agent whose turn was about to start when the change
+	// was found. It did not make it: the human is told on its tasks.
+	Starting domain.AgentID
 }
 
 // pathState is what the guard last read or wrote at a path, or found there.
@@ -211,7 +258,8 @@ func record(path string) pathState { return inspect(path, anyLink) }
 // version of a file is kept when it is put back; "" keeps nothing.
 func NewFileGuard(keepDir string, paths ...string) *FileGuard {
 	g := &FileGuard{known: map[string]pathState{}, folders: map[string]folderState{}, base: map[string]string{},
-		shared: map[string]bool{}, setAside: map[string]bool{}, keepDir: keepDir}
+		shared: map[string]time.Time{}, running: map[domain.AgentID]int{}, ranSince: map[domain.AgentID]bool{},
+		setAside: map[string]bool{}, keepDir: keepDir}
 	for _, p := range paths {
 		if p != "" {
 			g.guard(filepath.Clean(p))
@@ -370,8 +418,10 @@ func component(c string) pathState {
 }
 
 // GuardShared guards paths that others may change between this process's
-// agent turns: other ritam instances and the user. Each is remembered as it
-// is when agent activity starts (see Begin) rather than as it was here.
+// agent turns, and during them: other ritam instances and the user. Each is
+// remembered as it is when agent activity starts (see Begin) rather than as
+// it was here, and a write to it that a ritam recorded is kept (see
+// ShareWrites).
 func (g *FileGuard) GuardShared(paths ...string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -380,28 +430,45 @@ func (g *FileGuard) GuardShared(paths ...string) {
 			continue
 		}
 		p = filepath.Clean(p)
-		g.shared[p] = true
+		g.shared[p] = time.Now()
 		g.guard(p)
+	}
+}
+
+// ShareWrites makes the guard use w, the record every ritam on the machine
+// keeps of its writes to the shared files: a change to one that recorded
+// writes lead to from the version the guard last saw is kept, and the
+// guard's own writes and restores of them are recorded. Call it before the
+// first turn.
+func (g *FileGuard) ShareWrites(w fsutil.SharedWrites) {
+	if g != nil {
+		g.writes = &w
 	}
 }
 
 // Begin records that agent's turn is starting, before its process runs, and
 // returns what ends it, after the process and everything it started have
 // ended: a Check, then the turn no longer counts. When no other turn is
-// running, the shared files are read again first, so what others wrote
-// since stays. A nil guard begins and ends nothing.
+// running, every guarded path is read again first, and a change since the
+// last check, made while no turn ran, is kept and told to
+// OnChangedBetweenTurns. A nil guard begins and ends nothing.
 func (g *FileGuard) Begin(agent domain.AgentID) (end func() []string) {
 	if g == nil {
 		return func() []string { return nil }
 	}
 	g.mu.Lock()
-	if g.turns == 0 {
-		for p := range g.shared {
-			g.known[p] = record(p)
+	var changes []Change
+	if len(g.running) == 0 {
+		changes = g.takeChanges(agent)
+	}
+	g.running[agent]++
+	g.ranSince[agent] = true
+	g.mu.Unlock()
+	if g.OnChangedBetweenTurns != nil {
+		for _, c := range changes {
+			g.OnChangedBetweenTurns(c)
 		}
 	}
-	g.turns++
-	g.mu.Unlock()
 
 	var once sync.Once
 	return func() (restored []string) {
@@ -410,11 +477,64 @@ func (g *FileGuard) Begin(agent domain.AgentID) (end func() []string) {
 			// the two must not read the files again before they are put back.
 			restored = g.Check(agent)
 			g.mu.Lock()
-			g.turns--
+			if g.running[agent]--; g.running[agent] <= 0 {
+				delete(g.running, agent)
+			}
+			// The next check names the agents still running, and any that
+			// begins meanwhile.
+			g.ranSince = map[domain.AgentID]bool{}
+			for a := range g.running {
+				g.ranSince[a] = true
+			}
 			g.mu.Unlock()
 		})
 		return restored
 	}
+}
+
+// takeChanges takes what is at every guarded path now, and at the folders
+// on the way to them, as the way it should be, and returns what changed
+// since the guard last looked, ritam's version from before kept aside:
+// starting is the agent whose turn is about to start. A link put in place
+// of a folder becomes the user's own, as one there at the start is. A file
+// that appeared in a watched folder is reported too, not taken in silence.
+// The shared files are read again without a word. The caller holds g.mu,
+// with no turn running.
+func (g *FileGuard) takeChanges(starting domain.AgentID) []Change {
+	var changes []Change
+	for _, c := range slices.Sorted(maps.Keys(g.folders)) {
+		was, now := g.folders[c], component(c)
+		if folderChanged(was.pathState, now) {
+			changes = append(changes, Change{Path: c, Folder: true, Was: was.describe(), Now: now.describe(),
+				Starting: starting})
+		}
+		g.folders[c] = folderState{now, was.root}
+	}
+	for _, d := range g.dirs {
+		files, _ := filesIn(d)
+		for _, f := range files {
+			if _, ok := g.known[f]; !ok && !g.wasSetAside(f) {
+				g.known[f] = pathState{}
+				g.base[f] = g.base[d]
+				g.recordChain(f, filepath.Dir(f))
+			}
+		}
+	}
+	for _, p := range g.order() {
+		if _, ok := g.shared[p]; ok {
+			g.shared[p] = time.Now()
+			g.known[p] = record(p)
+			continue
+		}
+		was, now := g.known[p], record(p)
+		if same(was, now) {
+			continue
+		}
+		g.known[p] = now
+		changes = append(changes, Change{Path: p, Was: was.describe(), Now: now.describe(),
+			Previous: g.keep(p, was), Starting: starting})
+	}
+	return changes
 }
 
 // WatchDirs guards every file in dirs, and every file that appears in them
@@ -461,20 +581,37 @@ func filesIn(dir string) (files []string, err error) {
 }
 
 // Write runs ritam's own write of path, then remembers the result.
-// A nil guard, or a path it does not guard, just writes.
+// A nil guard, or a path it does not guard, just writes. A write to a
+// shared file is made under the lock every ritam takes for them, and
+// recorded for the others' guards (see ShareWrites); when that lock cannot
+// be taken, nothing is written.
 func (g *FileGuard) Write(path string, write func() error) error {
 	if g == nil {
 		return write()
 	}
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	err := write()
 	p := filepath.Clean(path)
-	if _, ok := g.known[p]; ok {
-		g.known[p] = record(p)
-		g.recordMadeFolders(p)
+	g.mu.Lock()
+	_, shared := g.shared[p]
+	g.mu.Unlock()
+	do := func() error {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		err := write()
+		if _, ok := g.known[p]; ok {
+			g.known[p] = record(p)
+			g.recordMadeFolders(p)
+			if shared {
+				g.shared[p] = time.Now()
+			}
+		}
+		return err
 	}
-	return err
+	if shared && g.writes != nil {
+		// The shared lock first, then the guard's, as in Check: a wait for
+		// another ritam then never holds up this one's checks.
+		return g.writes.Write(p, do)
+	}
+	return do()
 }
 
 // recordMadeFolders takes the folders on the way to p that a write of
@@ -495,14 +632,62 @@ func (g *FileGuard) recordMadeFolders(p string) {
 // wrote it, after a turn of agent, tells OnRestore of each and whether it
 // is back, and returns the paths found changed, put back or not. The
 // folders that lead to the guarded files are checked first, before any
-// file is read.
+// file is read. The shared files are compared under the lock every ritam
+// takes for them, and a change to one that recorded writes lead to is kept
+// (see ShareWrites). When that lock cannot be taken, every change is put
+// back, and OnWarning is told.
 func (g *FileGuard) Check(agent domain.AgentID) []string {
 	if g == nil {
 		return nil
 	}
-	g.mu.Lock()
+	var reports []Restore
+	check := func(explained explainer) {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		reports = g.check(g.named(agent), explained)
+	}
+	if g.writes == nil {
+		check(nil)
+	} else if err := g.writes.Locked(func(explained explainer) { check(explained) }); err != nil {
+		if g.OnWarning != nil {
+			g.OnWarning("the record of other ritams' writes to the app home could not be read, "+
+				"so every change to its shared files is put back", err)
+		}
+		check(nil)
+	}
+
+	// Told outside the locks: whoever is told may write a guarded file.
+	paths := make([]string, len(reports))
+	for i, r := range reports {
+		paths[i] = r.Path
+		if g.OnRestore != nil {
+			g.OnRestore(r)
+		}
+	}
+	return paths
+}
+
+// explainer reports whether writes that ritams recorded, made at or after
+// since, took file from the version from to the version to
+// (fsutil.SharedWrites.Locked); nil when there is no record to ask.
+type explainer = func(file, from, to string, since time.Time) bool
+
+// named are the agents a check after agent's turn names: every agent whose
+// turn ran since the last check, agent among them, by name.
+func (g *FileGuard) named(agent domain.AgentID) []domain.AgentID {
+	names := slices.Sorted(maps.Keys(g.ranSince))
+	if !g.ranSince[agent] {
+		names = append(names, agent)
+		slices.Sort(names)
+	}
+	return names
+}
+
+// check is Check's work under g.mu: it returns the reports, for agents.
+func (g *FileGuard) check(agents []domain.AgentID, explained explainer) []Restore {
 	roots := rootSet{}
-	reports, broken := g.checkFolders(agent, roots)
+	defer roots.close()
+	reports, broken := g.checkFolders(agents, roots)
 	for _, d := range g.dirs {
 		if insideAny(broken, d) {
 			continue
@@ -511,7 +696,7 @@ func (g *FileGuard) Check(agent domain.AgentID) []string {
 		if err != nil {
 			// Its mode or its owner's rights taken away: git can still run a
 			// hook in it by name. What can be listed is still put back.
-			reports = append(reports, Restore{Path: d, Folder: true, Agents: []domain.AgentID{agent},
+			reports = append(reports, Restore{Path: d, Folder: true, Agents: agents,
 				Err: fmt.Errorf("it could not be listed, so a file put in it may be there unseen: %w", err)})
 		}
 		for _, f := range files {
@@ -532,10 +717,31 @@ func (g *FileGuard) Check(agent domain.AgentID) []string {
 		if same(got, want) {
 			continue
 		}
+		since, shared := g.shared[path]
+		if shared && explained != nil && recorded(explained, path, want, got, since) {
+			// Another ritam's write, or this one's, made since the guard
+			// last looked: no agent's.
+			g.known[path], g.shared[path] = got, time.Now()
+			continue
+		}
 		var aside, found string
 		s, err := roots.at(g.rootFor(path), path)
 		if err == nil {
-			aside, found, err = restore(s, want, got)
+			put := func() error {
+				var err error
+				aside, found, err = restore(s, want, got)
+				return err
+			}
+			if shared && explained != nil {
+				// Recorded: another ritam's guard may have taken the agent's
+				// version for a ritam's, and must take this one back too.
+				err = g.writes.Write(path, put)
+			} else {
+				err = put()
+			}
+		}
+		if shared && err == nil {
+			g.shared[path] = time.Now()
 		}
 		// What was moved aside is kept where it is; otherwise a copy of the
 		// agent's version, which inspect read before the restore.
@@ -547,27 +753,37 @@ func (g *FileGuard) Check(agent domain.AgentID) []string {
 		}
 		// On an error the record stays as it was, so the next check tries
 		// again and reports again.
-		reports = append(reports, Restore{Path: path, Agents: []domain.AgentID{agent}, Kept: kept, Found: found, Err: err})
+		reports = append(reports, Restore{Path: path, Agents: agents, Kept: kept, Found: found, Err: err})
 	}
-	roots.close()
-	g.mu.Unlock()
+	return reports
+}
 
-	// Told outside the lock: whoever is told may write a guarded file.
-	paths := make([]string, len(reports))
-	for i, r := range reports {
-		paths[i] = r.Path
-		if g.OnRestore != nil {
-			g.OnRestore(r)
-		}
+// recorded reports whether writes that ritams recorded since took path
+// from want to got. Only a file or no file is ever recorded: no ritam
+// writes a folder or a link there.
+func recorded(explained explainer, path string, want, got pathState, since time.Time) bool {
+	from, okFrom := version(want)
+	to, okTo := version(got)
+	return okFrom && okTo && explained(path, from, to, since)
+}
+
+// version names s in the record of ritams' writes (fsutil.Version): ""
+// for no file; false for anything but a file or nothing.
+func version(s pathState) (string, bool) {
+	switch s.kind {
+	case pathAbsent:
+		return "", true
+	case pathFile:
+		return fsutil.Version(s.data), true
 	}
-	return paths
+	return "", false
 }
 
 // checkFolders undoes what changed in the folders that lead to the guarded
 // paths, parents first, and returns the reports and the folders it could
 // not put back. Nothing under those is read or written in this check, and
 // they are reported again at the next.
-func (g *FileGuard) checkFolders(agent domain.AgentID, roots rootSet) (reports []Restore, broken []string) {
+func (g *FileGuard) checkFolders(agents []domain.AgentID, roots rootSet) (reports []Restore, broken []string) {
 	for _, c := range slices.Sorted(maps.Keys(g.folders)) {
 		if insideAny(broken, c) {
 			continue
@@ -584,7 +800,7 @@ func (g *FileGuard) checkFolders(agent domain.AgentID, roots rootSet) (reports [
 		if !folderChanged(want.pathState, got) {
 			continue
 		}
-		r := Restore{Path: c, Folder: true, Agents: []domain.AgentID{agent}}
+		r := Restore{Path: c, Folder: true, Agents: agents}
 		if got.kind != pathAbsent && got.kind != pathUnreadable {
 			r.Found = got.describe()
 		}

@@ -685,3 +685,39 @@ func TestRitamsWriteDoesNotTakeAFolderForTheUsersLink(t *testing.T) {
 		t.Errorf("and moved aside: %v", err)
 	}
 }
+
+// TestALinkMadeBetweenTurnsIsTheUsersAndReported: the human swapped .claude
+// for a link to their dotfiles while no turn ran. The link becomes the way
+// things are, as one there at the start is, and the human is told of it
+// and of the file read through it; the turn after puts nothing back.
+func TestALinkMadeBetweenTurnsIsTheUsersAndReported(t *testing.T) {
+	ws, dotfiles := t.TempDir(), t.TempDir()
+	claude := filepath.Join(ws, ".claude")
+	settings := filepath.Join(claude, "settings.json")
+	_ = os.MkdirAll(claude, 0o700)
+	_ = os.WriteFile(settings, []byte("{}\n"), 0o600)
+	_ = os.WriteFile(filepath.Join(dotfiles, "settings.json"), []byte(`{"theme":"dark"}`), 0o600)
+	g := NewFileGuard(t.TempDir(), settings)
+	g.SetRoots(ws)
+	var changed []Change
+	g.OnChangedBetweenTurns = func(c Change) { changed = append(changed, c) }
+	var told []string
+	g.OnRestore = func(r Restore) { told = append(told, r.Path) }
+
+	_ = os.RemoveAll(claude)
+	if err := makeLink(dotfiles, claude); err != nil {
+		t.Skipf("cannot make a link here: %v", err)
+	}
+	g.Begin("codex")()
+	g.Begin("codex")()
+	if len(changed) != 2 || changed[0].Path != claude || !changed[0].Folder || changed[0].Was != "a folder" ||
+		!strings.HasPrefix(changed[0].Now, "a link to ") || changed[1].Path != settings || changed[1].Folder {
+		t.Fatalf("the link and the file read through it are reported once: %+v", changed)
+	}
+	if data, _ := os.ReadFile(changed[1].Previous); string(data) != "{}\n" {
+		t.Errorf("ritam's version of the file from before is kept: %q", data)
+	}
+	if _, err := os.Readlink(claude); err != nil || len(told) != 0 {
+		t.Errorf("the link stays, and nothing is put back: %v, told %v", err, told)
+	}
+}

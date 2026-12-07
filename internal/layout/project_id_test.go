@@ -140,6 +140,9 @@ func TestRegistryDropsUnsafeIDs(t *testing.T) {
 	if err := reg.Save(); err != nil {
 		t.Fatal(err)
 	}
+	if got := reg.Recovered(); len(got) != 1 {
+		t.Errorf("the dropped entry is reported once, not again at every save: %v", got)
+	}
 	saved, _ := os.ReadFile(path)
 	if strings.Contains(string(saved), "victim") {
 		t.Errorf("the unsafe id was written back:\n%s", saved)
