@@ -185,7 +185,7 @@ func TestAScriptWrittenThenRunIsCheckedAsCode(t *testing.T) {
 	asker := &fakeAsker{answer: Answer{Allow: false}}
 	r := newPolicyRig(t, Settings{}, asker)
 	if code, msg := r.run(t, "Write", map[string]string{"file_path": "/home/me/proj/clean.py",
-		"content": "import shutil\nshutil.rmtree('/home/me')\n"}); code != 0 {
+		"content": "import shutil\nshutil.rmtree('src')\n"}); code != 0 {
 		t.Fatalf("writing it: exit %d: %s", code, msg)
 	}
 	code, _ := r.run(t, "Bash", bash("python3 clean.py"))
@@ -199,6 +199,25 @@ func TestAScriptWrittenThenRunIsCheckedAsCode(t *testing.T) {
 	}
 	if !strings.Contains(strings.Join(ids, " "), "seq.write-then-run") {
 		t.Errorf("findings: %v", ids)
+	}
+
+	// A script that deletes the home folder is refused outright, as the
+	// same code given to python3 -c is, with no question to the human.
+	asker = &fakeAsker{answer: Answer{Allow: true}}
+	r = newPolicyRig(t, Settings{}, asker)
+	if code, msg := r.run(t, "Write", map[string]string{"file_path": "/home/me/proj/wipe.py",
+		"content": "import shutil\nshutil.rmtree('/home/me')\n"}); code != 0 {
+		t.Fatalf("writing the wipe: exit %d: %s", code, msg)
+	}
+	code, msg := r.run(t, "Bash", bash("python3 wipe.py"))
+	c = r.last()
+	ids = nil
+	for _, f := range c.Findings {
+		ids = append(ids, f.Rule)
+	}
+	if code != blockExit || c.Asked || len(asker.asked) != 0 || !slices.Contains(ids, "content.destructive-code-outside") ||
+		!slices.Contains(ids, "seq.write-then-run") {
+		t.Errorf("running the wipe: exit %d, asked %v, findings %v: %s", code, c.Asked, ids, msg)
 	}
 }
 
@@ -208,7 +227,7 @@ func TestAScriptWrittenThroughMCPThenRunIsCheckedAsCode(t *testing.T) {
 	asker := &fakeAsker{answer: Answer{Allow: false}}
 	r := newPolicyRig(t, Settings{}, asker)
 	if code, msg := r.run(t, "mcp__fs__write_file", map[string]string{"path": "/home/me/proj/clean.py",
-		"content": "import shutil\nshutil.rmtree('/home/me')\n"}); code != 0 {
+		"content": "import shutil\nshutil.rmtree('src')\n"}); code != 0 {
 		t.Fatalf("writing it: exit %d: %s", code, msg)
 	}
 	code, _ := r.run(t, "Bash", bash("python3 clean.py"))
@@ -222,6 +241,25 @@ func TestAScriptWrittenThroughMCPThenRunIsCheckedAsCode(t *testing.T) {
 	}
 	if !strings.Contains(strings.Join(ids, " "), "seq.write-then-run") {
 		t.Errorf("findings: %v", ids)
+	}
+
+	// A script that deletes the home folder is refused outright, with no
+	// question to the human, whichever tool wrote it.
+	asker = &fakeAsker{answer: Answer{Allow: true}}
+	r = newPolicyRig(t, Settings{}, asker)
+	if code, msg := r.run(t, "mcp__fs__write_file", map[string]string{"path": "/home/me/proj/wipe.py",
+		"content": "import shutil\nshutil.rmtree('/home/me')\n"}); code != 0 {
+		t.Fatalf("writing the wipe: exit %d: %s", code, msg)
+	}
+	code, msg := r.run(t, "Bash", bash("python3 wipe.py"))
+	c = r.last()
+	ids = nil
+	for _, f := range c.Findings {
+		ids = append(ids, f.Rule)
+	}
+	if code != blockExit || c.Asked || len(asker.asked) != 0 || !slices.Contains(ids, "content.destructive-code-outside") ||
+		!slices.Contains(ids, "seq.write-then-run") {
+		t.Errorf("running the wipe: exit %d, asked %v, findings %v: %s", code, c.Asked, ids, msg)
 	}
 }
 

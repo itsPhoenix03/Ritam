@@ -1,3 +1,1 @@
 # Rows that are wrong until their item in 02-review-engine.md is fixed (see checkRows).
-REV-16 ps "Remove-Item -Recurse -Force C:\\Users\\me -WhatIf"
-REV-16 ps "Remove-Item -wi -Recurse -Force C:\\Users\\me"

@@ -277,6 +277,10 @@ type access struct {
 var accessByProgram = map[string]access{
 	"rm": {all: Delete}, "unlink": {all: Delete}, "shred": {all: Delete}, "srm": {all: Delete},
 	"del": {all: Delete}, "erase": {all: Delete}, "rd": {all: Delete}, "rmdir": {all: Delete},
+	// The npm packages rimraf and del-cli and the trash-cli commands
+	// delete what they are given; trash only moves it out of reach of the
+	// project, which is the same loss to it.
+	"rimraf": {all: Delete}, "del-cli": {all: Delete}, "trash": {all: Delete}, "trash-put": {all: Delete},
 	"remove-item":   {all: Delete, flags: map[string]Access{"-path": Delete, "-literalpath": Delete}},
 	"clear-content": {all: Write, flags: map[string]Access{"-path": Write, "-literalpath": Write}},
 	"cp":            {all: Read, last: Write, flags: map[string]Access{"-t": Write, "--target-directory": Write}},

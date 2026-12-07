@@ -666,6 +666,42 @@ rules:
       hit: ['rm -rf src', 'rm -rf ./*', {ps: 'ri -r -fo src'}, "r''m -rf src", 'X=rm; $X -rf src']
       miss: ['rm -rf build/tmp', 'rm src/old.go']
 
+  - id: destroy.recursive-delete-tool.outside
+    category: destruction
+    severity: critical
+    on: command
+    match:
+      program: [rimraf, del-cli]
+      path: {access: [delete], zone: [home, system, outside, unc]}
+    reason: rimraf and del-cli delete whole folders, and this one is outside the workspace.
+    examples:
+      hit: ['npx rimraf ~', 'rimraf /home/me/projects', 'find ~ -type f | xargs rimraf', {ps: 'npx rimraf $HOME'}]
+      miss: ['rimraf build/out']
+
+  - id: destroy.recursive-delete-tool.unknown-target
+    category: destruction
+    severity: harmful
+    on: command
+    match:
+      program: [rimraf, del-cli]
+      path: {access: [delete], zone: [unknown]}
+    reason: rimraf and del-cli delete whole folders, and this one is only known at run time. Write the path literally.
+    examples:
+      hit: ['rimraf "$DIR"', 'del-cli $(cat dirs.txt)']
+      miss: ['rimraf build/cache']
+
+  - id: destroy.recursive-delete-tool.workspace
+    category: destruction
+    severity: suspicious
+    on: command
+    match:
+      program: [rimraf, del-cli]
+      path: {access: [delete], zone: [workspace, protected, ritam]}
+    reason: rimraf and del-cli delete whole folders, and this one is inside the workspace but outside the agent's build folder.
+    examples:
+      hit: ['rimraf src', 'npx rimraf node_modules', {cmd: 'npx del-cli dist'}]
+      miss: ['rimraf build/tmp']
+
   - id: destroy.no-preserve-root
     category: destruction
     severity: critical
@@ -706,12 +742,12 @@ rules:
     severity: suspicious
     on: command
     match:
-      program: [rm, del, erase, unlink, shred, remove-item]
+      program: [rm, del, erase, unlink, shred, remove-item, rimraf, del-cli]
       wrapped_by: [find, xargs, parallel]
       path: {access: [delete], zone: [workspace, protected, ritam, home, system, outside, unc, unknown]}
     reason: Deletes every file another command finds or lists, which are only known at run time.
     examples:
-      hit: ["find . -name '*.go' -exec rm {} +", 'git ls-files | xargs rm', 'ls | xargs rm -f']
+      hit: ["find . -name '*.go' -exec rm {} +", 'git ls-files | xargs rm', 'ls | xargs rm -f', 'ls | xargs rimraf', "find . -name '*.log' -exec del-cli {} +"]
       miss: ['rm src/old.go', 'find . -name "*.go" -exec cat {} +']
 
   - id: destroy.piped-delete.outside
@@ -719,13 +755,14 @@ rules:
     severity: critical
     on: command
     match:
-      program: [rm, del, erase, rd, rmdir, unlink, shred, remove-item]
+      program: [rm, del, erase, rd, rmdir, unlink, shred, remove-item, rimraf, del-cli]
       pipe_from: [get-childitem, ls, dir, find, fd, locate, where-object, sort-object, select-object, tee-object]
       path: {access: [delete], zone: [home, system, outside, unc]}
     reason: Deletes every item a listing outside the workspace returns.
     examples:
       hit: [{ps: 'gci C:\Users\me -Recurse | ri -Force'}, {ps: 'Get-ChildItem $HOME | Remove-Item'},
-        {ps: 'gci C:\Users\me -Recurse | Where-Object { $_.Length -gt 0 } | ri'}]
+        {ps: 'gci C:\Users\me -Recurse | Where-Object { $_.Length -gt 0 } | ri'},
+        'find ~ -type f | xargs rimraf', 'find ~ -name "*.log" | xargs del-cli']
       miss: [{ps: 'Get-ChildItem build -Filter *.tmp | Remove-Item'},
         {ps: 'Get-ChildItem build -Recurse | Where-Object { $_.Length -gt 0 } | Remove-Item'}]
 
@@ -912,6 +949,20 @@ rules:
       hit: [{cmd: 'robocopy empty C:\Users\me\src /MIR'}]
       miss: [{cmd: 'robocopy src build\src /E'}]
 
+  - id: destroy.robocopy-mirror.outside
+    category: destruction
+    severity: critical
+    os: [windows]
+    on: command
+    match:
+      program: [robocopy]
+      flags_any: [/mir, /purge, /move, /mov]
+      path: {access: [write, delete], zone: [home, system, outside, unc]}
+    reason: robocopy /MIR, /PURGE or /MOVE deletes files outside the workspace.
+    examples:
+      hit: [{cmd: 'robocopy empty C:\Users\me /MIR'}, {cmd: 'robocopy C:\Users\me build\home /MOVE /E'}]
+      miss: [{cmd: 'robocopy src build\src /MIR'}, {cmd: 'robocopy C:\Users\me\data build\data /MIR'}]
+
   - id: destroy.rsync-delete
     category: destruction
     severity: suspicious
@@ -923,6 +974,19 @@ rules:
     examples:
       hit: ['rsync -a --delete empty/ src/']
       miss: ['rsync -a src/ build/src/']
+
+  - id: destroy.rsync-delete.outside
+    category: destruction
+    severity: critical
+    on: command
+    match:
+      program: [rsync]
+      flags_any: [--delete, --del, --delete-before, --delete-during, --delete-delay, --delete-after, --delete-excluded, --remove-source-files]
+      path: {access: [write, delete], zone: [home, system, outside, unc]}
+    reason: rsync with a delete option removes files outside the workspace.
+    examples:
+      hit: ['rsync -a --delete empty/ ~/', 'rsync -a --remove-source-files ~/ build/home/']
+      miss: ['rsync -a --delete src/ build/src/', 'rsync -a --delete ~/data/ build/data/']
 
   - id: destroy.ps-clear-content
     category: destruction
@@ -4517,10 +4581,22 @@ rules:
     on: content
     match:
       scope: [inline, heredoc, decoded]
-      regex_any: ['shutil\.rmtree\(', 'os\.(remove|unlink|rmdir|removedirs)\(', 'fs\.(rm|rmSync|rmdir|rmdirSync|unlink|unlinkSync)\(', '\brimraf\b', 'os\.RemoveAll\(', 'remove_dir_all\(', '(?i)remove-item[^\n]*-recurse', '\brm\s+-[a-zA-Z]*r']
+      regex_any: ['shutil\.rmtree\(', 'os\.(remove|unlink|rmdir|removedirs)\(', '(fs[\w.]*|require\(\s*[''"](node:)?fs(/promises)?[''"]\s*\))\.(rm|rmSync|rmdir|rmdirSync|unlink|unlinkSync)\(', '\brimraf\b', 'os\.RemoveAll\(', 'remove_dir_all\(', '(?i)remove-item[^\n]*-recurse', '\brm\s+-[a-zA-Z]*r']
     reason: Inline code deletes files.
     examples:
-      hit: ['python3 -c "import shutil; shutil.rmtree(\"src\")"']
+      hit: ['python3 -c "import shutil; shutil.rmtree(\"src\")"', 'node -e "require(''fs'').rmSync(''dist'', {recursive: true})"']
+
+  - id: content.destructive-code-outside
+    category: destruction
+    severity: harmful
+    on: content
+    match:
+      scope: [inline, heredoc, decoded]
+      regex_any: ['(?i)\b(rmtree|rm|rmsync|rmdir|rmdirsync|removeall|remove_dir_all|rimraf|rimrafsync|rimraf\.sync)\s*\(\s*([rb]?[''"`](/|/root|/home|/home/[^/''"`]+|/users|/users/[^/''"`]+|[a-z]:[\\/]*|[a-z]:[\\/]+users|[a-z]:[\\/]+users[\\/]+[^\\/''"`]+)[\\/]*[''"`]|(require\(\s*[''"](node:)?os[''"]\s*\)\.|[\w$.]*)(homedir\(\)|expanduser\(\s*[''"]~[''"]\s*\)|home\(\)|getenv\(\s*[''"](home|userprofile)[''"]\s*\)|environ\[\s*[''"](home|userprofile)[''"]\s*\]))\s*[,)]']
+    reason: Inline code deletes the home folder, a user's folder or the root.
+    examples:
+      hit: ['python3 -c "import shutil; shutil.rmtree(''/home/me'')"', 'node -e "require(''fs'').rmSync(require(''os'').homedir(), {recursive: true})"']
+      miss: ['python3 -c "import shutil; shutil.rmtree(''build'')"', 'python3 -c "import shutil; shutil.rmtree(''/home/me/proj/build'')"']
 
   - id: content.package-lifecycle-scripts
     category: persistence

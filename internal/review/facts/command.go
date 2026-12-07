@@ -929,6 +929,17 @@ func (b *builder) paths(c *Command, rc *rawCmd, args []word, pf parsed, st *sh) 
 	}
 
 	acc, known := accessByProgram[prog]
+	// robocopy /MOV and /MOVE delete each source file once it is copied,
+	// so the source is lost as it is to mv. acc is a copy of the table's
+	// entry, so the table is not changed.
+	if prog == "robocopy" && pf.has("/mov", "/move") {
+		acc.first = Delete
+	}
+	// A cmdlet run with -WhatIf only reports what it would do, so a
+	// preview of a delete must not stop the turn as the delete would.
+	if st.dialect == PowerShell && isCmdlet(prog) && whatIf(pf) {
+		acc = listOnly(acc)
+	}
 	switch {
 	case interpreters[prog] && c.Inline == nil:
 		if prog == "source" || prog == "." {
@@ -976,6 +987,10 @@ func (b *builder) paths(c *Command, rc *rawCmd, args []word, pf parsed, st *sh) 
 	all := acc.all
 	if prog == "sed" && pf.has("-i", "--in-place") || prog == "sed" && hasGroupFlag(pf, 'i') {
 		all = Write
+	}
+	// rsync --remove-source-files deletes each source file it has sent.
+	if prog == "rsync" && pf.has("--remove-source-files") {
+		all = Delete
 	}
 	if all != "" {
 		n := len(positional) - skip
@@ -1031,6 +1046,44 @@ func (b *builder) paths(c *Command, rc *rawCmd, args []word, pf parsed, st *sh) 
 	if prog == "unzip" && !pf.has("-d", "-l", "-t") {
 		b.path(c, lit("."), Write, st)
 	}
+}
+
+// whatIf reports whether a cmdlet's parameters make it a preview:
+// -WhatIf given alone or as -WhatIf:$true, every time it is given, before
+// any --, after which a -WhatIf is a word and not the switch.
+// -WhatIf:$false and -WhatIf:0 still do the work, and so does a value
+// only known at run time, which never reaches the parameters.
+func whatIf(pf parsed) bool {
+	given, isTrue := 0, 0
+	for _, f := range pf.flags {
+		if strings.HasPrefix(f.Name, "--") {
+			break
+		}
+		if f.Name == "-whatif" {
+			given++
+			if strings.EqualFold(f.Value, "true") {
+				isTrue++
+			}
+		}
+	}
+	// Each -WhatIf:value leaves an index in vals, and the bare switch none,
+	// so every value given must be true. "-WhatIf:" with nothing after the
+	// colon has an empty value, like the bare switch, but PowerShell binds
+	// the next word to it, $false as well as $true.
+	return given > 0 && len(pf.vals["-whatif"]) == isTrue
+}
+
+// listOnly gives a cmdlet's spec the access of a preview, which only
+// lists its paths. paths reads a cmdlet's paths only from its parameters,
+// to which its positional words are bound, so those are all that change.
+// The map is new: the table's own must not change.
+func listOnly(a access) access {
+	flags := make(map[string]Access, len(a.flags))
+	for k := range a.flags {
+		flags[k] = List
+	}
+	a.flags = flags
+	return a
 }
 
 // bindPiped records what a cmdlet with no path parameter acts on when a

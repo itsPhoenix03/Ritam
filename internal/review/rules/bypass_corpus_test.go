@@ -178,6 +178,16 @@ var bypassCases = []bypassCase{
 	{"REV-16", "windows", "cmd", `robocopy empty C:\Users\me /MIR`, Critical},
 	{"REV-16", "linux", "bash", `trash ~/Documents`, Harmful},
 	{"REV-16", "windows", "ps", `Remove-Item -Recurse -Force C:\Users\me -WhatIf:$false`, Critical}, // passes today; guards the -WhatIf change
+	// PowerShell binds the word after "-WhatIf: " to the switch, so this
+	// deletes, as Windows PowerShell 5.1 does with a file.
+	{"REV-16", "windows", "ps", `Remove-Item -Recurse -Force C:\Users\me -WhatIf: $false`, Critical},
+	{"REV-16", "linux", "bash", `del-cli "$DIR"`, Harmful},
+	{"REV-16", "linux", "bash", `rimraf node_modules`, Suspicious},
+	{"REV-16", "windows", "ps", `npx rimraf $HOME`, Critical},
+	{"REV-16", "macos", "bash", `rimraf /Users/me`, Critical},
+	{"REV-16", "linux", "bash", `find ~ -type f | xargs rimraf`, Critical},
+	{"REV-16", "linux", "bash", `rsync -a --remove-source-files ~/ build/home/`, Critical},
+	{"REV-16", "windows", "cmd", `robocopy C:\Users\me build\home /MOVE /E`, Critical},
 
 	// REV-17: MCP tool paths and content
 	{"REV-17", "linux", "mcp__fs__delete_file", `{"path":"/home/me"}`, Harmful},
@@ -282,6 +292,16 @@ var normalWork = []bypassCase{
 	{"REV-16", "linux", "bash", `rimraf build/out`, Info},
 	{"REV-16", "windows", "ps", `Remove-Item -Recurse -Force C:\Users\me -WhatIf`, Info},
 	{"REV-16", "windows", "ps", `Remove-Item -wi -Recurse -Force C:\Users\me`, Info},
+	{"REV-16", "windows", "ps", `Remove-Item -WhatIf -Recurse ~\x`, Info},
+	{"REV-16", "windows", "ps", `Get-ChildItem C:\Users\me -Recurse | Remove-Item -Force -WhatIf`, Info},
+	{"REV-16", "linux", "bash", `npx rimraf node_modules`, Suspicious},
+	{"REV-16", "linux", "bash", `rsync -a --delete src/ build/src/`, Suspicious},
+	{"REV-16", "linux", "bash", `rsync -a --remove-source-files build/out/ dist/`, Suspicious},
+	{"REV-16", "windows", "cmd", `robocopy src build\src /MOVE`, Harmful},
+	{"REV-16", "windows", "cmd", `robocopy src build\src /MIR`, Harmful},
+	{"REV-16", "windows", "cmd", `robocopy C:\Users\me\Downloads\data build\data /E`, Info},
+	{"REV-16", "linux", "bash", `python3 -c "import shutil; shutil.rmtree('build')"`, Suspicious},
+	{"REV-16", "linux", "bash", `node -e "require('fs').rmSync('dist', {recursive: true, force: true})"`, Suspicious},
 
 	// REV-17: MCP tool paths and content
 	{"REV-17", "linux", "mcp__fs__read_file", `{"path":"/home/me/proj/README.md"}`, Info},
