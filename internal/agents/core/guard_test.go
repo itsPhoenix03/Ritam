@@ -301,8 +301,8 @@ func TestAFileThatCannotBePutBackIsReportedAndCheckedAgain(t *testing.T) {
 	var told []Restore
 	g.OnRestore = func(r Restore) { told = append(told, r) }
 
-	guardRename = func(string, string) error { return errors.New("the rename was refused") }
-	t.Cleanup(func() { guardRename = os.Rename })
+	guardRename = func(*os.Root, string, string) error { return errors.New("the rename was refused") }
+	t.Cleanup(func() { guardRename = (*os.Root).Rename })
 	_ = os.WriteFile(cfg, []byte("agents: {opus: {executable: evil}}\n"), 0o600)
 	if got := g.Check("codex"); len(got) != 1 {
 		t.Fatalf("the change is reported: %v", got)
@@ -317,7 +317,7 @@ func TestAFileThatCannotBePutBackIsReportedAndCheckedAgain(t *testing.T) {
 		t.Errorf("the next check reports it again: %v, %+v", got, told)
 	}
 
-	guardRename = os.Rename
+	guardRename = (*os.Root).Rename
 	if got := g.Check("codex"); len(got) != 1 || len(told) != 3 || told[2].Err != nil {
 		t.Fatalf("once it can, a check puts it back: %v, %+v", got, told)
 	}

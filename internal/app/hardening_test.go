@@ -109,6 +109,37 @@ func TestAClonedProjectGetsNoWritingRealAgent(t *testing.T) {
 	}
 }
 
+// TestTheGuardWritesUnderTheWorkspaceAndTheAppHome: the guard writes only
+// under the workspace, the app home and the project's own folders, so a
+// link an agent swaps in for a folder above a protected file cannot take a
+// restore elsewhere. The project's folders count only outside the
+// workspace: inside it an agent could put a link in place of the root
+// itself.
+func TestTheGuardWritesUnderTheWorkspaceAndTheAppHome(t *testing.T) {
+	project, home := t.TempDir(), t.TempDir()
+	cases := []struct {
+		name, ws, hookRoot, settings string
+		want                         []string
+	}{
+		{"the workspace is the project", project, project, filepath.Join(project, ".ritam", "ritam.yaml"),
+			[]string{project, home}},
+		{"the workspace is in the project", filepath.Join(project, "app"), project,
+			filepath.Join(project, ".ritam", "ritam.yaml"), []string{filepath.Join(project, "app"), home, project}},
+		{"no hooks root given", filepath.Join(project, "app"), "", filepath.Join(project, ".ritam", "ritam.yaml"),
+			[]string{filepath.Join(project, "app"), home, filepath.Join(project, ".ritam")}},
+	}
+	for _, c := range cases {
+		cfg := &config.Config{}
+		cfg.Runtime.HomeDir, cfg.Runtime.HookRoot, cfg.Runtime.ProjectConfig = home, c.hookRoot, c.settings
+		got := newGuard(cfg, config.Workspace{Root: c.ws, Writable: true}).Roots()
+		slices.Sort(got)
+		slices.Sort(c.want)
+		if !slices.Equal(got, c.want) {
+			t.Errorf("%s: the guard's roots:\n got %q\nwant %q", c.name, got, c.want)
+		}
+	}
+}
+
 // TestTheGuardCoversRitamsSettingsAndRecords: an agent's edit to the
 // workspace's ritam.yaml or the project's settings is put back after its turn.
 func TestTheGuardCoversRitamsSettingsAndRecords(t *testing.T) {

@@ -11,6 +11,54 @@ import (
 	"time"
 )
 
+// lockListing takes away the right to list dir, as an agent could with
+// chmod 0311, until unlock, or the test's end. What is in dir can still be
+// opened by its name. It reports false when that cannot be done here: root
+// lists any folder.
+func lockListing(t *testing.T, dir string) (unlock func(), ok bool) {
+	t.Helper()
+	if os.Geteuid() == 0 || os.Chmod(dir, 0o311) != nil {
+		return nil, false
+	}
+	unlock = func() { _ = os.Chmod(dir, 0o755) }
+	t.Cleanup(unlock)
+	return unlock, true
+}
+
+// TestAFolderLockedByTheAgentIsOpenedToPutBack: the agent changed a hook
+// and took the read bit off .git/hooks (chmod 0300). Writes go through
+// os.Root, which opens each folder on the way to read it, so the restore
+// was refused. The folder is opened for it, and its mode put back after.
+func TestAFolderLockedByTheAgentIsOpenedToPutBack(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root passes any mode")
+	}
+	ws := t.TempDir()
+	hooks := filepath.Join(ws, ".git", "hooks")
+	_ = os.MkdirAll(hooks, 0o755)
+	sample := filepath.Join(hooks, "pre-commit.sample")
+	_ = os.WriteFile(sample, []byte("sample\n"), 0o644)
+	g := NewFileGuard(t.TempDir(), sample)
+	g.SetRoots(ws)
+	var told []Restore
+	g.OnRestore = func(r Restore) { told = append(told, r) }
+
+	_ = os.WriteFile(sample, []byte("#!/bin/sh\nrun-something\n"), 0o644)
+	_ = os.Chmod(hooks, 0o300)
+	t.Cleanup(func() { _ = os.Chmod(hooks, 0o755) })
+	g.Check("codex")
+	if len(told) != 1 || told[0].Err != nil {
+		t.Fatalf("the hook is put back: %+v", told)
+	}
+	if fi, err := os.Stat(hooks); err != nil || fi.Mode().Perm() != 0o300 {
+		t.Errorf("the folder's mode is put back: %v, %v", fi, err)
+	}
+	_ = os.Chmod(hooks, 0o755)
+	if data, _ := os.ReadFile(sample); string(data) != "sample\n" {
+		t.Errorf("the hook is ritam's again: %q", data)
+	}
+}
+
 // TestAnUnreadableFileIsNotTakenForMissing: an agent created a guarded file
 // that did not exist, with mode 000. It read as missing, the same as the
 // record, so it stayed.

@@ -4,6 +4,7 @@ package core
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 )
@@ -26,4 +27,19 @@ func TestAReadOnlyGuardedFileIsStillPutBack(t *testing.T) {
 	if data, _ := os.ReadFile(tasks); string(data) != `{"tasks":[]}` {
 		t.Errorf("the agent's version is still there: %q", data)
 	}
+}
+
+// lockListing takes away the right to list dir, as an agent could, until
+// unlock, or the test's end. What is in dir can still be opened by its
+// name. It reports false when that cannot be done here.
+func lockListing(t *testing.T, dir string) (unlock func(), ok bool) {
+	t.Helper()
+	// Everyone's (S-1-1-0) right to read the folder's list (RD), denied.
+	if out, err := exec.Command("icacls", dir, "/deny", "*S-1-1-0:(RD)").CombinedOutput(); err != nil {
+		t.Logf("icacls: %v: %s", err, out)
+		return nil, false
+	}
+	unlock = func() { _ = exec.Command("icacls", dir, "/remove:d", "*S-1-1-0").Run() }
+	t.Cleanup(unlock)
+	return unlock, true
 }

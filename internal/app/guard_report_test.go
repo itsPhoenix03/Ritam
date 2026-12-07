@@ -72,3 +72,31 @@ func TestAProtectedFileNotPutBackPausesTheAgentsTasks(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// TestAFolderOnTheWayToProtectedFilesIsReportedAsOne: the guard took a link
+// away from where .vscode was. The human is told of a folder that holds
+// protected files, not of a protected file, and of what was in its place.
+func TestAFolderOnTheWayToProtectedFilesIsReportedAsOne(t *testing.T) {
+	svc, _, events := stallService(t)
+	report := guardReport(svc.orch, logging.NewDiscard())
+
+	report(core.Restore{Path: "ws/.vscode", Folder: true, Agents: []domain.AgentID{"lead"}, Found: "a link to elsewhere"})
+	report(core.Restore{Path: "ws/.claude", Folder: true, Agents: []domain.AgentID{"lead"},
+		Err: errors.New("it was a link to dotfiles before, which is not made again")})
+	for _, c := range []struct {
+		typ  domain.EventType
+		want string
+	}{
+		{domain.EvtProtectedFileRestored,
+			"lead changed ws/.vscode, a folder that holds protected files; it was put back; a link to elsewhere was in its place"},
+		{domain.EvtProtectedFileNotRestored,
+			"lead changed ws/.claude, a folder that holds protected files, and ritam could not put it back: it was a link to dotfiles before"},
+	} {
+		if evs := events.ofType(c.typ); len(evs) != 1 || !strings.HasPrefix(evs[0].Summary, c.want) {
+			t.Errorf("the folder is named as one:\n got %+v\nwant %q", evs, c.want)
+		}
+	}
+	if err := shutdown(svc, 10*time.Second); err != nil {
+		t.Fatal(err)
+	}
+}

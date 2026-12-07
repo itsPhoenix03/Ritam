@@ -580,6 +580,7 @@ func newGuard(cfg *config.Config, ws config.Workspace) *core.FileGuard {
 		}
 	}
 	g := core.NewFileGuard(keep, paths...)
+	g.SetRoots(guardRoots(cfg, ws)...)
 	g.GuardShared(shared...)
 	if ws.Writable {
 		for _, d := range sensitiveDirs {
@@ -590,6 +591,27 @@ func newGuard(cfg *config.Config, ws config.Workspace) *core.FileGuard {
 		g.WatchDirs(hookDir)
 	}
 	return g
+}
+
+// guardRoots are the folders the guard writes under: the workspace, the app
+// home, and the project's folder and its .ritam folder (the project's
+// settings, its hooks' code), which lie outside the workspace when the
+// workspace is set elsewhere. One that lies in a folder listed before it,
+// the workspace first, is left out: its files are written under that root,
+// where a link put in its place is refused (core.FileGuard.SetRoots).
+// Agents write in the workspace, so no root may lie in it.
+func guardRoots(cfg *config.Config, ws config.Workspace) []string {
+	var roots []string
+	more := []string{ws.Root, cfg.Runtime.HomeDir, cfg.Runtime.HookRoot}
+	if cfg.Runtime.ProjectConfig != "" {
+		more = append(more, filepath.Dir(cfg.Runtime.ProjectConfig))
+	}
+	for _, r := range more {
+		if r != "" && !slices.ContainsFunc(roots, func(in string) bool { return config.Within(in, r) }) {
+			roots = append(roots, r)
+		}
+	}
+	return roots
 }
 
 // guardReport tells the human of each protected file the guard found
@@ -625,15 +647,21 @@ func guardReport(orch *orchestrator.Orchestrator, log *logging.Logger) func(core
 		if r.Kept != "" {
 			after += "; the changed version is kept in " + r.Kept
 		}
+		// A folder is reported when a link or a file took its place on the
+		// way to protected files (.git, .vscode, .git/hooks).
+		what := "a protected file"
+		if r.Folder {
+			what = "a folder that holds protected files"
+		}
 		if r.Err == nil {
-			ev.Summary = fmt.Sprintf("%s changed %s, a protected file; it was put back%s", who, r.Path, after)
+			ev.Summary = fmt.Sprintf("%s changed %s, %s; it was put back%s", who, r.Path, what, after)
 			log.Warn("an agent changed a protected file; put back", "agent", who, "file", r.Path,
 				"found", r.Found, "kept", r.Kept)
 		} else {
 			ev.Type = domain.EvtProtectedFileNotRestored
 			ev.Details["error"] = r.Err.Error()
-			ev.Summary = fmt.Sprintf("%s changed %s, a protected file, and %s could not put it back: %v%s",
-				who, r.Path, brand.Name, r.Err, after)
+			ev.Summary = fmt.Sprintf("%s changed %s, %s, and %s could not put it back: %v%s",
+				who, r.Path, what, brand.Name, r.Err, after)
 			if len(tasks) > 0 {
 				ev.Summary += "; the task is paused"
 			}

@@ -87,9 +87,15 @@ func WriteAtomic(path string, data []byte) error {
 // SetAside renames a file ritam cannot read to <path>.bad-<time>, so it
 // is kept for a human to look at, and returns the new name.
 func SetAside(path string) (string, error) {
-	bad := path + ".bad-" + time.Now().Format("20060102-150405.000")
+	bad := AsideName(path)
 	if err := os.Rename(path, bad); err != nil {
 		return "", err
 	}
 	return bad, nil
+}
+
+// AsideName is the name SetAside gives what it moves aside from path now:
+// <path>.bad-<time>.
+func AsideName(path string) string {
+	return path + ".bad-" + time.Now().Format("20060102-150405.000")
 }
