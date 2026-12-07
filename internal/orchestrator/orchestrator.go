@@ -2069,7 +2069,9 @@ func (o *Orchestrator) kickoff(ctx context.Context, t *domain.Task) error {
 // Reopen brings a completed task back so a human can follow it up with
 // agent to, and queues content as the message the run loop opens with. The
 // agents resume their own CLI sessions, so they answer with the whole earlier
-// deliberation in mind. The caller starts RunTask.
+// deliberation in mind. As after a resume, every agent dropped in the run is
+// back on the task, with no failures counted against it. The caller starts
+// RunTask.
 func (o *Orchestrator) Reopen(ctx context.Context, id domain.TaskID, to domain.AgentID, content string) error {
 	t, err := o.Tasks.Get(ctx, id)
 	if err != nil {
@@ -2084,6 +2086,10 @@ func (o *Orchestrator) Reopen(ctx context.Context, id domain.TaskID, to domain.A
 	if _, err := o.Tasks.Reopen(ctx, id, domain.HumanAgentID, "follow-up to "+string(to)); err != nil {
 		return err
 	}
+	// The failed turns counted in the run that completed are forgotten too:
+	// kept, one failure in the follow-up could be taken as the last one
+	// allowed and drop the agent the human just asked.
+	o.clearFailures(id, "")
 	o.Events.emit(ctx, domain.EvtHumanOverride, id, domain.HumanAgentID, "REOPEN -> "+string(to), nil)
 	if t, err = o.Tasks.Get(ctx, id); err != nil {
 		return err

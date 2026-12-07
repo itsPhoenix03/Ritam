@@ -42,7 +42,7 @@ From the `transitions` map in `internal/domain/task.go`. `CanTransition(from, to
 
 Two moves are deliberately not in the table, because nothing an agent or the run loop does should cause them; only the human does, each through its own method:
 
-- **Reopen** (`TaskManager.Reopen`): `COMPLETED -> DELIBERATING` for a follow-up. The accepted decision stays; a new `FINAL_DECISION` supersedes it.
+- **Reopen** (`TaskManager.Reopen`): `COMPLETED -> DELIBERATING` for a follow-up, with dropped agents and unreadable-reply counts cleared (`Orchestrator.Reopen` also clears failure counts), so an agent dropped in the run can be asked. The accepted decision stays; a new `FINAL_DECISION` supersedes it.
 - **Retry** (`TaskManager.Retry`): `FAILED -> DELIBERATING`, with the failure reason cleared (it stays in the events), dropped agents and unreadable-reply counts cleared, and a fresh allowance. The authority is told the task had failed and why.
 
 ## 3. What moves a task
@@ -103,4 +103,4 @@ When the authority's `FINAL_DECISION` arrives, in order:
 
 ## 7. Agents leaving a task
 
-A supporting agent whose turns keep failing, whose replies cannot be read, or whose account cannot run its model is **dropped** (`Task.Dropped`, stored with the task): its queued messages are discarded, it receives nothing more, the requests it owed are closed, and the authority is told once to carry on without it. A message later sent to a dropped agent is recorded but not delivered, and its sender is told. The failure policy is in [architecture.md](architecture.md#5-failure-handling). The authority is never dropped; its failures pause the task. Resuming or retrying the task puts every dropped agent back.
+A supporting agent whose turns keep failing, whose replies cannot be read, or whose account cannot run its model is **dropped** (`Task.Dropped`, stored with the task): its queued messages are discarded, it receives nothing more, the requests it owed are closed, and the authority is told once to carry on without it. A message later sent to a dropped agent is recorded but not delivered, and its sender is told. The failure policy is in [architecture.md](architecture.md#5-failure-handling). The authority is never dropped; its failures pause the task. Resuming or retrying the task, or following it up, puts every dropped agent back.

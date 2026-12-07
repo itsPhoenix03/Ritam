@@ -195,6 +195,12 @@ var ErrNotReopenable = errors.New("only a completed task can be reopened")
 // this one method. The accepted decision is left untouched: if the follow-up
 // produces a new FINAL_DECISION, it supersedes the old one, which stays on
 // record.
+//
+// Like Retry it puts every dropped agent back and forgets their unreadable
+// replies. A task keeps its drops after it completes, and a follow-up to an
+// agent dropped in the run was recorded and handed to nobody; refusing it
+// instead would leave the human no way at all to ask that agent, since a
+// completed task cannot be paused and resumed.
 func (tm *TaskManager) Reopen(ctx context.Context, id domain.TaskID, by domain.AgentID, reason string) (*domain.Task, error) {
 	var from domain.TaskState
 	t, err := tm.change(ctx, id, func(t *domain.Task) error {
@@ -207,6 +213,8 @@ func (tm *TaskManager) Reopen(ctx context.Context, id domain.TaskID, by domain.A
 		t.FollowUp = true
 		t.FollowUpWork = false
 		t.Closing = false
+		t.Dropped = nil
+		t.MalformedCount = nil
 		resetAllowance(t)
 		return nil
 	})

@@ -33,6 +33,12 @@ func SetMaxHold(d time.Duration) { maxHold = d }
 // Assign sends the authority its opening brief, for tests.
 func (o *Orchestrator) Assign(ctx context.Context, t *domain.Task) error { return o.assign(ctx, t) }
 
+// RetryPendingForTest reports whether a retry of agent's turn is still to be
+// sent. The retry's goroutine clears it only after handing the turn over.
+func (o *Orchestrator) RetryPendingForTest(id domain.TaskID, agent domain.AgentID) bool {
+	return o.isRetrying(id, agent)
+}
+
 // HandleOutboundForTest takes one adapter output as the run loop would.
 func (o *Orchestrator) HandleOutboundForTest(ctx context.Context, id domain.TaskID, out ports.Outbound) (bool, error) {
 	return o.handleOutbound(ctx, id, out)

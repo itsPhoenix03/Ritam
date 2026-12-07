@@ -374,7 +374,7 @@ Adapters report what kind of failure a turn had; the orchestrator acts on the ki
 | not logged in, out of credits, model not in the plan, unknown model | a supporting agent is dropped; for the authority, the task pauses. Credits, plan and unknown-model failures mark the model unavailable in `models.json`, so the form will not offer it |
 | the CLI stopped the turn at its spending cap | the task pauses for its budget |
 
-To **give up** on a supporting agent is to **drop** it from the task: it receives nothing more, the requests it owed are closed, and the authority is told once to carry on and reassign its work. To give up on the authority pauses the task with the reason. Dropped agents are recorded on the task, survive a pause, and are put back when you resume (or retry) it. A task never fails over one agent.
+To **give up** on a supporting agent is to **drop** it from the task: it receives nothing more, the requests it owed are closed, and the authority is told once to carry on and reassign its work. To give up on the authority pauses the task with the reason. Dropped agents are recorded on the task, survive a pause, and are put back when you resume, retry or follow up the task. A task never fails over one agent.
 
 ### Decisions that wait for you
 
