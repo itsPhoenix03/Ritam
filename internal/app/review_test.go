@@ -431,6 +431,30 @@ func TestTheReviewSeesThisMachine(t *testing.T) {
 	}
 }
 
+// TestTheReviewSeesCDPATH: the agent's shell may inherit ritam's CDPATH,
+// so with one set, where a relative cd leads is not known.
+func TestTheReviewSeesCDPATH(t *testing.T) {
+	ws := t.TempDir()
+	code := "cd src && rm -rf x"
+	zone := func() facts.Zone {
+		c := facts.Shell(facts.Bash, code, ws, reviewEnv(config.Default(), config.Workspace{Root: ws}))
+		for _, p := range c.Paths {
+			if p.Access == facts.Delete {
+				return p.Zone
+			}
+		}
+		return ""
+	}
+	t.Setenv("CDPATH", "")
+	if z := zone(); z != facts.ZoneWorkspace {
+		t.Errorf("%s with no CDPATH: zone %q", code, z)
+	}
+	t.Setenv("CDPATH", t.TempDir())
+	if z := zone(); z != facts.ZoneUnknown {
+		t.Errorf("%s with CDPATH set: zone %q", code, z)
+	}
+}
+
 // TestYourOwnRulesApply: a deny pattern in the settings refuses the
 // command, however it is written.
 func TestYourOwnRulesApply(t *testing.T) {

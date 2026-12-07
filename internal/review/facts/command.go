@@ -88,6 +88,9 @@ type sh struct {
 	dialect string
 	// cwd is the folder commands run in, "" once it cannot be known.
 	cwd string
+	// root is the folder that is / for the commands, after chroot NEWROOT:
+	// "" for the real root, unknownRoot when NEWROOT cannot be known.
+	root string
 	// vars are variables assigned earlier; a nil value is one assigned
 	// something only known at run time.
 	vars    map[string]*string
@@ -107,6 +110,10 @@ type sh struct {
 	item     *word
 	itemFrom string
 }
+
+// unknownRoot is sh.root for a NEWROOT only known at run time. No path can
+// hold a NUL byte, so no known folder is ever taken for it.
+const unknownRoot = "\x00"
 
 func (s *sh) child() *sh {
 	c := *s
@@ -354,7 +361,24 @@ func (b *builder) path(c *Command, w word, acc Access, st *sh) (Path, bool) {
 		prefix = slash(b.env.Home) + prefix[1:]
 		text = slash(b.env.Home) + text[1:]
 	}
-	r := b.env.resolve(text, prefix, w.dynamic, w.glob, st.cwd, st.dialect)
+	// Under chroot NEWROOT, / is NEWROOT: an absolute path is under it, and
+	// is unknown when NEWROOT is. A relative one needs nothing, since cwd
+	// is a real folder already. Bash's /dev/tcp and /dev/udp name no file,
+	// so they stay sockets.
+	dynamic := w.dynamic
+	if st.root != "" && strings.HasPrefix(text, "/") && !strings.HasPrefix(text, "/dev/tcp/") &&
+		!strings.HasPrefix(text, "/dev/udp/") {
+		if st.root == unknownRoot {
+			dynamic, prefix = true, ""
+		} else {
+			root := strings.TrimSuffix(st.root, "/")
+			text = root + text
+			if strings.HasPrefix(prefix, "/") {
+				prefix = root + prefix
+			}
+		}
+	}
+	r := b.env.resolve(text, prefix, dynamic, w.glob, st.cwd, st.dialect)
 	p := Path{Path: r.path, Raw: w.raw, Real: r.real, Access: acc, Zone: r.zone, Glob: r.glob,
 		Pattern: r.pattern, Dynamic: r.dynamic, Tool: b.call.Kind}
 	b.addPath(c, p)
@@ -1213,14 +1237,129 @@ func (b *builder) chdir(c *Command, args []word, pf parsed, st *sh) {
 		st.cwd = ""
 		return
 	}
-	// A remote cd records no path: where it leads is on the other
-	// machine, so the folder is not known.
-	p, ok := b.path(c, *target, List, st)
-	if !ok || p.Dynamic || p.Zone == ZoneUnknown || st.cwd == "" {
-		st.cwd = ""
-		return
+	dir := b.folder(c, *target, st)
+	// Bash looks a relative folder up in CDPATH before the current one, so
+	// where cd leads then depends on what is on the disk.
+	if st.dialect == Bash && cdpathSearched(*target) && b.cdpath(c, st) {
+		dir = ""
 	}
-	st.cwd = p.Path
+	st.cwd = dir
+}
+
+// folder records a folder a command moves to (cd DIR, env -C DIR) and
+// returns it, or "" when it cannot be known before the command runs. A
+// remote one records no path: where it leads is on the other machine.
+func (b *builder) folder(c *Command, dir word, st *sh) string {
+	p, ok := b.path(c, dir, List, st)
+	if !ok || p.Dynamic || p.Zone == ZoneUnknown || st.cwd == "" {
+		return ""
+	}
+	return p.Path
+}
+
+// cdpathSearched reports whether bash looks a cd target up in CDPATH. It
+// does for a relative name, but not for one that starts with "/", or is
+// "." or ".." or starts with "./" or "../"; ~ and a drive (in Git Bash)
+// are absolute once expanded.
+func cdpathSearched(w word) bool {
+	if strings.HasPrefix(w.raw, "~") || driveRe.MatchString(w.value) {
+		return false
+	}
+	// With up to two dots taken off, "", or a leading "/", is what is left
+	// of the names that are not searched.
+	rest := strings.TrimPrefix(w.value, ".")
+	rest = strings.TrimPrefix(rest, ".")
+	return rest != "" && !strings.HasPrefix(rest, "/")
+}
+
+// cdpath reports whether CDPATH may send a relative cd elsewhere: it is
+// set for the command, else in the shell, else in ritam's own
+// environment, to more than the current folder (an empty entry or ".").
+// After unset CDPATH ritam's own still counts: the shell's state keeps no
+// mark of an unset variable, and counting it is the safe side.
+func (b *builder) cdpath(c *Command, st *sh) bool {
+	elsewhere := func(v string) bool {
+		for _, d := range strings.Split(v, ":") {
+			if d != "" && d != "." {
+				return true
+			}
+		}
+		return false
+	}
+	for _, a := range slices.Backward(c.Assigns) {
+		if a.Name == "CDPATH" {
+			return a.Dynamic || elsewhere(a.Value)
+		}
+	}
+	if v, ok := st.vars["CDPATH"]; ok {
+		return v == nil || elsewhere(*v)
+	}
+	return elsewhere(b.env.Vars["CDPATH"])
+}
+
+// chroot is the state of a command run under NEWROOT dir: / is dir, and
+// the command starts in it. A NEWROOT only known at run time leaves the
+// command's absolute paths and its folder unknown.
+func (b *builder) chroot(c *Command, dir word, st *sh) *sh {
+	cst := *st
+	cst.root = b.folder(c, dir, st)
+	cst.cwd = cst.root
+	if cst.root == "" {
+		cst.root = unknownRoot
+	}
+	return &cst
+}
+
+// eachOption reads the options in args[i], a word that starts with "-",
+// for a program whose options taking a value are values: -iu NAME is -i
+// and -u NAME, -C/ is -C with "/", and --chdir=/ is --chdir with "/". It
+// calls each with every option given a value, and the value, and returns
+// the index of the last word it used. Letters only known at run time
+// (-$X) are one option named "", with no value known.
+func eachOption(args []word, i int, values []string, each func(name string, val *word)) int {
+	a := args[i]
+	v := a.value
+	if strings.HasPrefix(v, "--") {
+		name, _, eq := strings.Cut(v, "=")
+		switch {
+		case a.dynamic && len(a.prefix) < len(name):
+			each("", nil)
+		case eq:
+			val := tail(a, len(name)+1)
+			each(name, &val)
+		case slices.Contains(values, name) && i+1 < len(args):
+			i++
+			each(name, &args[i])
+		}
+		return i
+	}
+	for j := 1; j < len(v); j++ {
+		name := "-" + v[j:j+1]
+		switch {
+		case a.dynamic && j >= len(a.prefix):
+			each("", nil)
+		case !slices.Contains(values, name):
+			continue
+		case j+1 < len(v):
+			val := tail(a, j+1)
+			each(name, &val)
+		case i+1 < len(args):
+			i++
+			each(name, &args[i])
+		}
+		break
+	}
+	return i
+}
+
+// tail is the part of a word from byte n of its value on: the value glued
+// to an option, as in -C/ and --chdir=/. Its raw text stays the whole
+// word, so that a ~ in it is not expanded, as bash does not expand it.
+func tail(w word, n int) word {
+	t := w
+	t.value = w.value[n:]
+	t.prefix = w.prefix[min(n, len(w.prefix)):]
+	return t
 }
 
 // gitPaths: -C moves the folder; clean deletes in it; clone writes its
@@ -1708,13 +1847,28 @@ func (b *builder) unwrap(c *Command, rc *rawCmd, args []word, pf parsed, st *sh,
 	if !ok {
 		return nil
 	}
+	// ist is the state the inner command runs in: a copy when the wrapper
+	// moves it to another folder or root. The copy shares the maps of st,
+	// which is safe because the inner command is another process and
+	// cannot change the outer shell.
+	ist := st
+	// moveTo runs the inner command in dir, taken from the state from, or
+	// in a folder that is not known when dir is nil.
+	moveTo := func(dir *word, from *sh) {
+		cst := *from
+		cst.cwd = ""
+		if dir != nil {
+			cst.cwd = b.folder(c, *dir, from)
+		}
+		ist = &cst
+	}
 	inner := func(words []word) []*Command {
 		if len(words) == 0 {
 			return nil
 		}
 		sub := &rawCmd{words: words, raw: rc.raw, pipeFrom: rc.pipeFrom, piped: rc.piped, stdin: rc.stdin,
 			heredoc: rc.heredoc, pipeRoots: rc.pipeRoots}
-		return b.command(sub, st, append(slices.Clone(wrapped), c.Program))
+		return b.command(sub, ist, append(slices.Clone(wrapped), c.Program))
 	}
 	firstPos := func() int {
 		if len(pf.pos) == 0 {
@@ -1727,26 +1881,75 @@ func (b *builder) unwrap(c *Command, rc *rawCmd, args []word, pf parsed, st *sh,
 		if c.Program == "exec" && len(pf.pos) == 0 {
 			return nil
 		}
-		if i := firstPos(); i >= 0 {
-			return inner(args[i:])
+		i := firstPos()
+		if i < 0 {
+			return nil
 		}
+		if c.Program == "sudo" {
+			// sudo -R NEWROOT runs the command under NEWROOT, and -D DIR
+			// in DIR, which is inside NEWROOT; the last of each counts.
+			// Only sudo's own options, before the command, are read, and
+			// one only known at run time may be -D. The folder under a new
+			// root without -D is not known.
+			var root, dir *word
+			moved := false
+			for k := 0; k < i; k++ {
+				k = eachOption(args[:i], k, specs["sudo"].values, func(name string, val *word) {
+					switch name {
+					case "-R", "--chroot":
+						root = val
+					case "-D", "--chdir", "":
+						dir, moved = val, true
+					}
+				})
+			}
+			if root != nil {
+				ist = b.chroot(c, *root, st)
+			}
+			switch {
+			case moved:
+				moveTo(dir, ist)
+			case root != nil:
+				ist.cwd = ""
+			}
+		}
+		return inner(args[i:])
+	case wrapChroot:
+		// chroot NEWROOT alone starts a shell, which runs nothing more
+		// that is seen here. The command starts in NEWROOT unless
+		// --skip-chdir, which chroot allows only for NEWROOT /.
+		if len(pf.pos) < 2 {
+			return nil
+		}
+		ist = b.chroot(c, args[pf.pos[0]], st)
+		if slices.ContainsFunc(args[:pf.pos[0]], func(w word) bool { return w.value == "--skip-chdir" }) {
+			ist.cwd = st.cwd
+		}
+		return inner(args[pf.pos[1]:])
 	case wrapEnv:
 		var assigns []Assign
 		for i := 0; i < len(args); i++ {
 			v := args[i].value
 			switch {
-			case v == "-u" || v == "--unset" || v == "-C" || v == "--chdir":
-				if v == "-u" || v == "--unset" {
-					if i+1 < len(args) {
-						assigns = append(assigns, Assign{Name: args[i+1].value})
-					}
-				}
-				i++
-			case v == "-S" || v == "--split-string":
-				if i+1 < len(args) {
-					return b.nested(Bash, args[i+1].value, st, false)
-				}
 			case strings.HasPrefix(v, "-"):
+				// -u NAME unsets NAME, -C DIR runs the command in DIR and
+				// -S CODE runs CODE, however each is written. An option
+				// only known at run time may be -C. env moves once, to
+				// the last -C from where it was started.
+				var code *word
+				i = eachOption(args, i, specs["env"].values, func(name string, val *word) {
+					switch name {
+					case "-u", "--unset":
+						assigns = append(assigns, Assign{Name: val.value})
+					case "-C", "--chdir", "":
+						moveTo(val, st)
+					case "-S", "--split-string":
+						code = val
+					}
+				})
+				if code != nil {
+					return b.nested(Bash, code.value, ist, false)
+				}
 			case strings.Contains(v, "=") && !strings.HasPrefix(v, "="):
 				name, val, _ := strings.Cut(v, "=")
 				assigns = append(assigns, Assign{Name: name, Value: val, Dynamic: args[i].dynamic})

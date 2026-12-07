@@ -191,8 +191,10 @@ func reviewEnv(cfg *config.Config, ws config.Workspace) facts.Env {
 			e.Temp = append(e.Temp, t)
 		}
 	}
+	// CDPATH is here because the agent's shell may inherit it, and then a
+	// relative cd may lead anywhere it names.
 	for _, v := range []string{"HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "PROGRAMDATA", "WINDIR",
-		"PROGRAMFILES", "TEMP", "TMP", "TMPDIR", "USER", "USERNAME", "PUBLIC"} {
+		"PROGRAMFILES", "TEMP", "TMP", "TMPDIR", "USER", "USERNAME", "PUBLIC", "CDPATH"} {
 		if val := os.Getenv(v); val != "" {
 			e.Vars[v] = val
 		}

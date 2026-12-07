@@ -51,7 +51,7 @@ var specs = map[string]spec{
 	"sftp":      {values: []string{"-o", "-i", "-P", "-l", "-F", "-J", "-c", "-S", "-b", "-D", "-R", "-s"}},
 	"tar":       {values: []string{"-f", "--file", "-C", "--directory", "-T", "--files-from", "-X", "--exclude-from", "--to-command", "--checkpoint-action", "-I", "--use-compress-program", "--exclude", "-H", "--format", "-b", "-g"}},
 	"rsync":     {values: []string{"-e", "--rsh", "--rsync-path", "--exclude", "--include", "--filter", "-f", "--exclude-from", "--include-from", "--files-from", "--backup-dir", "--temp-dir", "-T", "--partial-dir", "--log-file", "--password-file"}},
-	"sudo":      {values: []string{"-u", "-g", "-h", "-p", "-C", "-D", "-r", "-t", "-U", "--user", "--group", "--host", "--prompt", "--chdir"}},
+	"sudo":      {values: []string{"-u", "-g", "-h", "-p", "-C", "-D", "-R", "-r", "-t", "-T", "-U", "--user", "--group", "--host", "--prompt", "--chdir", "--chroot", "--close-from", "--role", "--type", "--command-timeout", "--other-user"}},
 	"xargs":     {values: []string{"-I", "-i", "-n", "-P", "-L", "-l", "-d", "-a", "-E", "-e", "-s", "--max-args", "--max-procs", "--delimiter", "--arg-file", "--replace", "--max-lines"}},
 	"find":      {values: []string{"-name", "-iname", "-path", "-ipath", "-regex", "-iregex", "-type", "-newer", "-user", "-group", "-perm", "-size", "-mtime", "-mmin", "-atime", "-ctime", "-maxdepth", "-mindepth", "-wholename", "-fstype", "-printf", "-fprint", "-fprintf", "-fls", "-samefile", "-links", "-inum", "-uid", "-gid", "-used", "-cmin", "-amin"}},
 	"grep":      {values: []string{"-e", "--regexp", "-f", "--file", "-m", "--max-count", "-A", "-B", "-C", "--include", "--exclude", "--exclude-dir", "--color", "--colour", "-d", "-D", "--label"}},
@@ -77,7 +77,8 @@ var specs = map[string]spec{
 	"stdbuf":    {values: []string{"-i", "-o", "-e", "--input", "--output", "--error"}},
 	"chrt":      {values: []string{"-p"}},
 	"taskset":   {values: []string{"-p", "-c", "--cpu-list"}},
-	"env":       {values: []string{"-u", "--unset", "-C", "--chdir", "-S", "--split-string"}},
+	"env":       {values: []string{"-u", "--unset", "-C", "--chdir", "-S", "--split-string", "-P", "-L", "-U"}},
+	"chroot":    {values: []string{"--userspec", "--groups", "-u", "-g", "-G"}},
 	"doas":      {values: []string{"-u", "-C"}},
 	"su":        {values: []string{"-c", "--command", "-s", "--shell", "-g", "-G", "-w"}},
 	"crontab":   {values: []string{"-u"}},
@@ -124,6 +125,8 @@ const (
 	// wrapOpts: skip the wrapper's options (and the values of those its
 	// spec lists); the rest is the inner command.
 	wrapOpts wrapperKind = iota + 1
+	// wrapChroot: chroot NEWROOT runs the command with NEWROOT as /.
+	wrapChroot
 	wrapEnv
 	wrapTimeout
 	wrapCommand
@@ -156,7 +159,7 @@ var wrappers = map[string]wrapperKind{
 	"nohup": wrapOpts, "time": wrapOpts, "setsid": wrapOpts, "unbuffer": wrapOpts, "exec": wrapOpts,
 	"builtin": wrapOpts, "nice": wrapOpts, "ionice": wrapOpts, "stdbuf": wrapOpts, "chrt": wrapOpts,
 	"taskset": wrapOpts, "caffeinate": wrapOpts, "firejail": wrapOpts, "torsocks": wrapOpts,
-	"proxychains": wrapOpts, "proxychains4": wrapOpts, "chroot": wrapOpts, "runuser": wrapOpts,
+	"proxychains": wrapOpts, "proxychains4": wrapOpts, "chroot": wrapChroot, "runuser": wrapOpts,
 	"env": wrapEnv, "timeout": wrapTimeout, "gtimeout": wrapTimeout, "command": wrapCommand,
 	"xargs": wrapXargs, "find": wrapFind,
 	"su": wrapInline, "script": wrapInline, "watch": wrapInline, "flock": wrapInline,
