@@ -412,7 +412,7 @@ func wrapKeepingSpaces(s string, width int) []string {
 		return []string{""}
 	}
 	var rows []string
-	for textWidth(s) > width {
+	for !fits(s, width) {
 		head, _ := splitWidth(s, width)
 		// Break after the last space in the second half of the row, if any.
 		if i := strings.LastIndexByte(head, ' '); i >= 0 && textWidth(head[:i+1]) > width/2 {

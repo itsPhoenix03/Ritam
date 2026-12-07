@@ -102,11 +102,44 @@ func textWidth(s string) int { return ansi.StringWidth(s) }
 // cutWidth returns the longest prefix of plain text s at most n columns wide.
 // A wide character that would straddle the edge is left out whole, so the
 // result can be a column short: callers pad.
+//
+// ansi.Truncate measures and copies all of its input, so it gets only the
+// part of s that can matter. Sixteen bytes a column leaves room for
+// combining marks and emoji sequences. Without the bound, cutting a long
+// token row by row took time quadratic in its length.
 func cutWidth(s string, n int) string {
 	if n <= 0 {
 		return ""
 	}
-	return ansi.Truncate(s, n, "")
+	return ansi.Truncate(prefixBytes(s, rowBytes(n)), n, "")
+}
+
+// rowBytes is the most bytes of plain text that can matter for a row n
+// columns wide: sixteen a column, and one column more for a cluster that
+// straddles the edge.
+func rowBytes(n int) int { return 16*n + 16 }
+
+// prefixBytes cuts s to at most max bytes, at a rune boundary when one is
+// near. It looks back no more than one rune's length, so a run of invalid
+// bytes is cut at max instead of being scanned byte by byte.
+func prefixBytes(s string, max int) string {
+	if len(s) <= max {
+		return s
+	}
+	for i := max; i > 0 && i > max-utf8.UTFMax; i-- {
+		if utf8.RuneStart(s[i]) {
+			return s[:i]
+		}
+	}
+	return s[:max]
+}
+
+// fits reports whether plain text s is at most width columns wide, reading
+// no more of s than one row can hold. Text longer than that is taken not to
+// fit, even when it is all zero-width: a wrap then breaks it early, which
+// still shows every character.
+func fits(s string, width int) bool {
+	return len(s) <= rowBytes(width) && textWidth(s) <= width
 }
 
 // splitWidth splits plain text s into a head at most n columns wide and the

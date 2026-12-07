@@ -301,7 +301,7 @@ func wrapWords(s string, width int) []string {
 		}
 		line := ""
 		for _, word := range words {
-			for textWidth(word) > width {
+			for !fits(word, width) {
 				if line != "" {
 					out = append(out, line)
 					line = ""
