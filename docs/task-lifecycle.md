@@ -71,7 +71,7 @@ A task makes progress only while a **run** (`Orchestrator.RunTask`) holds it. Th
 - **Kickoff.** The run starts the agents and refills their inboxes from the delivery queue; queued messages are delivered either way. If any of them is from the human, that is what the run opens with. Otherwise it sends the opening assignment if the task has no history, or, after a resume or a retry, tells each agent that owes a reply to send it (the authority to carry on, if nobody owes one).
 - **Ending.** When the run ends (a decision, a pause, a cancel, quitting), the agents whose message ended it get a second to finish their turn, every agent is stopped at once (a turn in progress is killed and its messages queued again), and the usage they still report is billed to the task and the day.
 - **A run that ends on an error** (storage, routing) pauses the task with the error as the reason. Agents that cannot start (a CLI not installed) pause it too. The app reports it as a `RunFailed` event ("resume failed: ..."), not `TaskFailed`: the task has not ended, and its queued messages are kept for the next run.
-- **Quitting** stops every run and waits up to 15 seconds. The tasks keep their state; at the next start every task in a working state is paused as `INTERRUPTED`. `CREATED`, `PAUSED` and `AWAITING_DECISION` tasks are left as they are.
+- **Quitting** stops every run and waits up to 15 seconds. The tasks keep their state; at the next start every task in a working state is paused as `INTERRUPTED`, and every `CREATED` task, whose run was queued for a slot and never began, as `NOT STARTED`; resuming that one starts it. `PAUSED` and `AWAITING_DECISION` tasks are left as they are.
 
 ## 5. Decisions
 
@@ -95,7 +95,7 @@ When the authority's `FINAL_DECISION` arrives, in order:
 - agent failures that give up on the authority, and a usage limit that resets later than `maxRateLimitWait` (the reason says when);
 - the authority's replies unreadable twice in a row;
 - a run that ends on an error, or agents that cannot start;
-- a restart, for tasks that were running (`INTERRUPTED`).
+- a restart, for tasks that were running (`INTERRUPTED`) or queued and never started (`NOT STARTED`).
 
 `maxDeliberationRounds` does not pause: every that many authority-led rounds without human input a checkpoint notifies the human and asks the authority for a status update, and work continues.
 

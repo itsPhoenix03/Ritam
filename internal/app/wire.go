@@ -42,8 +42,9 @@ type System struct {
 	Knowledge    *knowledge.Store
 	Proxy        ports.LLMProxy
 	Config       *config.Config
-	// Recovered lists the tasks that were mid-run when ritam last exited and
-	// are now paused as INTERRUPTED.
+	// Recovered lists the tasks whose runs were lost when ritam last exited,
+	// now paused: those that were mid-run as INTERRUPTED, and those whose run
+	// never began (queued for a slot) as NOT STARTED.
 	Recovered []domain.TaskID
 	// Workspace is where the agents work and the only place they may write.
 	Workspace config.Workspace

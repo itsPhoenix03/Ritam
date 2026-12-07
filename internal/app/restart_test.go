@@ -3,6 +3,7 @@ package app_test
 import (
 	"context"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -201,6 +202,48 @@ func TestATaskRunningAtExitComesBackPaused(t *testing.T) {
 	if len(delivered) != 1 || delivered[0].ToAgent != "codex" ||
 		!strings.Contains(delivered[0].Content, "is the cookie cleared on logout?") {
 		t.Fatalf("codex must be told what it still owes; got %+v", delivered)
+	}
+}
+
+// TestATaskLeftCreatedComesBackPausedAfterARestart: a task whose run had
+// not begun when ritam exited, queued for a slot, comes back paused as never
+// started, beside the one that was mid-run, so the human sees why it did not
+// run and can start it.
+func TestATaskLeftCreatedComesBackPausedAfterARestart(t *testing.T) {
+	cfg := mockConfig(t)
+	ctx := context.Background()
+
+	db, err := storage.OpenSQLite(cfg.Storage.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := db.Storage()
+	now := time.Now()
+	for _, tk := range []*domain.Task{
+		{ID: "TASK-001", Title: "mid-run", AuthorityAgent: "opus", Participants: []domain.AgentID{"opus", "codex"},
+			State: domain.TaskDeliberating, PreviousState: domain.TaskPlanning, CreatedAt: now, UpdatedAt: now},
+		{ID: "TASK-002", Title: "queued", AuthorityAgent: "opus", Participants: []domain.AgentID{"opus", "codex"},
+			State: domain.TaskCreated, CreatedAt: now, UpdatedAt: now},
+	} {
+		if err := s.Tasks.Create(ctx, tk); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = db.Close()
+
+	sys, err := build(t, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sys.Recovered) != 2 || !slices.Contains(sys.Recovered, "TASK-002") {
+		t.Fatalf("both tasks whose runs were lost are recovered, got %v", sys.Recovered)
+	}
+	got, _ := sys.Service.GetTask(ctx, "TASK-002")
+	if got.State != domain.TaskPaused || got.PauseReason != domain.PauseReasonNeverStarted {
+		t.Fatalf("the task that never started: %s (%q)", got.State, got.PauseReason)
+	}
+	if mid, _ := sys.Service.GetTask(ctx, "TASK-001"); mid.PauseReason != domain.PauseReasonInterrupted {
+		t.Errorf("the task that was mid-run comes back INTERRUPTED, got %q", mid.PauseReason)
 	}
 }
 

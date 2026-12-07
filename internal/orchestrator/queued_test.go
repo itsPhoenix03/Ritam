@@ -146,3 +146,117 @@ func TestTwoRapidStartsMakeOneRun(t *testing.T) {
 		t.Errorf("the authority is started and briefed once: %d starts, %d assignments", gw.started("opus"), assignments)
 	}
 }
+
+// TestATaskQueuedWhenRitamQuitsIsPausedOnRecovery: a task whose run waited
+// for a slot when ritam quit was still CREATED at the next start. Recovery
+// skipped it as though it waited on the human, and nothing could start it:
+// Resume refused a task that was not PAUSED.
+func TestATaskQueuedWhenRitamQuitsIsPausedOnRecovery(t *testing.T) {
+	opus, codex := newPromptAgent("opus"), newPromptAgent("codex")
+	gw := newGateway()
+	gw.add(opus, domain.RoleAuthority)
+	gw.add(codex, domain.RoleImplementer)
+	h := newHarnessSlots(t, defaultLimits(), time.Minute, gw, false, nil, 1) // one task at a time, the default
+	a := createTask(t, h, "opus", "opus", "codex")
+	b := createTask(t, h, "opus", "opus", "codex")
+	ctx := context.Background()
+
+	doneA := runInBackground(h, a.ID)
+	waitFor(t, func() bool { return len(opus.deliveries()) == 1 })
+	quitCtx, quit := context.WithCancel(ctx)
+	doneB := make(chan error, 1)
+	go func() { doneB <- h.orch.RunTask(quitCtx, b.ID) }()
+	waitFor(t, func() bool { return h.orch.Queued(b.ID) })
+	quit() // ritam quits: every run is cancelled, the queued one with them
+	<-doneB
+	endRun(t, h, a.ID, doneA)
+
+	if _, err := h.orch.RecoverInterrupted(ctx); err != nil { // the next start
+		t.Fatal(err)
+	}
+	if cur, _ := h.orch.Tasks.Get(ctx, b.ID); cur.State != domain.TaskPaused {
+		t.Fatalf("task B is %s after recovery; want PAUSED, so the human can resume it", cur.State)
+	}
+	if err := h.orch.Resume(ctx, b.ID); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestAResumedNeverStartedTaskGetsItsAssignment: a task paused as never
+// started resumes to CREATED, and its run briefs the authority as it would a
+// new task, once, with no note about a run that was lost.
+func TestAResumedNeverStartedTaskGetsItsAssignment(t *testing.T) {
+	opus, codex := newPromptAgent("opus"), newPromptAgent("codex")
+	gw := newGateway()
+	gw.add(opus, domain.RoleAuthority)
+	gw.add(codex, domain.RoleImplementer)
+	h := newHarness(t, defaultLimits(), time.Minute, gw)
+	task := createTask(t, h, "opus", "opus", "codex")
+	ctx := context.Background()
+
+	recovered, err := h.orch.RecoverInterrupted(ctx) // the next start
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recovered) != 1 || recovered[0] != task.ID {
+		t.Fatalf("recovered %v, want [%s]", recovered, task.ID)
+	}
+	if cur, _ := h.orch.Tasks.Get(ctx, task.ID); cur.State != domain.TaskPaused || cur.PauseReason != domain.PauseReasonNeverStarted {
+		t.Fatalf("after recovery the task is %s (%q), want PAUSED (%q)", cur.State, cur.PauseReason, domain.PauseReasonNeverStarted)
+	}
+	if err := h.orch.Resume(ctx, task.ID); err != nil {
+		t.Fatal(err)
+	}
+	done := runInBackground(h, task.ID)
+	waitFor(t, func() bool { return len(opus.deliveries()) == 1 })
+	if got := opus.deliveries()[0]; got.Type != domain.MsgTaskAssignment {
+		t.Errorf("the authority's first turn must be its brief, got a %s: %q", got.Type, got.Content)
+	}
+	msgs, err := h.store.Messages.ListByTask(ctx, task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(msgs) != 1 || msgs[0].Type != domain.MsgTaskAssignment {
+		var got []string
+		for _, m := range msgs {
+			got = append(got, string(m.Type)+" to "+string(m.ToAgent))
+		}
+		t.Errorf("the run must send the brief once and nothing else, got %v", got)
+	}
+	endRun(t, h, task.ID, done)
+}
+
+// TestRecoveryLeavesTasksWithARunInThisProcessAlone: recovery is for runs
+// lost with the last ritam. A task whose run is live in this one, or queued
+// for a slot, has lost nothing, and pausing it would stop work the human
+// started.
+func TestRecoveryLeavesTasksWithARunInThisProcessAlone(t *testing.T) {
+	opus, codex := newPromptAgent("opus"), newPromptAgent("codex")
+	gw := newGateway()
+	gw.add(opus, domain.RoleAuthority)
+	gw.add(codex, domain.RoleImplementer)
+	h := newHarnessSlots(t, defaultLimits(), time.Minute, gw, false, nil, 1)
+	a := createTask(t, h, "opus", "opus", "codex")
+	b := createTask(t, h, "opus", "opus", "codex")
+	ctx := context.Background()
+
+	doneA := runInBackground(h, a.ID)
+	waitFor(t, func() bool { return len(opus.deliveries()) == 1 })
+	doneB := runInBackground(h, b.ID)
+	waitFor(t, func() bool { return h.orch.Queued(b.ID) })
+
+	recovered, err := h.orch.RecoverInterrupted(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recovered) != 0 {
+		t.Errorf("recovery paused %v, whose runs are in this process", recovered)
+	}
+	for _, id := range []domain.TaskID{a.ID, b.ID} {
+		if cur, _ := h.orch.Tasks.Get(ctx, id); cur.State == domain.TaskPaused {
+			t.Fatalf("%s was paused (%q) with its run in this process", id, cur.PauseReason)
+		}
+	}
+	endRun(t, h, b.ID, doneB)
+	endRun(t, h, a.ID, doneA)
+}

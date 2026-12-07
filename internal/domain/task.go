@@ -312,4 +312,7 @@ const (
 	// PauseReasonInterrupted marks a task that was running when ritam last
 	// exited. Its agents' in-flight turns were lost; resuming tells them so.
 	PauseReasonInterrupted = "INTERRUPTED: ritam exited while this task was running; resume to continue"
+	// PauseReasonNeverStarted marks a task that was created but whose run had
+	// not begun when ritam last exited: it was queued for a slot, say.
+	PauseReasonNeverStarted = "NOT STARTED: ritam exited before this task's run began; resume to start it"
 )

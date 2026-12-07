@@ -2693,11 +2693,23 @@ func (o *Orchestrator) Retry(ctx context.Context, id domain.TaskID) error {
 	return nil
 }
 
-// RecoverInterrupted pauses every task that was mid-run when ritam last
-// exited. Without it such a task would sit in a working state with no run
-// loop behind it: nothing would happen, and nothing would say why. Paused,
-// it shows as INTERRUPTED and the human resumes it when ready. Tasks waiting
-// on the human (CREATED, PAUSED, AWAITING_DECISION) are left as they are.
+// RecoverInterrupted pauses every task whose run was lost when ritam last
+// exited. It is called once, at start-up, before any run starts.
+//
+// A task in a working state was mid-run. Without this it would sit there
+// with no run loop behind it: nothing would happen, and nothing would say
+// why. Paused, it shows as INTERRUPTED and the human resumes it when ready.
+//
+// A CREATED task is one whose run never began, queued for a slot when ritam
+// quit, say: every way of creating a task starts its run at once. It used to
+// be left CREATED, looking as if it were about to start, and nothing could
+// start it, since only a PAUSED task resumes. Paused as NOT STARTED, it
+// shows why it did not run, and resuming it restores CREATED and starts it.
+// Starting such tasks here instead would spend money the human did not ask
+// to spend.
+//
+// Tasks waiting on the human (PAUSED, AWAITING_DECISION) are left as they
+// are, and so is any task with a run in this process.
 func (o *Orchestrator) RecoverInterrupted(ctx context.Context) ([]domain.TaskID, error) {
 	tasks, err := o.Tasks.List(ctx)
 	if err != nil {
@@ -2705,12 +2717,14 @@ func (o *Orchestrator) RecoverInterrupted(ctx context.Context) ([]domain.TaskID,
 	}
 	var recovered []domain.TaskID
 	for _, t := range tasks {
+		reason := domain.PauseReasonInterrupted
 		switch {
-		case t.State.IsTerminal(), t.State == domain.TaskCreated, t.State == domain.TaskPaused,
-			t.State == domain.TaskAwaitingDecision:
+		case t.State.IsTerminal(), t.State == domain.TaskPaused, t.State == domain.TaskAwaitingDecision, o.Running(t.ID):
 			continue
+		case t.State == domain.TaskCreated:
+			reason = domain.PauseReasonNeverStarted
 		}
-		if _, err := o.Tasks.Pause(ctx, t.ID, domain.HumanAgentID, domain.PauseReasonInterrupted); err != nil {
+		if _, err := o.Tasks.Pause(ctx, t.ID, domain.HumanAgentID, reason); err != nil {
 			return recovered, fmt.Errorf("recover %s: %w", t.ID, err)
 		}
 		recovered = append(recovered, t.ID)
