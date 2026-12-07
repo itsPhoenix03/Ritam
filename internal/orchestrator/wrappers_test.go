@@ -23,16 +23,21 @@ import (
 // uses them.
 
 // startFailGateway is a testGateway whose agents can be made to fail to
-// start (a CLI that is not installed) or to take a while to stop.
+// start (a CLI that is not installed), or to take a while to start or to
+// stop.
 type startFailGateway struct {
 	*testGateway
-	stopDelay time.Duration
-	failStart atomic.Bool
+	startDelay time.Duration
+	stopDelay  time.Duration
+	failStart  atomic.Bool
 }
 
 func (g *startFailGateway) StartFor(ctx context.Context, task domain.TaskID, id domain.AgentID) error {
 	if g.failStart.Load() && id == "codex" {
 		return errors.New("codex: executable file not found in %PATH%")
+	}
+	if g.startDelay > 0 {
+		time.Sleep(g.startDelay)
 	}
 	return g.testGateway.StartFor(ctx, task, id)
 }
@@ -48,11 +53,18 @@ func (g *startFailGateway) StopFor(ctx context.Context, task domain.TaskID, id d
 // it wraps) and, when store is not nil, over that store.
 func newHarnessOn(t *testing.T, gw orchestrator.AgentGateway, base *testGateway, store *ports.Storage, backoff []time.Duration) *harness {
 	t.Helper()
+	return newHarnessOnWith(t, gw, base, store, backoff, nil)
+}
+
+// newHarnessOnWith is newHarnessOn with tweak, when not nil, applied to the
+// orchestrator's dependencies before it is made.
+func newHarnessOnWith(t *testing.T, gw orchestrator.AgentGateway, base *testGateway, store *ports.Storage, backoff []time.Duration, tweak func(*orchestrator.Deps)) *harness {
+	t.Helper()
 	if store == nil {
 		store = storage.NewInMemory()
 	}
 	h := &harness{store: *store, gw: base}
-	h.orch = orchestrator.New(orchestrator.Deps{
+	deps := orchestrator.Deps{
 		Storage:            *store,
 		Agents:             gw,
 		Knowledge:          knowledge.New(store.Knowledge),
@@ -62,7 +74,11 @@ func newHarnessOn(t *testing.T, gw orchestrator.AgentGateway, base *testGateway,
 		MaxConcurrentTasks: 2,
 		IdleTimeout:        time.Minute,
 		RetryBackoff:       backoff,
-	})
+	}
+	if tweak != nil {
+		tweak(&deps)
+	}
+	h.orch = orchestrator.New(deps)
 	h.orch.Events.Subscribe(func(e domain.Event) {
 		h.mu.Lock()
 		h.events = append(h.events, e)

@@ -476,31 +476,37 @@ func (o *Orchestrator) CreateTask(ctx context.Context, in ports.CreateTaskInput)
 // a human, they never declare a winner.
 func (o *Orchestrator) RunTask(ctx context.Context, id domain.TaskID) (err error) {
 	runCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	// The run is entered before it waits for a slot, so a pause or a cancel
-	// finds it and a second start sees it.
-	r := &taskRun{cancel: cancel}
-	o.mu.Lock()
-	if _, already := o.running[id]; already {
-		// A human action starts a run when it finds none; two in quick
-		// succession can both start one. A second loop on the same task
-		// would deliver everything twice, so the later one stands down,
-		// whether the first is running or still queued.
-		o.mu.Unlock()
-		return nil
-	}
-	o.running[id] = r
-	o.mu.Unlock()
+	r := &taskRun{cancel: cancel, done: make(chan struct{})}
+	// Registered first, so it runs last: the run lets go of the task only
+	// once what it keeps under the task's id (its inbox, its retries, its
+	// turns) is gone. A run that follows it keeps its own there, and
+	// clearing the old run's after the new one began would clear the new
+	// one's.
 	defer func() {
+		cancel() // what is bound to the run, its retries, stops before the next run starts
 		o.mu.Lock()
 		if o.running[id] == r {
 			delete(o.running, id)
 		}
 		o.mu.Unlock()
+		close(r.done)
 	}()
+	// The run is entered before it waits for a slot, so a pause or a cancel
+	// finds it and a second start sees it.
+	entered, followed, err := o.enterRun(runCtx, id, r)
+	if !entered {
+		return err
+	}
 	// Runs after the agents are stopped and billed (endRun), before the run
-	// is gone.
-	defer func() { o.pauseAfterError(context.WithoutCancel(ctx), id, err) }()
+	// is gone. Not when the run paused the task itself for the error it
+	// returns: the human may have resumed it while the agents stopped, and
+	// a second pause for the same error would undo that.
+	paused := false
+	defer func() {
+		if !paused {
+			o.pauseAfterError(context.WithoutCancel(ctx), id, err)
+		}
+	}()
 
 	waited, err := o.acquireSlot(runCtx, id)
 	if err != nil {
@@ -530,7 +536,10 @@ func (o *Orchestrator) RunTask(ctx context.Context, id domain.TaskID) (err error
 		return err
 	}
 	if t.State.IsTerminal() {
-		if waited {
+		// A run that waited, for a slot or for the task's last run to let
+		// go, finds the task as the wait left it: one that ended meanwhile
+		// is a normal end, not a start the caller should not have made.
+		if waited || followed {
 			return nil
 		}
 		return fmt.Errorf("run %s: task is already %s", id, t.State)
@@ -554,9 +563,15 @@ func (o *Orchestrator) RunTask(ctx context.Context, id domain.TaskID) (err error
 		// something the human can fix; it used to send the task to FAILED,
 		// which nothing could undo.
 		reason := fmt.Sprintf("could not start the task's agents (%v); fix that, then resume", err)
+		// The run is on its way out from here, before the task is paused:
+		// a resume that follows the pause must find it ending, or it would
+		// stand down for a run that stops without driving the task.
+		o.markEnding(r)
 		o.Events.emit(runCtx, domain.EvtLimitReached, id, "", reason, nil)
 		if _, perr := o.Tasks.Pause(runCtx, id, domain.HumanAgentID, reason); perr != nil {
 			o.log.Error("pause task", "taskId", string(id), "error", perr)
+		} else {
+			paused = true
 		}
 		// Those that did start are not left running with no run behind them.
 		stopCtx, stopCancel := context.WithTimeout(context.WithoutCancel(runCtx), stopDeadline)
@@ -575,6 +590,10 @@ func (o *Orchestrator) RunTask(ctx context.Context, id domain.TaskID) (err error
 	merge := o.mergeOutbound(t)
 	var enders []domain.AgentID
 	defer func() { o.endRun(context.WithoutCancel(runCtx), t, merge, enders) }()
+	// Runs just before endRun: once the loop has returned, the run starts
+	// nothing more, and what the human does while it stops its agents needs
+	// a run of its own.
+	defer o.markEnding(r)
 	inbox := merge.out
 	alive := make(chan struct{}, 1)
 	o.streamActivity(runCtx, t, alive)
@@ -2204,7 +2223,8 @@ func (o *Orchestrator) pauseAfterError(ctx context.Context, id domain.TaskID, er
 	}
 }
 
-// taskRun is one RunTask holding a task: queued for a slot, then live.
+// taskRun is one RunTask holding a task: queued for a slot, then live, then
+// ending while it stops its agents.
 type taskRun struct {
 	cancel context.CancelFunc
 	// stopping is set when the run is cancelled. Cancelling it ends its
@@ -2216,6 +2236,52 @@ type taskRun struct {
 	// (deliverOrQueue): routed straight away, it would reach agents that
 	// are not started.
 	live bool
+	// ending is set once the run loop has returned: the run is stopping its
+	// agents and billing their last turns, and starts nothing more. A human
+	// action from then on needs a run of its own, which waits for done.
+	ending bool
+	// done is closed when RunTask has returned and the run has let go of
+	// the task: its inbox, its retries and its turns are gone.
+	done chan struct{}
+}
+
+// enterRun registers r as the task's run, and reports whether it did. A
+// human action starts a run when it finds none, and two in quick succession
+// can both start one: a second loop on the same task would deliver
+// everything twice, so the later one stands down while the first is live or
+// still queued. A run on its way out (cancelled, or with its loop returned)
+// is another matter. It starts nothing more, so a resume, a rejection or an
+// instruction that came since would be left with no run once it is gone:
+// the later one waits for it to let go of the task and takes its place,
+// and followed says so. The wait holds no slot, and ends with ctx.
+func (o *Orchestrator) enterRun(ctx context.Context, id domain.TaskID, r *taskRun) (entered, followed bool, err error) {
+	for {
+		o.mu.Lock()
+		prev, already := o.running[id]
+		if !already {
+			o.running[id] = r
+			o.mu.Unlock()
+			return true, followed, nil
+		}
+		leaving := prev.stopping || prev.ending
+		o.mu.Unlock()
+		if !leaving {
+			return false, false, nil
+		}
+		select {
+		case <-prev.done:
+			followed = true
+		case <-ctx.Done():
+			return false, false, ctx.Err()
+		}
+	}
+}
+
+// markEnding records that r starts nothing more (taskRun.ending).
+func (o *Orchestrator) markEnding(r *taskRun) {
+	o.mu.Lock()
+	r.ending = true
+	o.mu.Unlock()
 }
 
 // acquireSlot waits for one of the slots that bound how many tasks run at
@@ -2242,11 +2308,14 @@ func (o *Orchestrator) acquireSlot(ctx context.Context, id domain.TaskID) (waite
 
 // Running reports whether a run is alive or queued for the task, so that a
 // caller that has just queued something for it knows whether to start one.
+// A run on its way out (taskRun.ending, or stopping) does not count: it
+// would never deliver what was queued, and the run started for it waits for
+// that one to end (enterRun).
 func (o *Orchestrator) Running(id domain.TaskID) bool {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	_, ok := o.running[id]
-	return ok
+	r, ok := o.running[id]
+	return ok && !r.stopping && !r.ending
 }
 
 // Queued reports whether the task's run is waiting for a slot.
@@ -2257,12 +2326,13 @@ func (o *Orchestrator) Queued(id domain.TaskID) bool {
 	return ok && !r.live
 }
 
-// live reports whether the task's run has its agents up and is delivering.
+// live reports whether the task's run has its agents up and is delivering:
+// not once it is on its way out, when its agents are being stopped.
 func (o *Orchestrator) live(id domain.TaskID) bool {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	r, ok := o.running[id]
-	return ok && r.live
+	return ok && r.live && !r.stopping && !r.ending
 }
 
 // deliverOrQueue routes msgs on a task whose run is live, and otherwise
@@ -2270,11 +2340,13 @@ func (o *Orchestrator) live(id domain.TaskID) bool {
 // is under o.mu, and a queuing in progress is counted there: the kickoff
 // marking its run live waits for it before it reads the queue, so a message
 // queued a moment before the run went live is still delivered by it, never
-// left for a run that may not come. The routing itself is not under o.mu: it
-// publishes events, whose handlers may call back in.
+// left for a run that may not come. A run on its way out is not live: routed
+// to it, a message would be handed to an agent about to be stopped, and
+// would then wait for the next run anyway. The routing itself is not under
+// o.mu: it publishes events, whose handlers may call back in.
 func (o *Orchestrator) deliverOrQueue(ctx context.Context, t *domain.Task, msgs ...*domain.Message) error {
 	o.mu.Lock()
-	if r, ok := o.running[t.ID]; !ok || !r.live {
+	if r, ok := o.running[t.ID]; !ok || !r.live || r.stopping || r.ending {
 		o.queuing[t.ID]++
 		o.mu.Unlock()
 		defer func() {
@@ -2785,7 +2857,7 @@ func (o *Orchestrator) Retry(ctx context.Context, id domain.TaskID) error {
 // to spend.
 //
 // Tasks waiting on the human (PAUSED, AWAITING_DECISION) are left as they
-// are, and so is any task with a run in this process.
+// are, and so is any task whose run in this process is alive or queued.
 func (o *Orchestrator) RecoverInterrupted(ctx context.Context) ([]domain.TaskID, error) {
 	tasks, err := o.Tasks.List(ctx)
 	if err != nil {

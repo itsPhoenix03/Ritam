@@ -260,3 +260,34 @@ func TestRecoveryLeavesTasksWithARunInThisProcessAlone(t *testing.T) {
 	endRun(t, h, b.ID, doneB)
 	endRun(t, h, a.ID, doneA)
 }
+
+// TestAResumeDuringWindDownRunsTheTaskOnceTheOldRunEnds: a run that was
+// paused stays registered while it stops its agents. A resume in that window
+// started a run that found the old one and stood down; when the old run left,
+// nothing drove the task, and resume was refused because the task was no
+// longer PAUSED. The new run now waits for the old one and takes over.
+func TestAResumeDuringWindDownRunsTheTaskOnceTheOldRunEnds(t *testing.T) {
+	opus, codex := newPromptAgent("opus"), newPromptAgent("codex")
+	base := newGateway()
+	base.add(opus, domain.RoleAuthority)
+	base.add(codex, domain.RoleImplementer)
+	gw := &startFailGateway{testGateway: base, stopDelay: 400 * time.Millisecond}
+	h := newHarnessOn(t, gw, base, nil, nil)
+	task := createTask(t, h, "opus", "opus", "codex")
+	ctx := context.Background()
+
+	first := runInBackground(h, task.ID)
+	waitFor(t, func() bool { return len(opus.deliveries()) == 1 })
+	if err := h.orch.Pause(ctx, task.ID, ""); err != nil {
+		t.Fatal(err)
+	}
+	// The human resumes while the first run is still stopping its agents.
+	if err := h.orch.Resume(ctx, task.ID); err != nil {
+		t.Fatal(err)
+	}
+	second := runInBackground(h, task.ID) // what Service.Resume does
+	<-first
+	// The resumed task must be driven: opus is told to carry on.
+	waitFor(t, func() bool { return len(opus.deliveries()) == 2 })
+	endRun(t, h, task.ID, second)
+}
