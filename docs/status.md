@@ -22,8 +22,8 @@ design. P2 and P3 are not in scope for now.
 
 ## Progress
 
-About 40% of the agreed scope is done by effort. The review fixes are
-about 90% done, and the design, which is most of what remains, has not
+About 42% of the agreed scope is done by effort. The review fixes are
+about 95% done, and the design, which is most of what remains, has not
 started.
 
 | Part | State |
@@ -31,8 +31,8 @@ started.
 | Wave 0 (G) | done |
 | Wave 1 (P0), lanes A to G | done |
 | Wave 2 (P1), lanes A to G | done |
-| Wave 2, lane H (review engine) | 9 of 10 done; REV-12 in progress |
-| Wave 2, lane I (TUI) | TUI-03 step 2 and TUI-02 with TUI-11 step 4 done; the rest in progress |
+| Wave 2, lane H (review engine) | done; REV-12 still owes its mutation check |
+| Wave 2, lane I (TUI) | TUI-03 and TUI-02 with TUI-11 step 4 done; TUI-03 steps 3 to 6 owe their mutation check; TUI-06 step 1 and TUI-05 not started |
 | Design, 48 work packages (12 L, 28 M, 7 S) | not started |
 
 ## Done: one commit per item, on `dev`
@@ -109,32 +109,20 @@ line (tests, race, vet on Windows, Linux and macOS, mutants killed).
 | b8437a8 | REV-16 | Read rimraf, trash and moving copies as deletes, -WhatIf as a preview |
 | 182fb40 | REV-09 | Parse code kept in script blocks, aliases and traps where it is written |
 | 2ddd99b | TUI-02 | Show the human the whole tool call before y can allow it |
+| 8ac516c | TUI-03, steps 3-6 | Keep what the TUI derives from history between frames |
+| d31b5d9 | REV-12 | Follow env -C, sudo -D, chroot and CDPATH to where a command runs |
 
-## In progress
+## Still to do in wave 2
 
-Both are pushed as WIP branches, stopped at the 15:45 deadline, and
-are not on `dev`. Finish each item on its branch, cherry-pick it onto
-`dev`, run the full checks, then delete the branch.
-
-- REV-12 (`env -C`, `sudo -D`, `sudo chroot`, `CDPATH`): branch
-  `wave2-rev09`, WIP commit 910cdc8.
-  - It has env -C, sudo -D and -R, a chroot wrapper kind, the CDPATH
-    check, and CDPATH in the review's environment.
-  - The facts, rules and app tests passed just before the stop.
-  - Left: the mutation run stopped after 20 of 92 mutants; #5 and #8
-    survived and #11 did not build. gofmt, the vets, the full suite
-    and race have not run on the final tree.
-  - The branch's REV-09 commit is on `dev` as 182fb40.
-- Lane I: branch `wave2-lane-i`, WIP commit f2f15e1, TUI-03 steps 3
-  to 6.
-  - Its reproduce test fails before and passes after, and the tui tests
-    pass.
-  - At 1000 messages a frame takes about 1.7 ms and 0.9 MB, down from
-    57 ms and 34.6 MB.
-  - It has had no mutation run and no full checks.
-  - TUI-06 step 1 and TUI-05 have not started.
-  - The branch also holds 087cab6 and ef45c55, which are on `dev` as
-    39d89cb and 2ddd99b.
+- TUI-06 step 1, then TUI-05 (lane I). Not started.
+- Two commits stopped at a deadline and were taken onto `dev` after
+  the full checks passed there. Each still owes its mutation check:
+  - REV-12 (d31b5d9) stopped after 20 of 92 mutants. #5 and #8
+    survived and need a test or an equivalence argument, and #11 did
+    not build.
+  - TUI-03 steps 3 to 6 (8ac516c) has not had a run.
+- The WIP branches `wave2-rev09` and `wave2-lane-i` on origin are now
+  fully on `dev` and can be deleted.
 
 ## Waiting on a decision from the owner
 
