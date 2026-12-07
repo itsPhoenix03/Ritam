@@ -295,7 +295,11 @@ type Model struct {
 	// value receiver.
 	approvalAt   approvalPos
 	approvalMemo *approvalMemo
-	levelSel     int
+	// cache keeps what is derived from the task's history between frames
+	// (cache.go). Like approvalMemo, it is a pointer that every copy
+	// shares.
+	cache    *viewCache
+	levelSel int
 	// spendToday is today's spending against the daily limits (spend.go).
 	spendToday ports.DailySpend
 	spendErr   error
@@ -730,6 +734,7 @@ func newModel(ctx context.Context, svc ports.Service, opts Options) Model {
 		follow:       true,
 		frames:       &frameClock{},
 		approvalMemo: &approvalMemo{},
+		cache:        newViewCache(),
 	}
 }
 

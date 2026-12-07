@@ -134,7 +134,7 @@ func (m Model) messageInspectorLines(msg *domain.Message, inner int) []line {
 		}
 	}
 	out = append(out, line{st(strings.Repeat(g.horiz, inner), dimStyle)})
-	return append(out, renderMarkdown(msg.Content, inner)...)
+	return append(out, m.messageMarkdown(msg, inner)...)
 }
 
 func eventInspectorLines(e domain.Event, inner int) []line {

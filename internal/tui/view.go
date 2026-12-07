@@ -255,7 +255,7 @@ func (m Model) noticeLine() (line, bool) {
 func (m Model) openQuestionsToAgents() string {
 	var names []string
 	seen := map[domain.AgentID]bool{}
-	for _, r := range domain.OpenRequests(m.ledger()) {
+	for _, r := range m.openRequests() {
 		if r.Message.FromAgent == domain.HumanAgentID && !seen[r.Message.ToAgent] {
 			seen[r.Message.ToAgent] = true
 			names = append(names, string(r.Message.ToAgent))
@@ -425,7 +425,7 @@ func (m Model) helpBarRow(width int) string {
 	if errored > 0 {
 		summary += fmt.Sprintf(" %s %d error", dot(), errored)
 	}
-	if open := len(domain.OpenRequests(m.ledger())); open > 0 {
+	if open := len(m.openRequests()); open > 0 {
 		summary += fmt.Sprintf(" %s %d waiting", dot(), open)
 	}
 	return spread(l, line{st(summary+" ", dimStyle)}, width).render(width)

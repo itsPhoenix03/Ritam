@@ -86,7 +86,7 @@ func (m Model) moveConvSelection(delta int) Model {
 	// Store the offset that keeps the selection on screen, so the window
 	// stays put while the selection moves inside it.
 	inner, rows := m.paneBox(paneConversation)
-	_, owners := m.convLines(items, inner)
+	_, owners := m.convView(inner)
 	first, last := -1, -1
 	for i, o := range owners {
 		if o == next {
@@ -259,8 +259,7 @@ func (m Model) clickCenter(row int) Model {
 	inner, rows := m.paneBox(paneConversation)
 	switch m.centerOrDefault() {
 	case tabConversation:
-		items := m.convItems()
-		_, owners := m.convLines(items, inner)
+		items, owners := m.convView(inner)
 		r := m.convOffset(items, owners, rows) + row
 		if r < len(owners) && owners[r] >= 0 {
 			return m.moveConvSelection(owners[r] - m.convSelected(items))

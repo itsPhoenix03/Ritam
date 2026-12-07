@@ -456,7 +456,10 @@ func windowLines(all []line, height, scroll int) []line {
 		scroll = 0
 	}
 	end := len(all) - scroll
-	return all[end-height : end]
+	// The window's capacity ends with it: a caller that appends to it (a
+	// "more" row) must not write over the line after it in all, which may
+	// be kept between frames.
+	return all[end-height : end : end]
 }
 
 // topWindow is windowLines for content read from the top rather than tailed

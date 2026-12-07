@@ -11,14 +11,9 @@ import (
 // the same domain.BuildLedger over the same messages, so the screen can never
 // disagree with what the run loop believes is outstanding.
 
-// ledger returns the current task's request ledger.
-func (m Model) ledger() []domain.Request {
-	return domain.BuildLedger(m.messages)
-}
-
 // requestLines renders the open requests as indented threads.
 func (m Model) requestLines(inner int) []line {
-	open := domain.OpenRequests(m.ledger())
+	open := m.openRequests()
 	if len(open) == 0 {
 		return nil
 	}
@@ -69,7 +64,7 @@ func requestLabel(id domain.AgentID) string {
 // agentRequests splits the open requests into those agent is waiting on and
 // those it owes a reply to.
 func (m Model) agentRequests(agent domain.AgentID) (waiting, owes []domain.Request) {
-	for _, r := range domain.OpenRequests(m.ledger()) {
+	for _, r := range m.openRequests() {
 		switch agent {
 		case r.Message.FromAgent:
 			waiting = append(waiting, r)

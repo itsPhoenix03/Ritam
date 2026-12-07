@@ -207,3 +207,14 @@ func TestWrappingIsUnchangedForOrdinaryText(t *testing.T) {
 		}
 	}
 }
+
+// TestViewCostDoesNotGrowWithHistory: a frame of a long task costs about
+// what a frame of a short one does, because only what is on screen is
+// worked out again.
+func TestViewCostDoesNotGrowWithHistory(t *testing.T) {
+	small, large := bytesPerView(realisticModel(250)), bytesPerView(realisticModel(2000))
+	if large > 2*small {
+		t.Errorf("a frame of 2000 messages allocates %d bytes, %.1f times the %d of 250",
+			large, float64(large)/float64(small), small)
+	}
+}

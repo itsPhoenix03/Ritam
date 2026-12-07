@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"slices"
 	"strings"
 	"time"
 
@@ -30,9 +31,10 @@ type convItem struct {
 	working domain.AgentID
 }
 
-// convItems builds the current task's conversation, oldest first, honouring
-// the agent filter.
-func (m Model) convItems() []convItem {
+// buildConvItems builds the current task's conversation, oldest first,
+// honouring the agent filter, with the working entries given (convItems
+// keeps the result).
+func (m Model) buildConvItems(working []convItem) []convItem {
 	var items []convItem
 	for _, msg := range m.messages {
 		if msg == nil {
@@ -50,18 +52,16 @@ func (m Model) convItems() []convItem {
 			}
 		}
 	}
-	for _, w := range m.workingItems() {
+	for _, w := range working {
 		if m.streamFilter == "" || m.streamFilter == w.working {
 			items = append(items, w)
 		}
 	}
-	// Stable insertion sort: both sources are already in order, so this is
-	// a merge in practice.
-	for i := 1; i < len(items); i++ {
-		for j := i; j > 0 && items[j].at.Before(items[j-1].at); j-- {
-			items[j], items[j-1] = items[j-1], items[j]
-		}
-	}
+	// The slice holds all the messages, then all the events, then the
+	// working entries, each in order, so an insertion sort moved every
+	// event past every later message: a swap per pair, not a merge. The
+	// sort is stable, so entries with equal times keep that order.
+	slices.SortStableFunc(items, func(a, b convItem) int { return a.at.Compare(b.at) })
 	return items
 }
 
@@ -132,6 +132,13 @@ func (m Model) convLines(items []convItem, inner int) ([]line, []int) {
 // more of their text), an event one line. It lets the pane pick its window
 // before paying to render only what is in it.
 func convOwners(items []convItem, inner int) []int {
+	return ownersOf(items, func(msg *domain.Message) int { return len(messageShown(msg, inner)) })
+}
+
+// ownersOf is convOwners with the number of text lines of each of your
+// messages and each message to you given by shown, so that the cache can
+// count them from the lines it keeps (convView).
+func ownersOf(items []convItem, shown func(*domain.Message) int) []int {
 	if len(items) == 0 {
 		return []int{-1}
 	}
@@ -142,13 +149,8 @@ func convOwners(items []convItem, inner int) []int {
 			continue
 		}
 		n := 1
-		switch {
-		case humanAuthored(it.msg):
-			n = len(youLines(it.msg, inner))
-		case it.msg.Type == domain.MsgFinalDecision:
-			n = len(forYouLines(it.msg, inner))
-		case toYou(it.msg):
-			n = len(forYouLines(it.msg, inner))
+		if humanAuthored(it.msg) || it.msg.Type == domain.MsgFinalDecision || toYou(it.msg) {
+			n = shown(it.msg)
 		}
 		for k := 0; k < n; k++ {
 			owners = append(owners, i)
@@ -299,7 +301,7 @@ func (m Model) youEntry(out []line, owners []int, msg *domain.Message, i int, se
 	}
 	out = append(out, head)
 	owners = append(owners, i)
-	for _, l := range youLines(msg, inner) {
+	for _, l := range m.shownText(msg, inner) {
 		out = append(out, line{st(g.youBar+"   ", youBarStyle), st(l, youTextStyle)})
 		owners = append(owners, i)
 	}
@@ -344,7 +346,7 @@ func (m Model) barredEntry(out []line, owners []int, msg *domain.Message, i int,
 	}
 	out = append(out, head)
 	owners = append(owners, i)
-	for _, l := range forYouLines(msg, inner) {
+	for _, l := range m.shownText(msg, inner) {
 		out = append(out, line{st(g.youBar+"   ", barSty), st(l, textSty)})
 		owners = append(owners, i)
 	}
@@ -392,9 +394,8 @@ func convEventText(e domain.Event) (string, lipgloss.Style) {
 // conversationBox draws the conversation list.
 func (m Model) conversationBox(width, height int) []string {
 	inner := width - 2
-	items := m.convItems()
+	items, owners := m.convView(inner)
 	rows := height - 2
-	owners := convOwners(items, inner)
 	off := m.convOffset(items, owners, rows)
 	// Render only the entries the window touches.
 	var visible []line
@@ -490,8 +491,9 @@ func (m Model) activityBox(width, height int) []string {
 	}, logBody(all, height-2, scroll, total-len(rows)), width, height)
 }
 
-// eventLines renders the current task's audit log.
-func (m Model) eventLines(inner int) []line {
+// buildEventLines renders the current task's audit log (eventLines keeps
+// the result).
+func (m Model) buildEventLines(inner int) []line {
 	idents := m.identities()
 	var out []line
 	for _, e := range m.events {
