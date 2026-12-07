@@ -1,6 +1,7 @@
 package facts
 
 import (
+	"maps"
 	"path"
 	"regexp"
 	"slices"
@@ -52,9 +53,16 @@ func (e Env) caseless() bool { return e.OS == "windows" || e.OS == "macos" }
 // not one or not set.
 func (e Env) variable(name string) (string, bool) {
 	if e.OS == "windows" {
+		// Windows ignores the case of a name, so Temp and TEMP are one
+		// variable. Should Vars spell it more than one way, the exact
+		// upper-case name wins, then the other spellings in sorted
+		// order, so a name always gives the same value.
 		name = strings.ToUpper(name)
-		for k, v := range e.Vars {
-			if strings.ToUpper(k) == name && v != "" {
+		if v := e.Vars[name]; v != "" {
+			return slash(v), true
+		}
+		for _, k := range slices.Sorted(maps.Keys(e.Vars)) {
+			if v := e.Vars[k]; strings.ToUpper(k) == name && v != "" {
 				return slash(v), true
 			}
 		}

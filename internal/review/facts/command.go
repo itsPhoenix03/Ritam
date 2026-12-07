@@ -2,6 +2,7 @@ package facts
 
 import (
 	"encoding/base64"
+	"maps"
 	"path"
 	"regexp"
 	"slices"
@@ -1005,7 +1006,10 @@ func (b *builder) paths(c *Command, rc *rawCmd, args []word, pf parsed, st *sh) 
 		}
 		b.bindPiped(c, rc, a, byValue, st)
 	}
-	for name, a := range acc.flags {
+	// The flags go in order, so the same command always records its paths
+	// in the same order, and with them the evidence of a finding.
+	for _, name := range slices.Sorted(maps.Keys(acc.flags)) {
+		a := acc.flags[name]
 		for _, i := range pf.vals[name] {
 			if i >= 0 {
 				b.path(c, args[i], a, st)
