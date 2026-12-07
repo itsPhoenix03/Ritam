@@ -37,6 +37,13 @@ type word struct {
 	varEnd int
 	// from are the programs whose output feeds the word.
 	from []string
+	// proc says the word is one process substitution, <(…): the name of a
+	// file that holds the output of the code in it. procFrom is that
+	// code's last program, and procOut its output when it is known (echo
+	// LITERAL, base64 -d of a literal).
+	proc     bool
+	procFrom string
+	procOut  *string
 	// block is the code of a PowerShell script block { ... }.
 	block *string
 	// listNext says the word follows a comma in PowerShell: it is another
@@ -1449,10 +1456,80 @@ func (b *builder) writes(c *Command, rc *rawCmd, args []word, pf parsed, st *sh)
 	}
 }
 
+// stdinName says whether a script operand names the shell's own stdin.
+func stdinName(v string) bool {
+	switch v {
+	case "-", "/dev/stdin", "/dev/fd/0", "/proc/self/fd/0":
+		return true
+	}
+	return false
+}
+
+// fedCode is the code a script operand other than stdin hands to the
+// program that runs it, instead of naming a file: what a process
+// substitution, <(…), writes, or what the command's own redirects put on
+// another of its descriptors (bash /dev/fd/3 3<<< CODE). fed says the
+// operand is such a name. code is nil when what arrives there is not known
+// before the command runs, as for a descriptor the command inherits or one
+// opened on a file: running it is still running code.
+func fedCode(w word, rc *rawCmd) (code *string, fed bool) {
+	if w.proc {
+		return w.procOut, true
+	}
+	fd := ""
+	for _, dir := range []string{"/dev/fd/", "/proc/self/fd/"} {
+		if n, ok := strings.CutPrefix(w.value, dir); ok && n != "0" && strings.Trim(n, "0123456789") == "" {
+			fd = n
+		}
+	}
+	if fd == "" {
+		return nil, false
+	}
+	for _, r := range rc.redirs {
+		if r.fd != fd {
+			continue
+		}
+		// The descriptor's last redirect decides what it holds: a here-doc's
+		// or here-string's text, or what a process substitution writes,
+		// when known. What a file holds is not known.
+		code = nil
+		switch r.op {
+		case "<<", "<<-", "<<<":
+			if r.bodyKnown {
+				body := r.body
+				code = &body
+			}
+		case "<":
+			code = r.target.procOut
+		}
+	}
+	return code, true
+}
+
 // inline handles code a command carries: bash -c, python -c, a here-doc
 // into a shell, powershell -Command, cmd /c. Shell code is parsed again.
 func (b *builder) inline(c *Command, rc *rawCmd, args []word, pf parsed, st *sh) []*Command {
 	prog := c.Program
+	if (prog == "source" || prog == ".") && st.dialect == Bash && len(pf.pos) > 0 {
+		// source and . run a file in this shell. Given stdin, a process
+		// substitution or another descriptor the command fills, they run
+		// the code that arrives there, and code from where it cannot be
+		// known is still code.
+		w := args[pf.pos[0]]
+		code, fed := fedCode(w, rc)
+		if !fed && stdinName(w.value) && (rc.stdin != nil || rc.piped) {
+			code, fed = rc.stdin, true
+		}
+		if !fed {
+			return nil // a file: builder.paths records it as exec
+		}
+		if code == nil {
+			c.Inline = &Inline{Lang: Bash, Dynamic: true}
+			return nil
+		}
+		c.Inline = &Inline{Lang: Bash, Code: *code}
+		return b.nested(Bash, *code, st, false)
+	}
 	spec, ok := inlineFlags[prog]
 	if !ok && !awks[prog] && prog != "deno" {
 		return nil
@@ -1499,12 +1576,24 @@ func (b *builder) inline(c *Command, rc *rawCmd, args []word, pf parsed, st *sh)
 	scope := ScopeInline
 	if code == nil && (shells[prog] || spec.lang == "python" || spec.lang == "javascript" || spec.lang == "perl" ||
 		spec.lang == "ruby" || spec.lang == "php") {
-		// No inline flag and no script file: the code comes on stdin.
-		noFile := len(pf.pos) == 0 || args[pf.pos[0]].value == "-"
+		// No inline flag: the code comes on stdin, or through a script
+		// operand that names no file.
+		noFile := len(pf.pos) == 0 || stdinName(args[pf.pos[0]].value)
 		if shells[prog] && pf.has("-s") {
 			noFile = true
 		}
-		if noFile && (rc.stdin != nil || rc.piped) {
+		var out *string
+		fed := false
+		if !noFile {
+			out, fed = fedCode(args[pf.pos[0]], rc)
+		}
+		if fed && out == nil {
+			c.Inline = &Inline{Lang: spec.lang, Dynamic: true}
+			return nil
+		} else if fed {
+			w := lit(*out)
+			code = &w
+		} else if noFile && (rc.stdin != nil || rc.piped) {
 			if rc.stdin != nil {
 				w := lit(*rc.stdin)
 				code = &w

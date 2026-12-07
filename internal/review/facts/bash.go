@@ -65,6 +65,19 @@ type pipeIn struct {
 	piped bool
 }
 
+// lastProgram is the program whose output a statement hands on: its last
+// command's, the innermost one a wrapper runs (sudo curl is curl) when it
+// has a name.
+func lastProgram(r result) string {
+	if len(r.last) == 0 {
+		return ""
+	}
+	if n := len(r.last); n > 1 && r.last[n-1].Program != "" {
+		return r.last[n-1].Program
+	}
+	return r.last[0].Program
+}
+
 func (w *bashWalker) stmts(list []*syntax.Stmt) result {
 	var r result
 	for i, s := range list {
@@ -100,14 +113,7 @@ func (w *bashWalker) stmt(s *syntax.Stmt, in pipeIn) result {
 		switch c.Op {
 		case syntax.Pipe, syntax.PipeAll:
 			left := w.stmt(c.X, in)
-			from := ""
-			if len(left.last) > 0 {
-				from = left.last[0].Program
-				if len(left.last) > 1 && left.last[len(left.last)-1].Program != "" {
-					from = left.last[len(left.last)-1].Program
-				}
-			}
-			right := w.stmt(c.Y, pipeIn{from: from, text: left.out, roots: left.roots, piped: true})
+			right := w.stmt(c.Y, pipeIn{from: lastProgram(left), text: left.out, roots: left.roots, piped: true})
 			to := ""
 			if len(right.first) > 0 {
 				to = right.first[0].Program
@@ -241,17 +247,17 @@ func (w *bashWalker) walkSubst(n syntax.Node) {
 }
 
 // subst reports the commands of a substitution, run as a subshell, and
-// returns their programs.
-func (w *bashWalker) subst(list []*syntax.Stmt) []string {
+// returns their programs and what the last of them hands on.
+func (w *bashWalker) subst(list []*syntax.Stmt) ([]string, result) {
 	child := w.st.child()
 	if child.depth > maxDepth {
 		w.b.limit("nested more than 8 levels deep")
-		return nil
+		return nil, result{}
 	}
 	sub := &bashWalker{b: w.b, src: w.src, st: child}
 	start := len(w.b.call.Commands)
-	sub.stmts(list)
-	return programs(w.b.call.Commands[start:])
+	r := sub.stmts(list)
+	return programs(w.b.call.Commands[start:]), r
 }
 
 func (w *bashWalker) redirect(r *syntax.Redirect) (redirect, bool) {
@@ -287,11 +293,16 @@ func (w *bashWalker) call(c *syntax.CallExpr, s *syntax.Stmt, in pipeIn) result 
 	for _, r := range s.Redirs {
 		rd, isInput := w.redirect(r)
 		rc.redirs = append(rc.redirs, rd)
-		if isInput && rd.bodyKnown {
+		switch {
+		case isInput && rd.bodyKnown:
 			body := rd.body
 			rc.stdin, rc.heredoc = &body, r.Op != syntax.WordHdoc
-		} else if isInput {
+		case isInput:
 			rc.stdin, rc.piped = nil, true
+		case r.Op == syntax.RdrIn && (rd.fd == "" || rd.fd == "0") && rd.target.proc:
+			// < <(…) hands the substitution's output to stdin, as a pipe
+			// from its last program would.
+			rc.piped, rc.pipeFrom, rc.stdin, rc.heredoc = true, rd.target.procFrom, rd.target.procOut, false
 		}
 	}
 	// Prefix assignments set the variables for this command only; alone
@@ -659,7 +670,8 @@ func (w *bashWalker) word(wd *syntax.Word) word {
 						markDynamic(w.text(q))
 					}
 				case *syntax.CmdSubst:
-					out.from = append(out.from, w.subst(q.Stmts)...)
+					progs, _ := w.subst(q.Stmts)
+					out.from = append(out.from, progs...)
 					markDynamic(w.text(q))
 				default:
 					w.walkSubst(ip)
@@ -674,10 +686,17 @@ func (w *bashWalker) word(wd *syntax.Word) word {
 				markDynamic(w.text(p))
 			}
 		case *syntax.CmdSubst:
-			out.from = append(out.from, w.subst(p.Stmts)...)
+			progs, _ := w.subst(p.Stmts)
+			out.from = append(out.from, progs...)
 			markDynamic(w.text(p))
 		case *syntax.ProcSubst:
-			out.from = append(out.from, w.subst(p.Stmts)...)
+			progs, r := w.subst(p.Stmts)
+			out.from = append(out.from, progs...)
+			if len(wd.Parts) == 1 && p.Op != syntax.CmdOut {
+				// The word names a file that holds the code's output. >(…)
+				// is one written by the command instead.
+				out.proc, out.procFrom, out.procOut = true, lastProgram(r), r.out
+			}
 			markDynamic(w.text(p))
 		case *syntax.ArithmExp:
 			w.walkSubst(p)
