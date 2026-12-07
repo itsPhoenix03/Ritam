@@ -4694,7 +4694,9 @@ rules:
     on: sequence
     match:
       steps:
-        - {access: [write], tool: [edit, shell]}
+        # An MCP tool, or a tool ritam does not know (other), writes files
+        # as surely as Write or a shell command does.
+        - {access: [write], tool: [edit, shell, mcp, other]}
         - {access: [exec], same_path: true}
       within_calls: 50
     reason: Runs a script written in this turn. Its content is scanned with the content rules first.

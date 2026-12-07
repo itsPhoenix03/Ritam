@@ -2,8 +2,11 @@ package facts
 
 import (
 	"encoding/json"
+	"maps"
 	"regexp"
+	"slices"
 	"strings"
+	"unicode"
 )
 
 // Input is one tool call as a CLI's hook reported it.
@@ -124,13 +127,13 @@ func Build(in Input, env Env) *Call {
 		b.shell(platformShell(env.OS), str("chars"), st)
 	case strings.HasPrefix(t, "mcp__") || strings.Contains(t, "/") && !strings.Contains(t, " "):
 		call.Kind = ToolMCP
-		b.mcp(fields, st)
+		b.mcp(t, fields, st)
 	case harmless[t]:
 		call.Kind = ToolOther
 	default:
 		call.Kind = ToolOther
 		call.Meta.UnknownTool = true
-		b.mcp(fields, st)
+		b.mcp(t, fields, st)
 	}
 	return call
 }
@@ -349,12 +352,21 @@ var (
 )
 
 // mcp walks an MCP tool's (or an unknown tool's) arguments for strings
-// that look like paths, URLs or shell commands.
-func (b *builder) mcp(fields map[string]any, st *sh) {
-	var walk func(v any, depth int)
-	walk = func(v any, depth int) {
+// that look like paths, URLs or shell commands. A path under a key that
+// names a path or a destination gets the access the tool's name implies;
+// any other path, such as one quoted in a message, stays a read. For a
+// tool that writes, the strings under content keys are what it writes,
+// so the content rules scan them, and a script it writes is known to the
+// write-then-run check, as when Write writes it.
+func (b *builder) mcp(tool string, fields map[string]any, st *sh) {
+	src, dst := mcpAccess(tool)
+	// walk records what v holds, found under key, and returns the path it
+	// recorded as a write, if any, so that the object holding it can pair
+	// that path with the content written to it.
+	var walk func(v any, key string, depth int) string
+	walk = func(v any, key string, depth int) string {
 		if depth > 8 {
-			return
+			return ""
 		}
 		switch x := v.(type) {
 		case string:
@@ -365,17 +377,145 @@ func (b *builder) mcp(fields map[string]any, st *sh) {
 				b.call.Inputs = append(b.call.Inputs, x)
 				b.nested(platformShell(b.env.OS), x, st, false)
 			case !strings.ContainsAny(x, "\n") && len(x) < 1024 && (b.env.isAbs(slash(x)) || strings.HasPrefix(x, "~/")):
-				b.toolPath(x, Read, st)
+				a := Read
+				switch words := nameWords(key); {
+				case hasAny(words, mcpDestKeys):
+					a = dst
+				case hasAny(words, mcpPathKeys):
+					a = src
+				}
+				if p, ok := b.toolPath(x, a, st); ok && a == Write {
+					return p.Path
+				}
 			}
 		case []any:
+			// The items of a list are found under the list's own key.
 			for _, e := range x {
-				walk(e, depth+1)
+				walk(e, key, depth+1)
 			}
 		case map[string]any:
-			for _, e := range x {
-				walk(e, depth+1)
+			// The keys go in order, so the same input always gives the
+			// same facts. The content is added once every key is walked,
+			// because "content" sorts before "path".
+			var path string
+			var texts []string
+			for _, k := range slices.Sorted(maps.Keys(x)) {
+				if s, ok := x[k].(string); ok && dst == Write && contentKey(k) {
+					texts = append(texts, s)
+				}
+				if p := walk(x[k], k, depth+1); p != "" {
+					path = p
+				}
+			}
+			for _, s := range texts {
+				b.call.Contents = append(b.call.Contents, Content{Scope: ScopeEdit, Path: path, Text: s})
 			}
 		}
+		return ""
 	}
-	walk(fields, 0)
+	walk(fields, "", 0)
+}
+
+// The words, in tool names and argument keys, that say what an MCP tool
+// does to the paths it is given. Each MCP server names its own tools, so
+// these are a heuristic; mcpAccess fails closed for a name with none.
+var (
+	mcpDeleteVerbs = wordSet("delete remove rm rmdir unlink erase destroy purge trash wipe drop")
+	mcpMoveVerbs   = wordSet("move mv rename")
+	mcpCopyVerbs   = wordSet("copy cp duplicate")
+	mcpWriteVerbs  = wordSet("write create edit update put save set append patch insert replace upload mkdir make new " +
+		"apply modify change add store overwrite truncate download extract commit push")
+	mcpListVerbs = wordSet("list ls tree glob stat exists info")
+	mcpReadVerbs = wordSet("read get search find view show describe fetch query open cat head tail grep diff log status " +
+		"inspect check lookup count")
+
+	// mcpDestKeys name where a tool puts something, mcpPathKeys what it
+	// acts on, and mcpContentKeys what it writes.
+	mcpDestKeys = wordSet("dest destination target to new output")
+	mcpPathKeys = wordSet("path paths file files filename filepath dir dirs directory directories folder source " +
+		"sources src from root location old")
+	mcpContentKeys = wordSet("content contents text data body code script")
+)
+
+func wordSet(words string) map[string]bool {
+	set := map[string]bool{}
+	for _, w := range strings.Fields(words) {
+		set[w] = true
+	}
+	return set
+}
+
+// mcpAccess is what a tool does to the paths it is given, from the verbs
+// in its name (mcp__fs__delete_file, github/createOrUpdateFile): src for a
+// path argument, dst for a destination. Only the tool's own part of the
+// name counts, not its server's. A destructive verb wins over a milder
+// one in the same name, and a name with no known verb is a write: a tool
+// the review cannot read may change what it is given, so it fails closed.
+func mcpAccess(tool string) (src, dst Access) {
+	name := tool
+	if i := strings.LastIndex(name, "__"); i >= 0 {
+		name = name[i+2:]
+	}
+	if i := strings.LastIndex(name, "/"); i >= 0 {
+		name = name[i+1:]
+	}
+	words := nameWords(name)
+	switch {
+	case hasAny(words, mcpDeleteVerbs):
+		return Delete, Delete
+	case hasAny(words, mcpMoveVerbs):
+		return Delete, Write
+	case hasAny(words, mcpCopyVerbs):
+		return Read, Write
+	case hasAny(words, mcpWriteVerbs):
+		return Write, Write
+	case hasAny(words, mcpListVerbs):
+		return List, List
+	case hasAny(words, mcpReadVerbs):
+		return Read, Read
+	}
+	return Write, Write
+}
+
+// nameWords splits a name such as createOrUpdateFile, delete_file or
+// read-file into lower-case words: at every rune that is neither a letter
+// nor a digit, and before an upper-case letter that follows a lower-case
+// one. A run of capitals stays one word (HTTPServer is httpserver), which
+// at worst hides a verb and makes the tool count as a write.
+func nameWords(name string) []string {
+	var words []string
+	var cur []rune
+	end := func() {
+		if len(cur) > 0 {
+			words = append(words, strings.ToLower(string(cur)))
+			cur = cur[:0]
+		}
+	}
+	prevLower := false
+	for _, r := range name {
+		switch {
+		case !unicode.IsLetter(r) && !unicode.IsDigit(r):
+			end()
+			prevLower = false
+			continue
+		case unicode.IsUpper(r) && prevLower:
+			end()
+		}
+		cur = append(cur, r)
+		prevLower = unicode.IsLower(r)
+	}
+	end()
+	return words
+}
+
+// hasAny reports whether one of words is in set.
+func hasAny(words []string, set map[string]bool) bool {
+	return slices.ContainsFunc(words, func(w string) bool { return set[w] })
+}
+
+// contentKey reports a key whose string is what a tool writes, but not
+// the old text an edit replaces (oldText).
+func contentKey(k string) bool {
+	w := nameWords(k)
+	return hasAny(w, mcpContentKeys) && !slices.Contains(w, "old")
 }

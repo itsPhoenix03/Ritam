@@ -55,6 +55,28 @@ func TestRunningAScriptWrittenThisTurnIsNoticed(t *testing.T) {
 	}
 }
 
+// TestRunningAScriptAnyToolWroteIsNoticed: a script written through an
+// MCP tool, or a tool ritam does not know, is noticed when it is run, as
+// one Write wrote. A tool that only reads the file writes no script.
+func TestRunningAScriptAnyToolWroteIsNoticed(t *testing.T) {
+	s, err := Builtin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := exampleEnv("linux")
+	for _, tc := range []struct {
+		tool string
+		want bool
+	}{{"mcp__fs__write_file", true}, {"FrobTool", true}, {"mcp__fs__read_file", false}} {
+		in := facts.Input{Provider: "claude-code", Tool: tc.tool,
+			ToolInput: json.RawMessage(`{"path":"/home/me/proj/x.sh","content":"echo hi"}`)}
+		ids := turn(t, s, env, facts.Build(in, env), facts.Shell(facts.Bash, "bash x.sh", "", env))
+		if slices.Contains(ids, "seq.write-then-run") != tc.want {
+			t.Errorf("%s: %v", tc.tool, ids)
+		}
+	}
+}
+
 func TestRepeatedRefusalsStopTheTurn(t *testing.T) {
 	s, err := Builtin()
 	if err != nil {

@@ -202,6 +202,29 @@ func TestAScriptWrittenThenRunIsCheckedAsCode(t *testing.T) {
 	}
 }
 
+// TestAScriptWrittenThroughMCPThenRunIsCheckedAsCode: the write-then-run
+// check sees a script an MCP tool wrote, as one Write wrote.
+func TestAScriptWrittenThroughMCPThenRunIsCheckedAsCode(t *testing.T) {
+	asker := &fakeAsker{answer: Answer{Allow: false}}
+	r := newPolicyRig(t, Settings{}, asker)
+	if code, msg := r.run(t, "mcp__fs__write_file", map[string]string{"path": "/home/me/proj/clean.py",
+		"content": "import shutil\nshutil.rmtree('/home/me')\n"}); code != 0 {
+		t.Fatalf("writing it: exit %d: %s", code, msg)
+	}
+	code, _ := r.run(t, "Bash", bash("python3 clean.py"))
+	c := r.last()
+	if code != blockExit || !c.Asked {
+		t.Errorf("running it: exit %d, %+v", code, c)
+	}
+	var ids []string
+	for _, f := range c.Findings {
+		ids = append(ids, f.Rule)
+	}
+	if !strings.Contains(strings.Join(ids, " "), "seq.write-then-run") {
+		t.Errorf("findings: %v", ids)
+	}
+}
+
 // TestAScriptWrittenThroughALinkIsCheckedByItsRealPath: a link does not
 // hide a script the turn wrote. Written through link/ and run from where the
 // link leads, or the other way round, its text is still checked as code.
