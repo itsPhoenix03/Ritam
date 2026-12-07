@@ -112,15 +112,29 @@ line (tests, race, vet on Windows, Linux and macOS, mutants killed).
 
 ## In progress
 
-These live in local worktrees next to the repository and are not
-pushed. When an item lands, cherry-pick it onto `dev`, run the full
-checks, then remove the worktree and its branch.
+Both are pushed as WIP branches, stopped at the 15:45 deadline, and
+are not on `dev`. Finish each item on its branch, cherry-pick it onto
+`dev`, run the full checks, then delete the branch.
 
-- REV-12 (`env -C`, `sudo -D`, `sudo chroot`, `CDPATH`): worktree
-  `wt-rev09`, branch `wave2-rev09`. Its REV-09 commit is already on
-  `dev`.
-- Lane I, the rest: TUI-03 steps 3 to 6, then TUI-06 step 1 and
-  TUI-05. Worktree `wt-lane-i`, branch `wave2-lane-i`.
+- REV-12 (`env -C`, `sudo -D`, `sudo chroot`, `CDPATH`): branch
+  `wave2-rev09`, WIP commit 910cdc8.
+  - It has env -C, sudo -D and -R, a chroot wrapper kind, the CDPATH
+    check, and CDPATH in the review's environment.
+  - The facts, rules and app tests passed just before the stop.
+  - Left: the mutation run stopped after 20 of 92 mutants; #5 and #8
+    survived and #11 did not build. gofmt, the vets, the full suite
+    and race have not run on the final tree.
+  - The branch's REV-09 commit is on `dev` as 182fb40.
+- Lane I: branch `wave2-lane-i`, WIP commit f2f15e1, TUI-03 steps 3
+  to 6.
+  - Its reproduce test fails before and passes after, and the tui tests
+    pass.
+  - At 1000 messages a frame takes about 1.7 ms and 0.9 MB, down from
+    57 ms and 34.6 MB.
+  - It has had no mutation run and no full checks.
+  - TUI-06 step 1 and TUI-05 have not started.
+  - The branch also holds 087cab6 and ef45c55, which are on `dev` as
+    39d89cb and 2ddd99b.
 
 ## Waiting on a decision from the owner
 
