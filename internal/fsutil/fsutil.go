@@ -50,7 +50,8 @@ func Lock(path string, wait time.Duration) (unlock func(), err error) {
 // the folder flushed too where the platform allows. A crash at any point
 // leaves either the old file or the new one, never an empty one, and two
 // writers never share a temporary file. The file is readable by its owner
-// only.
+// only. On Windows a reader of the old file is waited for a moment (see
+// RetryInUse).
 func WriteAtomic(path string, data []byte) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -76,7 +77,7 @@ func WriteAtomic(path string, data []byte) error {
 		_ = os.Remove(name)
 		return err
 	}
-	if err := os.Rename(name, path); err != nil {
+	if err := rename(name, path); err != nil {
 		_ = os.Remove(name)
 		return err
 	}
@@ -85,13 +86,39 @@ func WriteAtomic(path string, data []byte) error {
 }
 
 // SetAside renames a file ritam cannot read to <path>.bad-<time>, so it
-// is kept for a human to look at, and returns the new name.
+// is kept for a human to look at, and returns the new name. On Windows a
+// reader of the file is waited for a moment (see RetryInUse).
 func SetAside(path string) (string, error) {
 	bad := AsideName(path)
-	if err := os.Rename(path, bad); err != nil {
+	if err := rename(path, bad); err != nil {
 		return "", err
 	}
 	return bad, nil
+}
+
+// RetryInUse runs op, which renames, replaces or removes a file, and runs
+// it again for up to a second while Windows refuses because another
+// process has the file open. Unlike other systems, Windows will neither
+// replace nor move a file someone is reading, and readers such as another
+// ritam, the file guard, an indexer or a virus scanner looking at a new
+// file let go within milliseconds. Past the second, op's own error is
+// returned. Elsewhere op runs once.
+func RetryInUse(op func() error) error {
+	deadline := time.Now().Add(time.Second)
+	pause := 5 * time.Millisecond
+	for {
+		err := op()
+		if !inUse(err) || time.Now().After(deadline) {
+			return err
+		}
+		time.Sleep(pause)
+		pause = min(2*pause, 100*time.Millisecond)
+	}
+}
+
+// rename is os.Rename, waiting a moment for a reader (see RetryInUse).
+func rename(from, to string) error {
+	return RetryInUse(func() error { return os.Rename(from, to) })
 }
 
 // AsideName is the name SetAside gives what it moves aside from path now:

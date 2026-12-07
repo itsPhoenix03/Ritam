@@ -625,7 +625,7 @@ func undoFolder(s spot, want, got pathState) (aside string, err error) {
 	case pathUnreadable:
 		return "", errors.New("it could not be looked at, so the files under it were not checked")
 	case pathLink:
-		if err := s.withWritableParent(func() error { return s.root.Remove(s.rel) }); err != nil {
+		if err := s.withWritableParent(s.remove); err != nil {
 			return "", fmt.Errorf("removing %s: %w", got.describe(), err)
 		}
 	case pathAbsent:
@@ -778,7 +778,7 @@ func restore(s spot, want, got pathState) (aside, found string, err error) {
 	switch {
 	case got.kind == pathLink:
 		found = got.describe()
-		err = s.withWritableParent(func() error { return s.root.Remove(s.rel) })
+		err = s.withWritableParent(s.remove)
 	case got.kind == pathFile && (want.kind == pathAbsent || want.kind == pathFile):
 		// Removed or overwritten below; Check keeps a copy of what inspect
 		// read.
@@ -806,7 +806,7 @@ func restore(s spot, want, got pathState) (aside, found string, err error) {
 	switch want.kind {
 	case pathAbsent:
 		err = s.withWritableParent(func() error {
-			if err := s.root.Remove(s.rel); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			if err := s.remove(); err != nil && !errors.Is(err, fs.ErrNotExist) {
 				return err
 			}
 			return nil
@@ -849,13 +849,21 @@ func (s spot) withWritableParent(op func() error) error {
 }
 
 // setAside moves what is at s aside to <path>.bad-<time> beside it, and
-// returns where it went.
+// returns where it went. Like remove and the rename that puts a file back,
+// it waits a moment for a process that has the file open (see
+// fsutil.RetryInUse): the human's editor reading .git/config, or a virus
+// scanner looking at a file the agent just made.
 func (s spot) setAside() (string, error) {
 	bad := fsutil.AsideName(s.rel)
-	if err := s.root.Rename(s.rel, bad); err != nil {
+	if err := fsutil.RetryInUse(func() error { return s.root.Rename(s.rel, bad) }); err != nil {
 		return "", err
 	}
 	return filepath.Join(filepath.Dir(s.path), filepath.Base(bad)), nil
+}
+
+// remove takes away what is at s: a link itself, never what it points to.
+func (s spot) remove() error {
+	return fsutil.RetryInUse(func() error { return s.root.Remove(s.rel) })
 }
 
 // inspect says what is at path. A link there is read through only when
@@ -956,7 +964,7 @@ func (s spot) writeFileAtomic(data []byte, mode fs.FileMode) error {
 		err = s.root.Chmod(tmp, mode)
 	}
 	if err == nil {
-		err = guardRename(s.root, tmp, s.rel)
+		err = fsutil.RetryInUse(func() error { return guardRename(s.root, tmp, s.rel) })
 	}
 	if err != nil {
 		_ = s.root.Remove(tmp)

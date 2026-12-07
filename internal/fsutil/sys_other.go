@@ -7,6 +7,10 @@ import (
 	"syscall"
 )
 
+// inUse is always false here: a file another process has open can still be
+// renamed over, moved and removed.
+func inUse(error) bool { return false }
+
 // tryLock takes an exclusive, non-blocking lock on f. The kernel drops it
 // when the descriptor closes, including when the process dies.
 func tryLock(f *os.File) error {
