@@ -72,7 +72,9 @@ type hookCommand struct {
 }
 
 type hookPathFact struct {
-	Path   string `json:"path"`
+	Path string `json:"path"`
+	// Real is where a link or a junction leads the path, when elsewhere.
+	Real   string `json:"real,omitempty"`
 	Access string `json:"access"`
 	Zone   string `json:"zone"`
 }
@@ -122,7 +124,8 @@ func runHooks(ctx context.Context, hooks []Hook, t *Turn, call *Call, fc *facts.
 		ours.Commands = append(ours.Commands, hc)
 	}
 	for _, pa := range fc.Paths {
-		ours.Paths = append(ours.Paths, hookPathFact{Path: pa.Path, Access: string(pa.Access), Zone: string(pa.Zone)})
+		ours.Paths = append(ours.Paths, hookPathFact{Path: pa.Path, Real: pa.Real, Access: string(pa.Access),
+			Zone: string(pa.Zone)})
 	}
 	oursJSON, _ := json.Marshal(ours)
 

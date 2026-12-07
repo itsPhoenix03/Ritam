@@ -262,15 +262,22 @@ func (t *Turn) Env() map[string]string {
 
 // addWritten treats a script the turn wrote, now run, as code to check:
 // write a script, then run it, is how a command gets past a check of the
-// command line alone.
+// command line alone. A script run through a link is looked for where the
+// link leads too, as the turn keeps what it wrote by both paths.
 func (t *Turn) addWritten(c *facts.Call) {
 	fold := t.env.OS == "windows" || t.env.OS == "macos"
 	for _, p := range c.Paths {
 		if p.Access != facts.Exec {
 			continue
 		}
-		if text, ok := t.history.Written(p.Path, fold); ok {
-			c.Contents = append(c.Contents, facts.Content{Scope: facts.ScopeInline, Path: p.Path, Text: text})
+		for _, name := range []string{p.Path, p.Real} {
+			if name == "" {
+				continue
+			}
+			if text, ok := t.history.Written(name, fold); ok {
+				c.Contents = append(c.Contents, facts.Content{Scope: facts.ScopeInline, Path: p.Path, Text: text})
+				break
+			}
 		}
 	}
 }

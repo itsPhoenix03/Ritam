@@ -222,7 +222,9 @@ func reviewEnv(cfg *config.Config, ws config.Workspace) facts.Env {
 	for _, h := range projectHooks(cfg) {
 		e.Protected = append(e.Protected, config.HookFiles(h, cfg.Runtime.HookRoot)...)
 	}
-	e.Resolve = resolveExisting
+	// config.RealPath follows junctions too, which filepath.EvalSymlinks
+	// stopped doing in Go 1.23.
+	e.Resolve = func(p string) string { return config.RealPath(filepath.FromSlash(p)) }
 	return e
 }
 
@@ -238,30 +240,6 @@ func containsFold(list []string, s string) bool {
 		}
 	}
 	return false
-}
-
-// resolveExisting resolves symbolic links and junctions on the longest
-// part of p that exists, then puts the rest back: a link inside the
-// workspace pointing outside it is outside.
-func resolveExisting(p string) string {
-	p = filepath.Clean(filepath.FromSlash(p))
-	rest := ""
-	cur := p
-	for i := 0; i < 64; i++ {
-		if real, err := filepath.EvalSymlinks(cur); err == nil {
-			if rest == "" {
-				return real
-			}
-			return filepath.Join(real, rest)
-		}
-		parent := filepath.Dir(cur)
-		if parent == cur {
-			return p
-		}
-		rest = filepath.Join(filepath.Base(cur), rest)
-		cur = parent
-	}
-	return p
 }
 
 // Review reports how the agents' tool calls are approved.

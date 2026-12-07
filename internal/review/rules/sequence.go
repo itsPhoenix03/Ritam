@@ -42,9 +42,24 @@ func StepOf(call *facts.Call, findings []Finding, decision string) Step {
 				s.Written = map[string]string{}
 			}
 			s.Written[c.Path] = c.Text
+			// What is written through a link lands where the link leads:
+			// a script run later by that path is the same script.
+			if real := realOf(call.Paths, c.Path); real != "" {
+				s.Written[real] = c.Text
+			}
 		}
 	}
 	return s
+}
+
+// realOf is where a link leads the path p of paths, "" when none does.
+func realOf(paths []facts.Path, p string) string {
+	for _, x := range paths {
+		if x.Path == p && x.Real != "" {
+			return x.Real
+		}
+	}
+	return ""
 }
 
 // History is one turn's reviewed calls, oldest first. It is safe for use
@@ -145,18 +160,24 @@ func sequenceFires(k *cond, cur Step, window []Step, env facts.Env, fold bool) (
 }
 
 // sharedPath finds a path the earlier call touched as its step says and
-// the current call touches as its own does.
+// the current call touches as its own does. Each path counts as written and
+// as it really is (pathViews): a file written through a link and run by its
+// real path is the same file.
 func sharedPath(first, last step, prev, cur Step, env facts.Env, fold bool) (string, bool) {
 	for _, pc := range cur.Paths {
-		if !pathFits(last, pc, env) {
-			continue
-		}
-		for _, pp := range prev.Paths {
-			if !pathFits(first, pp, env) {
+		for _, vc := range pathViews(pc) {
+			if !pathFits(last, vc, env) {
 				continue
 			}
-			if pc.Path == pp.Path || fold && strings.EqualFold(pc.Path, pp.Path) {
-				return pc.Path, true
+			for _, pp := range prev.Paths {
+				for _, vp := range pathViews(pp) {
+					if !pathFits(first, vp, env) {
+						continue
+					}
+					if vc.Path == vp.Path || fold && strings.EqualFold(vc.Path, vp.Path) {
+						return vc.Path, true
+					}
+				}
 			}
 		}
 	}
@@ -187,7 +208,9 @@ func stepMatches(st step, x Step, env facts.Env) bool {
 	if len(st.decision) > 0 && !slices.Contains(st.decision, x.Decision) {
 		return false
 	}
-	if (len(st.access) > 0 || len(st.glob) > 0) && !slices.ContainsFunc(x.Paths, func(p facts.Path) bool { return pathFits(st, p, env) }) {
+	if (len(st.access) > 0 || len(st.glob) > 0) && !slices.ContainsFunc(x.Paths, func(p facts.Path) bool {
+		return slices.ContainsFunc(pathViews(p), func(v facts.Path) bool { return pathFits(st, v, env) })
+	}) {
 		return false
 	}
 	return true

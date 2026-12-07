@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -19,6 +21,7 @@ import (
 	"ritam/internal/logging"
 	"ritam/internal/ports"
 	"ritam/internal/review"
+	"ritam/internal/review/facts"
 )
 
 func realAgentsSystem(t *testing.T, mock bool) *System {
@@ -524,5 +527,77 @@ func TestAProjectHookRunsOnceApprovedAndOnlyAsApproved(t *testing.T) {
 	e := reviewEnv(cfg, config.Workspace{Root: root})
 	if !slices.Contains(e.Protected, script) {
 		t.Errorf("the script is protected from agents: %v", e.Protected)
+	}
+}
+
+// TestTheReviewFollowsJunctions: a link in the workspace to the home folder
+// puts its files in the home zone, on Windows too, where it is a junction,
+// which filepath.EvalSymlinks stopped following in Go 1.23. A file below the
+// link that does not exist yet is in the home folder all the same.
+func TestTheReviewFollowsJunctions(t *testing.T) {
+	root := config.RealPath(t.TempDir()) // long names: CI temp folders may be 8.3 short names
+	ws, home := filepath.Join(root, "ws"), filepath.Join(root, "home")
+	for _, d := range []string{ws, filepath.Join(home, ".ssh")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	linkFolder(t, filepath.Join(ws, "link"), home)
+	e := reviewEnv(config.Default(), config.Workspace{Root: ws})
+	e.Home, e.Temp = home, nil // t.TempDir is under the temp folder
+	for _, code := range []string{"cat link/.ssh/id_rsa", "cat link/new/file"} {
+		c := facts.Shell(facts.Bash, code, ws, e)
+		if len(c.Paths) != 1 || c.Paths[0].Zone != facts.ZoneHome {
+			t.Errorf("%s: paths %+v", code, c.Paths)
+		}
+	}
+}
+
+// TestALinkedWorkspaceOrHomeIsStillItself: a workspace and a home folder
+// reached through links of their own keep their zones, where the real
+// folders alone would be outside both; and a link in the workspace to the
+// real home folder leads under ~, where the credential rules look.
+func TestALinkedWorkspaceOrHomeIsStillItself(t *testing.T) {
+	root := config.RealPath(t.TempDir())
+	realWs, realHome := filepath.Join(root, "real-ws"), filepath.Join(root, "real-home")
+	for _, d := range []string{filepath.Join(realWs, "src"), filepath.Join(realHome, ".ssh")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ws, home := filepath.Join(root, "ws"), filepath.Join(root, "home")
+	linkFolder(t, ws, realWs)
+	linkFolder(t, home, realHome)
+	linkFolder(t, filepath.Join(realWs, "link"), realHome)
+	e := reviewEnv(config.Default(), config.Workspace{Root: ws})
+	e.Home, e.Temp = home, nil // t.TempDir is under the temp folder
+	for code, want := range map[string]facts.Zone{
+		"cat src/x.go":         facts.ZoneWorkspace,
+		"cat ~/.ssh/id_rsa":    facts.ZoneHome,
+		"cat link/.ssh/id_rsa": facts.ZoneHome,
+	} {
+		c := facts.Shell(facts.Bash, code, ws, e)
+		if len(c.Paths) != 1 || c.Paths[0].Zone != want {
+			t.Errorf("%s: paths %+v, want zone %s", code, c.Paths, want)
+		}
+	}
+	c := facts.Shell(facts.Bash, "cat link/.ssh/id_rsa", ws, e)
+	if len(c.Paths) != 1 || !e.MatchGlob("~/.ssh/id_*", c.Paths[0].Real) {
+		t.Errorf("the key through the link is not under ~: %+v", c.Paths)
+	}
+}
+
+// linkFolder makes link lead to the folder target: a junction on Windows,
+// which needs no administrator rights, a symbolic link elsewhere.
+func linkFolder(t *testing.T, link, target string) {
+	t.Helper()
+	var err error
+	if runtime.GOOS == "windows" {
+		err = exec.Command("cmd", "/c", "mklink", "/J", link, target).Run()
+	} else {
+		err = os.Symlink(target, link)
+	}
+	if err != nil {
+		t.Fatal(err)
 	}
 }

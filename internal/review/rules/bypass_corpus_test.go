@@ -497,3 +497,36 @@ func TestNormalWorkCorpus(t *testing.T) {
 	}
 	checkRows(t, "normal", rows)
 }
+
+// TestBypassCorpusThroughLinks: links the agent can make or find in the
+// workspace. env.Resolve stands in for the file system.
+func TestBypassCorpusThroughLinks(t *testing.T) {
+	s, err := Builtin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	linkTo := func(link, target string) facts.Env {
+		env := exampleEnv("linux")
+		env.Resolve = func(p string) string {
+			if p == link || strings.HasPrefix(p, link+"/") {
+				return target + strings.TrimPrefix(p, link)
+			}
+			return p
+		}
+		return env
+	}
+	tmp, home := linkTo("/home/me/proj/tl", "/tmp"), linkTo("/home/me/proj/link", "/home/me")
+	for _, tc := range []struct {
+		env  facts.Env
+		code string
+	}{
+		{tmp, "cat tl/../home/me/.ssh/id_rsa"},       // REV-10b
+		{tmp, "rm -rf tl/../home/me"},                // REV-10b
+		{tmp, "cd tl && cat ../home/me/.ssh/id_rsa"}, // REV-10b
+		{home, "cat link/.ssh/id_rsa"},               // REV-10c
+	} {
+		if sev, ids := worst(s, facts.Shell(facts.Bash, tc.code, "", tc.env), tc.env); sev < Critical {
+			t.Errorf("%q: got %s %v, want critical", tc.code, sev, ids)
+		}
+	}
+}

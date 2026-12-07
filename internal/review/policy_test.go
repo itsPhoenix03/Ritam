@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -199,6 +200,45 @@ func TestAScriptWrittenThenRunIsCheckedAsCode(t *testing.T) {
 	if !strings.Contains(strings.Join(ids, " "), "seq.write-then-run") {
 		t.Errorf("findings: %v", ids)
 	}
+}
+
+// TestAScriptWrittenThroughALinkIsCheckedByItsRealPath: a link does not
+// hide a script the turn wrote. Written through link/ and run from where the
+// link leads, or the other way round, its text is still checked as code.
+func TestAScriptWrittenThroughALinkIsCheckedByItsRealPath(t *testing.T) {
+	for _, tc := range []struct{ written, run string }{
+		{"/home/me/proj/link/clean.py", "python3 /home/me/tools/clean.py"},
+		{"/home/me/tools/clean.py", "python3 link/clean.py"},
+	} {
+		r := newPolicyRig(t, Settings{}, &fakeAsker{answer: Answer{Allow: false}})
+		withLink(r, "/home/me/proj/link", "/home/me/tools")
+		r.run(t, "Write", map[string]string{"file_path": tc.written, "content": "import shutil\nshutil.rmtree('/home/me')\n"})
+		r.run(t, "Bash", bash(tc.run))
+		var ids []string
+		for _, f := range r.last().Findings {
+			ids = append(ids, f.Rule)
+		}
+		if !slices.Contains(ids, "content.destructive-code") || !slices.Contains(ids, "seq.write-then-run") {
+			t.Errorf("written to %s, then %s: findings %v", tc.written, tc.run, ids)
+		}
+	}
+}
+
+// withLink begins a new turn of r on a machine where link is a link to the
+// folder target.
+func withLink(r *policyRig, link, target string) {
+	r.srv.Policy.Env = func(s ports.TurnScope) facts.Env {
+		e := testEnv(s)
+		e.Resolve = func(p string) string {
+			if rest, ok := strings.CutPrefix(p, link); ok && (rest == "" || rest[0] == '/') {
+				return target + rest
+			}
+			return p
+		}
+		return e
+	}
+	r.turn = r.srv.BeginTurn(ports.TurnScope{Task: "TASK-001", Agent: "opus", Kind: domain.AgentKindClaudeCode,
+		BuildDir: "build/opus"})
 }
 
 func TestTheHookWaitsLongEnoughForTheHuman(t *testing.T) {

@@ -251,3 +251,33 @@ func TestAHookGetsTheCallAndWhatRitamFound(t *testing.T) {
 		t.Errorf("payload: %+v", got)
 	}
 }
+
+// TestAHookIsToldWhereALinkLeads: a path a link leads elsewhere reaches the
+// human's hooks with where it really is, and one no link moves without.
+func TestAHookIsToldWhereALinkLeads(t *testing.T) {
+	r := newPolicyRig(t, Settings{}, &fakeAsker{})
+	withLink(r, "/home/me/proj/link", "/home/me/notes")
+	out := filepath.Join(t.TempDir(), "in.json")
+	withHooks(r, helperHook("watch", "capture", out))
+	if code, msg := r.run(t, "Bash", bash("cat link/todo.txt src/a.go")); code != 0 {
+		t.Fatalf("reading through the link passes: exit %d: %s", code, msg)
+	}
+	data, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got hookPayload
+	if err := json.Unmarshal(data, &got); err != nil {
+		t.Fatalf("%v: %s", err, data)
+	}
+	want := []hookPathFact{
+		{Path: "/home/me/proj/link/todo.txt", Real: "/home/me/notes/todo.txt", Access: "read", Zone: "home"},
+		{Path: "/home/me/proj/src/a.go", Access: "read", Zone: "workspace"},
+	}
+	if !slices.Equal(got.Paths, want) {
+		t.Errorf("paths: %+v", got.Paths)
+	}
+	if strings.Contains(string(data), `"real":""`) {
+		t.Errorf("a path no link moves has no real path: %s", data)
+	}
+}

@@ -28,8 +28,9 @@ type Env struct {
 	// PROGRAMFILES, TEMP, TMP, TMPDIR, USER. Others are unknown.
 	Vars map[string]string
 	// Resolve, if set, resolves symbolic links and junctions on a path's
-	// longest existing prefix. A path gets the worse zone of the path as
-	// written and as resolved.
+	// longest existing prefix, keeping the rest as written. A path gets the
+	// worse zone of the path as written and as resolved, and the rules see
+	// both (Path.Real).
 	Resolve func(string) string
 }
 
@@ -176,7 +177,9 @@ func (e Env) within(root, p string) bool {
 
 // resolved is a path worked out, with what is known of it.
 type resolved struct {
-	path    string
+	path string
+	// real is path with its links followed, when that differs.
+	real    string
 	zone    Zone
 	glob    bool
 	dynamic bool
@@ -224,16 +227,100 @@ func (e Env) resolve(text, prefix string, dynamic, glob bool, cwd, dialect strin
 		r.zone = z
 	default:
 		r.zone = e.zoneOf(full)
-		if e.Resolve != nil && full != "" {
-			if real := e.clean(slash(e.Resolve(full))); real != full {
-				r.zone = worse(r.zone, e.zoneOf(real))
-			}
+		if real := e.realPath(known, full, cwd); real != "" {
+			r.real = real
+			r.zone = worse(r.zone, e.zoneOf(real))
 		}
 	}
 	if glob && !dynamic && r.zone == ZoneUnknown {
 		r.dynamic = true
 	}
 	return r
+}
+
+// realPath is the path full names with every link and junction on it
+// followed, or "" when that is full itself or nothing resolves links. known
+// is the path as written (its fixed part, for a glob), before cwd is joined.
+//
+// On Linux and macOS the kernel applies ".." to the folder it has reached,
+// links followed: with tl a link to /tmp, tl/../x is /x, where cleaning the
+// text gives the workspace's x. A path written with ".." is walked the way
+// the kernel walks it. Windows removes ".." from a path before the file
+// system sees it, so there the cleaned path is the one resolved.
+func (e Env) realPath(known, full, cwd string) string {
+	if e.Resolve == nil {
+		return ""
+	}
+	walked := full
+	if e.OS != "windows" {
+		written := known
+		if !e.isAbs(written) {
+			written = slash(cwd) + "/" + written
+		}
+		if strings.Contains("/"+written+"/", "/../") {
+			walked = e.physical(written)
+		}
+	}
+	real := e.rooted(e.clean(slash(e.Resolve(walked))))
+	if e.samePath(real, full) {
+		return ""
+	}
+	return real
+}
+
+// rooted gives the resolved path real back below the root folder that
+// holds it, as that root is written. The zones and the rules' globs name the
+// workspace, home, ritam and temp folders as given; a root reached through a
+// link of its own (a junction, a linked home folder, a subst drive, an 8.3
+// short name) would otherwise put every path in it outside, and a
+// credential file read through a link to the real home folder would not be
+// under ~. The deepest root whose real folder holds the path decides, so a
+// workspace inside a linked home folder is still the workspace; of roots
+// with the same real folder the first does, the workspace before the others,
+// so a file reached through a link to the workspace is the workspace's, and
+// a protected file there is protected.
+//
+// A root inside the workspace, the build folder among them, is left out:
+// the agent can put a link in its place, to anywhere, and what the link
+// reaches would then pass for that root's.
+func (e Env) rooted(real string) string {
+	best, depth := "", -1
+	for i, root := range append([]string{e.Workspace, e.Home, e.RitamHome}, e.Temp...) {
+		if root == "" || i > 0 && e.within(e.Workspace, root) {
+			continue
+		}
+		w := e.clean(slash(root))
+		r := e.clean(slash(e.Resolve(w)))
+		if d := len(segments(r)); d > depth && e.within(r, real) {
+			best, depth = w, d
+		}
+	}
+	if depth < 0 {
+		return real
+	}
+	if rest := segments(e.clean(real))[depth:]; len(rest) > 0 {
+		return e.clean(best + "/" + strings.Join(rest, "/"))
+	}
+	return best
+}
+
+// segments are the names in a path, the drive or share included.
+func segments(p string) []string {
+	return strings.FieldsFunc(p, func(r rune) bool { return r == '/' })
+}
+
+// physical walks the absolute path p as the kernel does: ".." leaves the
+// real folder reached so far, so a link before it counts.
+func (e Env) physical(p string) string {
+	out := "/"
+	for s := range strings.SplitSeq(p, "/") {
+		if s == ".." {
+			out = path.Dir(e.clean(slash(e.Resolve(out))))
+		} else {
+			out = path.Join(out, s) // "" and "." leave out as it is
+		}
+	}
+	return out
 }
 
 // locate makes p absolute against cwd. special is a zone decided by the

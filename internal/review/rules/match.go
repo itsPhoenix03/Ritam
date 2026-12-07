@@ -48,8 +48,8 @@ func (s *Set) Check(call *facts.Call, env facts.Env) []Finding {
 			continue
 		}
 		for _, p := range call.Paths {
-			if m.path(r.match, p) && (r.unless == nil || !m.path(r.unless, p)) {
-				add(r, p.Raw)
+			if m.pathRule(r, p) {
+				add(r, pathEvidence(p))
 				break
 			}
 		}
@@ -233,6 +233,36 @@ func (m matcher) command(k *cond, c *facts.Command) bool {
 		return false
 	}
 	return true
+}
+
+// pathRule reports whether the path rule r fires on p. A path that a link
+// or a junction leads elsewhere is judged twice, as written and as it
+// really is, and r fires if it fires on either: a rule that names a file
+// sees it however it is reached, and an exception that covers the path as
+// written never hides what the real path reaches.
+func (m matcher) pathRule(r *Rule, p facts.Path) bool {
+	return slices.ContainsFunc(pathViews(p), func(v facts.Path) bool {
+		return m.path(r.match, v) && (r.unless == nil || !m.path(r.unless, v))
+	})
+}
+
+// pathViews is p as written and, when a link or a junction leads it
+// elsewhere, p as it really is. Zone is the worse of the two in both.
+func pathViews(p facts.Path) []facts.Path {
+	if p.Real == "" {
+		return []facts.Path{p}
+	}
+	real := p
+	real.Path, real.Real = p.Real, ""
+	return []facts.Path{p, real}
+}
+
+// pathEvidence is the path as written and, through a link, where it leads.
+func pathEvidence(p facts.Path) string {
+	if p.Real == "" {
+		return p.Raw
+	}
+	return p.Raw + " -> " + p.Real
 }
 
 func (m matcher) path(k *cond, p facts.Path) bool {

@@ -198,7 +198,10 @@ type Path struct {
 	// HKLM/..., HKCU/..., HKU/..., HKCR/....
 	Path string
 	// Raw is the path as written.
-	Raw    string
+	Raw string
+	// Real is the path with every link and junction followed, when that
+	// differs from Path. Zone is already the worse of the two.
+	Real   string
 	Access Access
 	Zone   Zone
 	// Glob: a wildcard pattern, its zone that of its fixed prefix.
