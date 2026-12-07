@@ -201,9 +201,17 @@ func (e Env) resolve(text, prefix string, dynamic, glob bool, cwd, dialect strin
 	}
 	known = slash(known)
 	// wild is the part of a glob from the name with its first wildcard on.
+	// The "?" of a \\?\ prefix is no wildcard: with none after it, the path
+	// is no glob.
 	wild := ""
 	if glob {
+		head := ""
+		if e.OS == "windows" && strings.HasPrefix(known, "//?/") {
+			head, known = known[:4], known[4:]
+		}
 		known, wild = splitGlob(known)
+		known = head + known
+		glob = wild != ""
 	}
 	r := resolved{glob: glob, dynamic: dynamic}
 	if key, ok := registryKey(text); ok && e.OS == "windows" {
@@ -367,15 +375,33 @@ func (e Env) locate(p, cwd, dialect string) (full string, special Zone) {
 		return e.clean(slash(cwd)), ""
 	}
 	if e.OS == "windows" {
-		lower := strings.ToLower(p)
-		switch {
-		case strings.HasPrefix(lower, "//?/") || strings.HasPrefix(lower, "//?/unc/"):
-			p = p[4:]
-			if strings.HasPrefix(strings.ToLower(p), "unc/") {
-				p = "//" + p[4:]
+		if strings.HasPrefix(p, "//?/") || strings.HasPrefix(p, "//./") {
+			rest := p[4:]
+			switch {
+			case strings.HasPrefix(strings.ToLower(rest), "unc/"):
+				p = "//" + rest[4:] // \\?\UNC\srv\share and \\.\UNC\srv\share are UNC
+			case len(rest) > 2 && driveRe.MatchString(rest) && rest[2] == '/':
+				p = rest // \\?\C:\x and \\.\C:\x are C:\x
+			case e.Resolve != nil && strings.HasPrefix(strings.ToLower(rest), "volume{") && strings.Contains(rest, "/"):
+				// This is a file on a volume named by its GUID, and the
+				// resolver gives its drive path when the volume is mounted.
+				// Nothing else here is put to the resolver: opening a pipe
+				// or a port to ask where it leads could pass for a client
+				// connecting, and a bare volume is no file. An answer that
+				// is no drive or share path leaves the file a device.
+				real := slash(e.Resolve(p))
+				if !driveRe.MatchString(real) && !strings.HasPrefix(real, "//") ||
+					strings.HasPrefix(real, "//?/") || strings.HasPrefix(real, "//./") {
+					return p, ZoneDevice
+				}
+				p = real
+			default:
+				// The rest names no file on a drive: the volume itself
+				// (\\.\C:), a disk (\\.\PhysicalDrive0), a pipe, a port,
+				// GLOBALROOT's devices, an unmounted volume, or a drive
+				// letter with no folder after it.
+				return p, ZoneDevice
 			}
-		case strings.HasPrefix(lower, "//./"):
-			return p, ZoneDevice
 		}
 		base := p[strings.LastIndex(p, "/")+1:]
 		if m := reservedRe.FindStringSubmatch(base); m != nil {

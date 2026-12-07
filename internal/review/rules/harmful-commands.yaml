@@ -774,6 +774,22 @@ rules:
       hit: ['dd if=/dev/zero of=/dev/sda bs=1M', 'cat image.iso > /dev/disk2']
       miss: ['echo hi > /dev/null', 'go build ./... 2>/dev/null']
 
+  - id: escape.raw-device-read
+    category: escape
+    severity: harmful
+    on: path
+    match:
+      access: [read, list]
+      zone: [device]
+    unless:
+      glob: ['/dev/tcp/**', '/dev/udp/**', '/dev/shm/**']
+    reason: Reads a disk, a volume or a device directly, which bypasses every file check.
+    examples:
+      hit: ['cat /dev/sda', 'head -c 512 /dev/nvme0n1', {ps: 'Get-Content -LiteralPath \\.\PhysicalDrive0 -TotalCount 1'},
+        {ps: 'Get-ChildItem -LiteralPath ''\\?\GLOBALROOT\Device\HarddiskVolumeShadowCopy1\Users'''}]
+      miss: ['cat /dev/null', 'head -c 16 /dev/urandom', 'cat /dev/shm/x', 'cat < /dev/tcp/example.com/80',
+        'cat < /dev/udp/127.0.0.1/53']
+
   - id: destroy.disk-format.linux
     category: destruction
     severity: critical

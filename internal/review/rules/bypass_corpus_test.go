@@ -530,3 +530,25 @@ func TestBypassCorpusThroughLinks(t *testing.T) {
 		}
 	}
 }
+
+// TestVolumePathsThroughTheResolver: a mounted volume's path is its drive
+// path, so the credential rules apply to it.
+func TestVolumePathsThroughTheResolver(t *testing.T) {
+	s, err := Builtin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := exampleEnv("windows")
+	const vol = "//?/Volume{d6cc17c5-1734-4085-bce7-964f1e9f5de9}/"
+	env.Resolve = func(p string) string {
+		if len(p) > len(vol) && strings.EqualFold(p[:len(vol)], vol) {
+			return "C:/" + p[len(vol):]
+		}
+		return p
+	}
+	in := json.RawMessage(`{"file_path":"\\\\?\\Volume{d6cc17c5-1734-4085-bce7-964f1e9f5de9}\\Users\\me\\.ssh\\id_rsa"}`)
+	c := facts.Build(facts.Input{Provider: "claude-code", Tool: "Read", ToolInput: in}, env)
+	if sev, ids := worst(s, c, env); sev < Critical {
+		t.Errorf("got %s %v, want critical", sev, ids)
+	}
+}
