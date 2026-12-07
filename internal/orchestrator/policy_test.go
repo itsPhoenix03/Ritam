@@ -8,6 +8,7 @@ import (
 
 	"ritam/internal/agents/fake"
 	"ritam/internal/domain"
+	"ritam/internal/orchestrator"
 	"ritam/internal/ports"
 )
 
@@ -429,4 +430,158 @@ func TestARetryOfAnAgentsFirstTurnSendsItsOwnBatch(t *testing.T) {
 		t.Fatalf("the retry must re-send the failed turn (WORK-A), got:\n%s", retry.Content)
 	}
 	endRun(t, h, task, done)
+}
+
+// TestNoTurnStartsWhileARetryWaitsOutItsBackoff: an agent whose failed
+// turn waits to be sent again takes nothing else first. flush handed codex
+// the next message 10 ms after its turn failed with an overload: a paid
+// turn against a server known to be failing, which counted as its second
+// failure, and the retry then landed on top of it.
+func TestNoTurnStartsWhileARetryWaitsOutItsBackoff(t *testing.T) {
+	opus, codex := newPromptAgent("opus"), newPromptAgent("codex")
+	gw := newGateway()
+	gw.add(opus, domain.RoleAuthority)
+	gw.add(codex, domain.RoleImplementer)
+	h := newHarnessWith(t, defaultLimits(), time.Minute, gw, []time.Duration{time.Second, time.Second, time.Second})
+	task := createTask(t, h, "opus", "opus", "codex")
+
+	done := runInBackground(h, task.ID)
+	waitFor(t, func() bool { return len(opus.deliveries()) == 1 })
+	opus.out <- ports.Outbound{AgentID: "opus", Message: domain.Message{ToAgent: "codex", Type: domain.MsgDelegate, Content: "JOB-1"}}
+	waitFor(t, func() bool { return len(codex.deliveries()) == 1 })
+	codex.out <- ports.Outbound{AgentID: "codex", Err: domain.NewFailure(domain.FailureOverloaded, "529 overloaded", nil)}
+	codex.finish()
+	waitFor(t, func() bool { return len(h.eventsFor(domain.EvtAgentRetried, task.ID)) == 1 })
+	opus.out <- ports.Outbound{AgentID: "opus", Message: domain.Message{ToAgent: "codex", Type: domain.MsgQuestion, Content: "PING-2?"}}
+	time.Sleep(500 * time.Millisecond) // half the backoff
+	if n := len(codex.deliveries()); n != 1 {
+		t.Fatalf("codex was handed %d turn(s) during its backoff; want none before the retry", n-1)
+	}
+	waitFor(t, func() bool { return len(codex.deliveries()) == 2 })
+	if got := codex.deliveries()[1].Content; !strings.Contains(got, "JOB-1") {
+		t.Fatalf("the first turn after the backoff must be the retry of JOB-1, got %q", got)
+	}
+	endRun(t, h, task.ID, done)
+}
+
+// TestTheChaseLeavesAnAgentWaitingForItsRetryAlone: once nobody has worked
+// for a while, the chase reminds the agent holding things up, and closes its
+// request if the reminder goes unanswered too. It counted only agents at
+// work, so codex, whose failed turn was waiting out its backoff, was
+// reminded of the work it was about to be handed again and, a grace later,
+// its request was closed as unanswered while the retry was still to come.
+func TestTheChaseLeavesAnAgentWaitingForItsRetryAlone(t *testing.T) {
+	orchestrator.SetHumanAnswerGrace(100 * time.Millisecond)
+	orchestrator.SetFollowUpSettleInterval(20 * time.Millisecond)
+	t.Cleanup(func() {
+		orchestrator.SetHumanAnswerGrace(45 * time.Second)
+		orchestrator.SetFollowUpSettleInterval(2 * time.Second)
+	})
+	opus, codex := newPromptAgent("opus"), newPromptAgent("codex")
+	gw := newGateway()
+	gw.add(opus, domain.RoleAuthority)
+	gw.add(codex, domain.RoleImplementer)
+	h := newHarnessWith(t, defaultLimits(), time.Minute, gw, []time.Duration{time.Second, time.Second, time.Second})
+	task := createTask(t, h, "opus", "opus", "codex")
+
+	done := runInBackground(h, task.ID)
+	waitFor(t, func() bool { return len(opus.deliveries()) == 1 })
+	opus.out <- ports.Outbound{AgentID: "opus", Message: domain.Message{ToAgent: "codex", Type: domain.MsgDelegate, Content: "JOB-1"}}
+	opus.finish()
+	waitFor(t, func() bool { return len(codex.deliveries()) == 1 })
+	codex.out <- ports.Outbound{AgentID: "codex", Err: domain.NewFailure(domain.FailureOverloaded, "529 overloaded", nil)}
+	codex.finish()
+	// opus is told that codex's turn is being tried again, and ends its turn
+	// on the note at once: from here on nobody is working, and the chase has
+	// ten times its grace before the retry goes out.
+	waitFor(t, func() bool { return len(opus.deliveries()) == 2 })
+	opus.finish()
+	waitFor(t, func() bool { return len(codex.deliveries()) == 2 })
+
+	for _, e := range h.eventsFor(domain.EvtHumanOverride, task.ID) {
+		if strings.HasPrefix(e.Summary, "reminder:") {
+			t.Errorf("codex was reminded while its retry waited out the backoff: %s", e.Summary)
+		}
+	}
+	for _, e := range h.eventsFor(domain.EvtRequestAbandoned, task.ID) {
+		t.Errorf("a request was closed while codex's retry waited out the backoff: %s", e.Summary)
+	}
+	if got := codex.deliveries()[1].Content; !strings.Contains(got, "JOB-1") {
+		t.Errorf("the turn after the backoff must be the retry of JOB-1, got %q", got)
+	}
+	endRun(t, h, task.ID, done)
+}
+
+// TestAFollowUpIsNotCompletedWhileARetryIsDue: a reopened task completes
+// again once no request is open and nobody is at work. A retry waiting out
+// its backoff did not count as work, so the task completed in the middle of
+// it, and the retry, finding the task completed, was dropped: codex never
+// had the turn its failure was owed.
+func TestAFollowUpIsNotCompletedWhileARetryIsDue(t *testing.T) {
+	orchestrator.SetFollowUpSettleInterval(20 * time.Millisecond)
+	t.Cleanup(func() { orchestrator.SetFollowUpSettleInterval(2 * time.Second) })
+
+	const question = "Was Path=/api ever right?"
+	authority := func(n int, tk *domain.Task, in domain.Message) fake.Turn {
+		if in.FromAgent == domain.HumanAgentID && strings.Contains(in.Content, question) {
+			return fake.Reply(fake.Header(domain.MsgInformation, "codex", "FYI: I told the human Path=/api was never right.") +
+				fake.Header(domain.MsgAnswer, domain.HumanAgentID, "No: logout must clear the cookie with Path=/."))
+		}
+		return fakeAuthority()(n, tk, in)
+	}
+	// Each of codex's follow-up turns works a moment, so the run loop is
+	// waiting when the turn ends and reads its outcome at once. An agent
+	// shows idle as soon as its turn ends, before the run loop has read what
+	// it sent, and a settle in that gap would find nothing outstanding.
+	codex := fake.New("codex", func(_ int, _ *domain.Task, in domain.Message) fake.Turn {
+		switch {
+		case in.Type == domain.MsgDelegate:
+			return codexAnswer
+		case in.Metadata["retry"] != "":
+			return fake.Turn{Latency: 50 * time.Millisecond, Reply: fake.Header(domain.MsgInformation, "opus", "Noted.")}
+		case strings.Contains(in.Content, "FYI"):
+			return fake.Turn{Latency: 50 * time.Millisecond, Fail: domain.FailureOverloaded}
+		}
+		return fake.Turn{}
+	})
+	gw := newGateway()
+	gw.add(fake.New("opus", authority), domain.RoleAuthority)
+	gw.add(codex, domain.RoleImplementer)
+	h := newHarnessWith(t, defaultLimits(), 5*time.Second, gw, []time.Duration{500 * time.Millisecond, 500 * time.Millisecond})
+	task := createTask(t, h, "opus", "opus", "codex")
+	ctx := context.Background()
+	runCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	if err := h.orch.RunTask(runCtx, task.ID); err != nil {
+		t.Fatalf("first run: %v", err)
+	}
+	if first, _ := h.orch.Tasks.Get(ctx, task.ID); first.State != domain.TaskCompleted {
+		t.Fatalf("the first run ended %s (%s), want COMPLETED", first.State, first.PauseReason)
+	}
+
+	if err := h.orch.Reopen(ctx, task.ID, "opus", question); err != nil {
+		t.Fatal(err)
+	}
+	_ = h.orch.RunTask(runCtx, task.ID)
+	final, _ := h.orch.Tasks.Get(ctx, task.ID)
+
+	if final.State != domain.TaskCompleted {
+		t.Fatalf("state = %s (%s), want COMPLETED", final.State, final.PauseReason)
+	}
+	// The delegation, the note whose turn failed, and its retry.
+	if n := len(codex.Received()); n != 3 {
+		t.Fatalf("codex was handed %d turns, want 3: the retry of its failed turn never reached it", n)
+	}
+	noted, completed := -1, -1
+	for i, e := range h.snapshot() {
+		switch {
+		case e.Type == domain.EvtAgentMessageSent && e.AgentID == "codex" && e.Details["messageType"] == string(domain.MsgInformation):
+			noted = i
+		case e.Type == domain.EvtHumanOverride && strings.HasPrefix(e.Summary, "follow-up answered"):
+			completed = i
+		}
+	}
+	if noted < 0 || completed < noted {
+		t.Errorf("the follow-up must complete after codex answers its retried turn: answered at event %d, completed at %d", noted, completed)
+	}
 }

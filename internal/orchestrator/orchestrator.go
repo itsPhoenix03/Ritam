@@ -1842,10 +1842,10 @@ func (o *Orchestrator) chaseOpenRequests(ctx context.Context, id domain.TaskID, 
 	if r == nil {
 		return false, false, nil
 	}
-	for _, p := range t.Participants {
-		if ad, ok := o.Agents.AdapterFor(t.ID, p); ok && ad.Status() == domain.AgentStateWorking {
-			return false, false, nil
-		}
+	// An agent at work, or one whose retry is still to be sent, may yet
+	// answer: it is not reminded, and its request is not closed.
+	if o.busy(id, t) {
+		return false, false, nil
 	}
 
 	q := r.Message
@@ -2001,10 +2001,10 @@ func (o *Orchestrator) settleFollowUp(ctx context.Context, id domain.TaskID) (bo
 	if len(domain.OpenRequests(ledger)) > 0 {
 		return false, nil
 	}
-	for _, p := range t.Participants {
-		if ad, ok := o.Agents.AdapterFor(t.ID, p); ok && ad.Status() == domain.AgentStateWorking {
-			return false, nil
-		}
+	// Not with an agent at work, nor with a retry still to be sent: the
+	// retry would find the task completed and be dropped.
+	if o.busy(id, t) {
+		return false, nil
 	}
 	o.Events.emit(ctx, domain.EvtHumanOverride, id, domain.HumanAgentID,
 		"follow-up answered; task completed again (decision unchanged)", nil)

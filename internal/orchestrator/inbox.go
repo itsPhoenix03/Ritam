@@ -347,7 +347,10 @@ func (o *Orchestrator) flush(ctx context.Context, t *domain.Task, ledger []domai
 		return
 	}
 	ad, ok := o.Agents.AdapterFor(t.ID, agent)
-	if !ok || ad.Status() == domain.AgentStateWorking {
+	// An agent waiting to have a failed turn sent again takes nothing else
+	// first: the retry is its next turn, after the backoff, and a turn handed
+	// over meanwhile would run against the server that just failed.
+	if !ok || ad.Status() == domain.AgentStateWorking || o.isRetrying(t.ID, agent) {
 		return
 	}
 	// With the decision accepted and only the human's questions left, only
