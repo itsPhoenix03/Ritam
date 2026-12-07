@@ -43,7 +43,7 @@ type Hook struct {
 	Dir string
 	// Check, when set, runs before the hook: an error refuses the call, and
 	// the hook does not run (a project's hook changed since the human
-	// approved it).
+	// approved it, or a Claude Code hook whose shell is missing).
 	Check func() error
 }
 
@@ -83,6 +83,11 @@ type hookResult struct {
 	deny   bool
 	ask    bool
 	reason string
+	// failed: the hook crashed, gave no answer in time or exited with
+	// neither 0 nor 2, which is said in why. It refused the call only if it
+	// blocks when it fails.
+	failed bool
+	why    string
 }
 
 // maxHookOutput is the most of each of a hook's outputs kept.
@@ -143,7 +148,7 @@ func runHooks(ctx context.Context, hooks []Hook, t *Turn, call *Call, fc *facts.
 	wg.Wait()
 	var out []hookResult
 	for _, r := range results {
-		if r.deny || r.ask {
+		if r.deny || r.ask || r.failed {
 			out = append(out, r)
 		}
 	}
@@ -153,6 +158,16 @@ func runHooks(ctx context.Context, hooks []Hook, t *Turn, call *Call, fc *facts.
 // runUserHook runs one hook and reads its answer.
 func runUserHook(ctx context.Context, h Hook, input []byte) hookResult {
 	res := hookResult{name: h.Name}
+	fail := func(why string) hookResult {
+		res.failed, res.why = true, why
+		if h.Block {
+			res.deny, res.reason = true, "it failed ("+why+"), and a failing hook refuses the call"
+		}
+		return res
+	}
+	if len(h.Run) == 0 {
+		return fail("it has no command to run")
+	}
 	timeout := h.Timeout
 	if timeout <= 0 {
 		timeout = 10 * time.Second
@@ -161,12 +176,6 @@ func runUserHook(ctx context.Context, h Hook, input []byte) hookResult {
 	// and nothing it left running outlives the decision.
 	out, err := proc.Run(ctx, proc.Command{Name: h.Run[0], Args: h.Run[1:], Dir: h.Dir,
 		Stdin: bytes.NewReader(input), Timeout: timeout, MaxOutput: maxHookOutput})
-	fail := func(why string) hookResult {
-		if h.Block {
-			res.deny, res.reason = true, "it failed ("+why+"), and a failing hook refuses the call"
-		}
-		return res
-	}
 	stderr := ""
 	if out != nil {
 		stderr = out.Stderr
@@ -233,9 +242,18 @@ func firstLine(s, fallback string) string {
 }
 
 // applyHooks folds the hooks' objections into the decision: a refusal
-// refuses the call, a question puts a passed call to the human.
+// refuses the call, a question puts a passed call to the human. A hook that
+// failed is recorded in the call whether or not it objected, for the human
+// to hear of: one that does not block when it fails says nothing then, and
+// a safety hook that always fails would otherwise pass every call unseen.
 func applyHooks(d *decision, results []hookResult, call *Call) (refusal string, asks []string) {
 	for _, r := range results {
+		if r.failed {
+			call.HooksFailed = append(call.HooksFailed, HookFailure{Hook: r.name, Reason: r.why, Refused: r.deny})
+		}
+		if !r.deny && !r.ask {
+			continue
+		}
 		sev := "harmful"
 		if !r.deny {
 			sev = "suspicious"

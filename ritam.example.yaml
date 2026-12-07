@@ -275,7 +275,11 @@ review:
   # whose "allow" it ignores) or native (all of them in the CLI, where a
   # pre-tool hook that answers allow, or rewrites the call, gets it past the
   # review). Only your global settings decide this. Codex's hooks are not
-  # brought back yet.
+  # brought back yet. On Windows the review runs a pre-tool hook's command
+  # with Git Bash (CLAUDE_CODE_GIT_BASH_PATH, else Git for Windows), never
+  # WSL's bash, and without Git Bash the calls the hook wants are refused.
+  # As in Claude Code, a hook that fails is no objection unless it says
+  # onFailure: block; you are told when it fails all the same.
   cliHooks: off
   hooks: []
   # for example:

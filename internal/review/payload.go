@@ -45,6 +45,18 @@ type Call struct {
 	Question string
 	// Stopped: a critical call stopped the turn.
 	Stopped bool
+	// HooksFailed are the human's hooks that failed on the call.
+	HooksFailed []HookFailure
+}
+
+// HookFailure is one of the human's hooks failing on a call: it crashed,
+// gave no answer in time or exited with neither 0 nor 2.
+type HookFailure struct {
+	Hook   string
+	Reason string
+	// Refused: the hook refuses calls when it fails, so it refused this
+	// one. Otherwise its failure was no objection.
+	Refused bool
 }
 
 // payload is what both CLIs send their pre-tool hook on stdin. Claude Code

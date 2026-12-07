@@ -96,6 +96,43 @@ func TestMockAgentsNeedNoReviewServer(t *testing.T) {
 	}
 }
 
+// TestAHookFailureIsReportedOncePerTask: the human hears of a hook of
+// theirs that fails the first time it does in a task, not at every call;
+// each call's own event lists the hooks that failed on it.
+func TestAHookFailureIsReportedOncePerTask(t *testing.T) {
+	svc, _, events := stallService(t)
+	srv := &review.Server{}
+	recordToolCalls(srv, svc.orch, logging.NewDiscard())
+	broken := review.HookFailure{Hook: "claude:1.1", Reason: "exited with code 127"}
+	call := func(task domain.TaskID, failed ...review.HookFailure) {
+		srv.OnCall(review.Call{Task: task, Agent: "opus", Tool: "Bash", Summary: "go test ./...",
+			Decision: review.Pass, HooksFailed: failed})
+	}
+	call("TASK-001", broken)
+	call("TASK-001", broken)
+	call("TASK-002", broken)
+	call("TASK-002", review.HookFailure{Hook: "guard", Reason: "crashed", Refused: true})
+
+	evs := events.ofType(domain.EvtHookFailed)
+	if len(evs) != 3 {
+		t.Fatalf("once per hook and task: %+v", evs)
+	}
+	want := "your hook claude:1.1 failed (exited with code 127); it is set to raise no objection when it fails, " +
+		"so it did not stop the call. Its later failures in this task are only in the calls' details"
+	if evs[0].Summary != want || evs[0].TaskID != "TASK-001" || evs[0].AgentID != "opus" ||
+		evs[0].Details["hook"] != "claude:1.1" || evs[0].Details["refused"] != "false" {
+		t.Errorf("the first failure:\n got %+v\nwant %q", evs[0], want)
+	}
+	if evs[1].TaskID != "TASK-002" || evs[2].Details["hook"] != "guard" || evs[2].Details["refused"] != "true" ||
+		!strings.Contains(evs[2].Summary, "it is set to refuse calls when it fails, so it refused the call") {
+		t.Errorf("another task, another hook: %+v", evs[1:])
+	}
+	calls := events.ofType(domain.EvtToolCall)
+	if len(calls) != 4 || calls[1].Details["hooksFailed"] != "claude:1.1: exited with code 127" {
+		t.Errorf("every call's event lists the hooks that failed on it: %+v", calls)
+	}
+}
+
 func TestARefusedToolCallSaysWhy(t *testing.T) {
 	e := toolCallEvent(review.Call{Task: "TASK-001", Agent: "opus", Decision: review.Deny,
 		Note: "the call is larger than 1024 KiB, too large to check"})

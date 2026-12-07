@@ -771,11 +771,27 @@ func startReview(log *logging.Logger) (*review.Server, error) {
 }
 
 // recordToolCalls puts what the review server sees into the tasks' events:
-// every tool call an agent's CLI was about to make, and every turn whose
-// calls did not all go through the hook.
+// every tool call an agent's CLI was about to make, the first failure of
+// each of the human's hooks in a task, and every turn whose calls did not
+// all go through the hook.
 func recordToolCalls(r *review.Server, orch *orchestrator.Orchestrator, log *logging.Logger) {
+	var mu sync.Mutex
+	told := map[string]bool{} // task|hook
 	r.OnCall = func(c review.Call) {
 		orch.Events.Publish(context.Background(), toolCallEvent(c))
+		for _, f := range c.HooksFailed {
+			key := string(c.Task) + "|" + f.Hook
+			mu.Lock()
+			again := told[key]
+			told[key] = true
+			mu.Unlock()
+			if again {
+				continue
+			}
+			log.ForAgent(c.Agent).Warn("a hook of the human's failed on a tool call", "task", string(c.Task),
+				"hook", f.Hook, "reason", f.Reason, "refused", f.Refused)
+			orch.Events.Publish(context.Background(), hookFailedEvent(c, f))
+		}
 	}
 	r.OnTurnEnd = func(rep review.Report) {
 		problem := rep.Problem()
@@ -837,10 +853,15 @@ func toolCallEvent(c review.Call) domain.Event {
 	for _, f := range c.Findings {
 		ruleIDs = append(ruleIDs, f.Rule)
 	}
+	var failed []string
+	for _, f := range c.HooksFailed {
+		failed = append(failed, f.Hook+": "+f.Reason)
+	}
 	details := map[string]string{"decision": string(c.Decision)}
 	for k, v := range map[string]string{"tool": c.Tool, "toolUseId": c.ToolUseID, "cwd": c.Cwd,
 		"session": c.SessionID, "subagent": c.Subagent, "note": c.Note, "severity": c.Severity,
-		"rules": strings.Join(ruleIDs, ","), "answer": c.Answer, "approval": c.Question} {
+		"rules": strings.Join(ruleIDs, ","), "answer": c.Answer, "approval": c.Question,
+		"hooksFailed": strings.Join(failed, "; ")} {
 		if v != "" {
 			details[k] = v
 		}
@@ -849,6 +870,22 @@ func toolCallEvent(c review.Call) domain.Event {
 		details["stopped"] = "true"
 	}
 	return domain.Event{Type: typ, TaskID: c.Task, AgentID: c.Agent, Summary: summary, Details: details}
+}
+
+// hookFailedEvent tells the human that one of their hooks failed on an
+// agent's call. A hook that does not block when it fails raises no
+// objection then, as in Claude Code, so a broken safety hook would pass
+// every call without a word.
+func hookFailedEvent(c review.Call, f review.HookFailure) domain.Event {
+	then := "it is set to raise no objection when it fails, so it did not stop the call"
+	if f.Refused {
+		then = "it is set to refuse calls when it fails, so it refused the call"
+	}
+	return domain.Event{Type: domain.EvtHookFailed, TaskID: c.Task, AgentID: c.Agent,
+		Summary: fmt.Sprintf("your hook %s failed (%s); %s. Its later failures in this task are only in "+
+			"the calls' details", f.Hook, f.Reason, then),
+		Details: map[string]string{"hook": f.Hook, "reason": f.Reason, "refused": strconv.FormatBool(f.Refused),
+			"tool": c.Tool, "toolUseId": c.ToolUseID}}
 }
 
 // Attend says a human is at the TUI to answer the review's questions.

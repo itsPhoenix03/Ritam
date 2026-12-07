@@ -173,6 +173,50 @@ func TestAFailingHookRefusesUnlessToldOtherwise(t *testing.T) {
 	}
 }
 
+// TestAFailingHookIsReportedButDoesNotObject: a hook that does not block
+// when it fails (a Claude Code hook, unless it says onFailure: block) lets
+// the call through, as in Claude Code, and the call's record says it
+// failed, so a safety hook that always fails does not go unseen.
+func TestAFailingHookIsReportedButDoesNotObject(t *testing.T) {
+	r := newPolicyRig(t, Settings{}, &fakeAsker{})
+	h := helperHook("claude:1.1", "fail")
+	h.Block = false
+	withHooks(r, h)
+	if code, msg := r.run(t, "Bash", bash("go test ./...")); code != 0 {
+		t.Fatalf("a failure is no objection: exit %d: %s", code, msg)
+	}
+	c := r.last()
+	if want := []HookFailure{{Hook: "claude:1.1", Reason: "crashed"}}; !slices.Equal(c.HooksFailed, want) {
+		t.Errorf("the record says the hook failed: %+v, want %+v", c.HooksFailed, want)
+	}
+	if c.Decision != Pass || len(c.Findings) != 0 {
+		t.Errorf("a failure that is no objection is no finding either: %+v", c)
+	}
+}
+
+// TestAHookWithNoCommandFails: a hook with nothing to run is a hook that
+// failed, not a crash of the review.
+func TestAHookWithNoCommandFails(t *testing.T) {
+	res := runUserHook(context.Background(), Hook{Name: "empty", Block: true}, []byte("{}"))
+	if !res.failed || !res.deny || !strings.Contains(res.why, "no command") {
+		t.Errorf("a hook with no command fails, and a blocking one refuses: %+v", res)
+	}
+}
+
+// TestAFailingBlockingHookStillRefuses: a hook that blocks when it fails
+// refuses the call, and the call's record says it failed.
+func TestAFailingBlockingHookStillRefuses(t *testing.T) {
+	r := newPolicyRig(t, Settings{}, &fakeAsker{})
+	withHooks(r, helperHook("guard", "fail"))
+	if code, msg := r.run(t, "Bash", bash("go test ./...")); code != blockExit ||
+		!strings.Contains(msg, "refused by your hook guard: it failed (crashed)") {
+		t.Fatalf("exit %d: %s", code, msg)
+	}
+	if c := r.last(); !slices.Equal(c.HooksFailed, []HookFailure{{Hook: "guard", Reason: "crashed", Refused: true}}) {
+		t.Errorf("the record says the hook failed and refused: %+v", c.HooksFailed)
+	}
+}
+
 func TestAHookGetsTheCallAndWhatRitamFound(t *testing.T) {
 	r := newPolicyRig(t, Settings{}, &fakeAsker{})
 	out := filepath.Join(t.TempDir(), "in.json")

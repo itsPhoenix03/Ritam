@@ -4,10 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"strings"
 	"time"
 
@@ -28,6 +26,15 @@ import (
 //	        rewritten input, which would get a call past ritam's review.
 //	native  every hook runs natively in the CLI, after ritam's own pre-tool
 //	        hook; a pre-tool hook's allow or rewrite then gets past ritam.
+//
+// The review runs a pre-tool hook's command line as Claude Code does: with
+// Git Bash on Windows, never the bash.exe that starts WSL, and with bash or
+// sh elsewhere. Without that shell the hook cannot run, so the calls it
+// wants are refused rather than passed. As in Claude Code, a hook that
+// fails at run time is no objection unless it says onFailure: block; the
+// human is told of it all the same. That Claude Code runs hooks with Git
+// Bash on Windows is what its documentation says; it was not checked here,
+// which would take a live turn.
 //
 // Codex's hooks are not brought back yet: they live in TOML (or a separate
 // hooks.json), and Codex could not be run here to test how they merge.
@@ -120,43 +127,56 @@ func preToolHooks(group any, i int, dir string) ([]review.Hook, []string) {
 			continue
 		}
 		run := shellLine(command)
+		var cannot error
 		if args, ok := h["args"].([]any); ok {
+			// The exec form names a program and its arguments: no shell.
 			run = []string{command}
 			for _, a := range args {
 				if s, ok := a.(string); ok {
 					run = append(run, s)
 				}
 			}
+		} else if run == nil {
+			_, cannot = gitBash()
 		}
 		timeout := config.MaxHookTimeout
 		if secs, ok := h["timeout"].(float64); ok && secs > 0 && time.Duration(secs)*time.Second < timeout {
 			timeout = time.Duration(secs) * time.Second
 		}
 		name := fmt.Sprintf("claude:%d.%d", i+1, j+1)
-		names = append(names, fmt.Sprintf("%s %s (PreToolUse, by the review)", name, clipText(command, 60)))
+		how := "PreToolUse, by the review"
+		if cannot != nil {
+			how += "; it needs " + hookShellName + ", so the calls it wants are refused"
+		}
+		names = append(names, fmt.Sprintf("%s %s (%s)", name, clipText(command, 60), how))
 		matchRe := re
-		hooks = append(hooks, review.Hook{Name: name, Run: run, Native: true, Timeout: timeout, Dir: dir,
+		hook := review.Hook{Name: name, Run: run, Native: true, Timeout: timeout, Dir: dir,
 			// Claude Code treats a hook that fails as no objection.
 			Block: h["onFailure"] == "block",
 			Wants: func(tool string, _ facts.ToolKind, cli domain.AgentKind) bool {
 				return cli == domain.AgentKindClaudeCode && (matchRe == nil || matchRe.MatchString(tool))
-			}})
+			}}
+		if cannot != nil {
+			// A hook that cannot run as Claude Code runs it would fail on
+			// every call, and a failing hook is no objection: the human's
+			// safety hook would pass everything. Its calls are refused.
+			hook.Check = func() error { return cannot }
+		}
+		hooks = append(hooks, hook)
 	}
 	return hooks, names
 }
 
-// shellLine runs a hook's command line the way Claude Code would: through
-// bash (Git Bash on Windows), else sh, else cmd.
+// shellLine is how a hook's command line runs, the way Claude Code runs
+// it: with Git Bash on Windows (see gitBash), else with bash or sh. nil
+// when there is no such shell: cmd, the only one left on Windows, cannot
+// run a bash command line.
 func shellLine(command string) []string {
-	for _, sh := range []string{"bash", "sh"} {
-		if p, err := exec.LookPath(sh); err == nil {
-			return []string{p, "-c", command}
-		}
+	sh, err := gitBash()
+	if err != nil {
+		return nil
 	}
-	if runtime.GOOS == "windows" {
-		return []string{"cmd", "/C", command}
-	}
-	return []string{"sh", "-c", command}
+	return []string{sh, "-c", command}
 }
 
 func clipText(s string, n int) string {

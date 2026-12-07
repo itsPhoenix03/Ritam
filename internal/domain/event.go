@@ -109,7 +109,8 @@ const (
 	// ritam's hook saw it before the call ran: the tool, what it does (the
 	// summary: a command, a file, an address) and what ritam answered.
 	// Details: tool, toolUseId, cwd, session, subagent, decision, note,
-	// severity, rules, answer, approval.
+	// severity, rules, answer, approval, hooksFailed (the human's hooks that
+	// failed on the call, each "hook: reason", joined by "; ").
 	EvtToolCall EventType = "ToolCall"
 	// EvtToolBlocked records a tool call ritam refused: a rule, the human,
 	// or nobody answering in time. The same details as EvtToolCall; stopped
@@ -126,6 +127,13 @@ const (
 	// went through ritam's hook: the hook is not running for that agent, or
 	// some calls got past it. Details: seen, reported, missed.
 	EvtHookMissed EventType = "HookMissed"
+	// EvtHookFailed records one of the human's own hooks failing on an
+	// agent's tool call: it crashed, gave no answer in time or exited with
+	// neither 0 nor 2. It is published once per hook and task; each call's
+	// own event lists the hooks that failed on it (hooksFailed). Unless the
+	// hook refuses calls when it fails, the failure was no objection.
+	// Details: hook, reason, refused, tool, toolUseId.
+	EvtHookFailed EventType = "HookFailed"
 	// EvtAgentActivity carries live agent output for display. It is published
 	// ephemerally: never stored, never logged, never acted on.
 	EvtAgentActivity    EventType = "AgentActivity"
