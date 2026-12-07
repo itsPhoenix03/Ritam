@@ -61,6 +61,8 @@ Two moves are deliberately not in the table, because nothing an agent or the run
 
 `handleOutbound` makes the transition only when it differs from the current state and is legal; an illegal one is logged at debug level and the state kept. The loops are therefore unbounded by design: `REQUEST_CHANGE` sends review back to implementation, and a further `DELEGATE` sends deliberation back to investigation, as often as the authority wants.
 
+An agent's message never moves a `PAUSED` or ended task (`TaskManager.Advance`, which checks the task as it is under its lock). One that reaches a task paused or ended while it was being routed, by the human or by the budget check as a turn was handed over, is recorded and its deliveries wait for the next run, but nothing more is done with it: a `FINAL_DECISION` in it is not taken up, and after a resume the authority is told to carry on. Only the human takes a task out of `PAUSED`.
+
 The mock flow `-headless` runs is: `CREATED -> PLANNING -> INVESTIGATING -> DELIBERATING -> IMPLEMENTING -> REVIEWING -> IMPLEMENTING -> REVIEWING -> AWAITING_DECISION -> COMPLETED`. The shortest is `CREATED -> PLANNING -> AWAITING_DECISION -> COMPLETED`.
 
 ## 4. Runs

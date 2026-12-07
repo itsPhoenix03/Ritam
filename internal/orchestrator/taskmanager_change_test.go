@@ -243,3 +243,61 @@ func TestTaskManager_ATransitionToTheCurrentStateWritesNothing(t *testing.T) {
 		t.Fatalf("a no-op transition wrote the task %d times", repo.updates)
 	}
 }
+
+// TestAdvanceNeverMovesAPausedOrEndedTask: Advance applies the state an
+// agent's message implies to a working task, with one event, and to nothing
+// else: a PAUSED or ended task, or a target the table does not allow, is
+// left as it is, unwritten, with no event and no error.
+func TestAdvanceNeverMovesAPausedOrEndedTask(t *testing.T) {
+	s := storage.NewInMemory()
+	ctx := context.Background()
+	repo := &sneakyTasks{TaskRepository: s.Tasks}
+	bus := NewEventBus(s.Events, nil)
+	tm := NewTaskManager(repo, bus, domain.TaskLimits{}, nil)
+	var seen []domain.Event
+	unsubscribe := bus.Subscribe(func(e domain.Event) { seen = append(seen, e) })
+	defer unsubscribe()
+	moveTo := func(task *domain.Task, states ...domain.TaskState) {
+		t.Helper()
+		for _, s := range states {
+			if _, err := tm.Transition(ctx, task.ID, s, domain.HumanAgentID, "setup"); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	// still reports whether Advance left task as it was: state, no write,
+	// no event, no error.
+	still := func(task *domain.Task, to domain.TaskState) {
+		t.Helper()
+		before, _ := tm.Get(ctx, task.ID)
+		seen, repo.updates = nil, 0
+		got, err := tm.Advance(ctx, task.ID, to, "codex", "DELEGATE")
+		if err != nil {
+			t.Fatalf("Advance %s -> %s: %v", before.State, to, err)
+		}
+		if got.State != before.State || repo.updates != 0 || len(seen) != 0 {
+			t.Errorf("Advance %s -> %s: state %s, %d writes, %d events; want it left alone",
+				before.State, to, got.State, repo.updates, len(seen))
+		}
+	}
+
+	working := newChangeTask(t, tm)
+	moveTo(working, domain.TaskPlanning)
+	seen = nil
+	got, err := tm.Advance(ctx, working.ID, domain.TaskInvestigating, "codex", "DELEGATE")
+	if err != nil || got.State != domain.TaskInvestigating {
+		t.Fatalf("PLANNING -> INVESTIGATING: %v, state %v", err, got)
+	}
+	if len(seen) != 1 || seen[0].Type != domain.EvtTaskStateChanged {
+		t.Errorf("a move emits one TaskStateChanged, got %v", seen)
+	}
+	still(working, domain.TaskCompleted) // only AWAITING_DECISION completes
+
+	paused := newChangeTask(t, tm)
+	moveTo(paused, domain.TaskPlanning, domain.TaskPaused)
+	still(paused, domain.TaskInvestigating)
+
+	completed := newChangeTask(t, tm)
+	moveTo(completed, domain.TaskPlanning, domain.TaskAwaitingDecision, domain.TaskCompleted)
+	still(completed, domain.TaskInvestigating)
+}

@@ -249,6 +249,31 @@ func (tm *TaskManager) Transition(ctx context.Context, id domain.TaskID, to doma
 	return t, nil
 }
 
+// Advance moves the task to the state an agent's message implies. Unlike
+// Transition it never moves a task that is PAUSED or ended, whatever copy the
+// caller read: only the human moves those. The transition table cannot keep
+// a message from undoing a pause, since every working state is a legal move
+// from PAUSED (Resume restores the state the pause interrupted), so the
+// check is made here, on the task as it is under its lock. A target the
+// table does not allow changes nothing either, and is not an error.
+func (tm *TaskManager) Advance(ctx context.Context, id domain.TaskID, to domain.TaskState, by domain.AgentID, reason string) (*domain.Task, error) {
+	var from domain.TaskState
+	t, err := tm.change(ctx, id, func(t *domain.Task) error {
+		from = ""
+		if t.State == to || t.State == domain.TaskPaused || t.State.IsTerminal() || !domain.CanTransition(t.State, to) {
+			return errNoChange
+		}
+		var err error
+		from, err = applyTransition(t, to, reason)
+		return err
+	})
+	if err != nil || from == "" {
+		return t, err
+	}
+	tm.emitTransition(ctx, t.ID, from, to, by, reason)
+	return t, nil
+}
+
 // applyTransition moves t to the state to, validating the transition table,
 // and returns the state it left. It only changes t; the caller writes it.
 func applyTransition(t *domain.Task, to domain.TaskState, reason string) (domain.TaskState, error) {

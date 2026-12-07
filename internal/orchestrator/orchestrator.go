@@ -784,7 +784,7 @@ func (o *Orchestrator) handleOutbound(ctx context.Context, id domain.TaskID, out
 
 	if next := StateForMessage(m.Type); next != "" && next != t.State && !deferred {
 		if domain.CanTransition(t.State, next) {
-			if t, err = o.Tasks.Transition(ctx, id, next, m.FromAgent, string(m.Type)); err != nil {
+			if t, err = o.Tasks.Advance(ctx, id, next, m.FromAgent, string(m.Type)); err != nil {
 				return true, err
 			}
 		} else {
@@ -792,6 +792,20 @@ func (o *Orchestrator) handleOutbound(ctx context.Context, id domain.TaskID, out
 				"taskId", string(id), "from", string(t.State), "to", string(next),
 				"messageType", string(m.Type))
 		}
+	}
+	if t.State == domain.TaskPaused || t.State.IsTerminal() {
+		// Paused or ended while the message was being routed: by the human,
+		// or by the budget check that ran as it was handed over. The message
+		// is recorded and its deliveries wait for the next run, but it moves
+		// the task nowhere and nothing more is done with it. A FINAL_DECISION
+		// is not taken up: after a resume the authority is told to carry on,
+		// and sends it again. This comes after Advance, which reports the task
+		// as it is under its lock, so a pause landing just before it counts.
+		o.recordKnowledge(ctx, m)
+		if m.Type == domain.MsgChallenge {
+			o.recordDisagreement(ctx, t, m)
+		}
+		return true, nil
 	}
 
 	o.recordKnowledge(ctx, m)
