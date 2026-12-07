@@ -93,8 +93,12 @@ type sh struct {
 	vars    map[string]*string
 	funcs   map[string]any
 	aliases map[string]string
-	depth   int
-	remote  bool
+	// shAliases are bash's aliases, by name; a nil value is one only known
+	// at run time. They are kept apart from the PowerShell aliases, because
+	// a nested parse in the other dialect shares these maps.
+	shAliases map[string]*string
+	depth     int
+	remote    bool
 	// active guards against a function calling itself.
 	active map[string]bool
 	// item is what $_ and $PSItem stand for in a ForEach-Object or
@@ -269,6 +273,11 @@ func (b *builder) command(rc *rawCmd, st *sh, wrapped []string) []*Command {
 	if st.dialect == PowerShell && !rc.dotnet && c.ProgramPath == "" {
 		if a, ok := st.aliases[c.Program]; ok {
 			c.Program = a
+			// An alias to a value only known at run time names no program,
+			// as & $x names none.
+			if a == "" {
+				c.Indirect, c.Dynamic = true, true
+			}
 		} else if a, ok := psAliases[c.Program]; ok {
 			c.Program = a
 		}
@@ -303,6 +312,18 @@ func (b *builder) command(rc *rawCmd, st *sh, wrapped []string) []*Command {
 	b.writes(c, rc, args, pf, st)
 	out = append(out, inner...)
 	out = append(out, b.unwrap(c, rc, args, pf, st, wrapped)...)
+	if wrappers[c.Program] != wrapScriptBlock {
+		// A script block given to any other command may run: Measure-Command
+		// runs it, Register-EngineEvent -Action runs it later, a function
+		// can run what it is given. Its code is checked here. The script-
+		// block wrappers parse their own blocks, and know when one runs on
+		// another machine. Only the PowerShell parser sets a word's block.
+		for _, a := range args {
+			if a.block != nil {
+				out = append(out, b.nested(PowerShell, *a.block, st, false)...)
+			}
+		}
+	}
 	return out
 }
 

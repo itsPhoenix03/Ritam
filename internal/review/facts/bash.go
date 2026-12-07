@@ -3,6 +3,7 @@ package facts
 import (
 	"encoding/base64"
 	"encoding/hex"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -329,6 +330,32 @@ func (w *bashWalker) call(c *syntax.CallExpr, s *syntax.Stmt, in pipeIn) result 
 		}
 	}
 	cmds := w.b.command(rc, w.st, nil)
+
+	// An alias is replaced by its value before bash reads the command: its
+	// value with the rest of the command is walked as the command too.
+	// Whether aliases expand depends on how the shell was started (shopt -s
+	// expand_aliases, an interactive shell, a profile), which the parser
+	// cannot see, so both readings are reviewed: the command as written
+	// above, and the alias's. Only an unquoted first word with no escapes
+	// names an alias, and an alias does not expand inside itself, as in bash.
+	var expanded result
+	if len(c.Args) > 0 && len(rc.words) > 0 {
+		name := rc.words[0].value
+		if v, ok := w.st.shAliases[name]; ok && !w.st.active["alias:"+name] && w.text(c.Args[0]) == name {
+			if v != nil {
+				rest := w.src[c.Args[0].End().Offset():c.End().Offset()]
+				expanded = w.expandAlias(name, *v+rest,
+					pipeIn{from: rc.pipeFrom, text: rc.stdin, roots: rc.pipeRoots, piped: rc.piped})
+			} else {
+				// What the alias runs is only known at run time, as for $X:
+				// the command is read once more with such a program.
+				words := slices.Clone(rc.words)
+				words[0] = word{value: name, raw: name, dynamic: true, varEnd: len(name)}
+				w.b.command(&rawCmd{words: words, raw: rc.raw, pipeFrom: rc.pipeFrom, piped: rc.piped,
+					stdin: rc.stdin, heredoc: rc.heredoc, pipeRoots: rc.pipeRoots}, w.st, nil)
+			}
+		}
+	}
 	if body != nil {
 		name := rc.words[0].value
 		if w.st.active == nil {
@@ -362,8 +389,96 @@ func (w *bashWalker) call(c *syntax.CallExpr, s *syntax.Stmt, in pipeIn) result 
 				w.st.vars[a.Value] = nil
 			}
 		}
+	case "alias":
+		w.defineAliases(rc.words[1:])
+	case "unalias":
+		for _, a := range main.Args {
+			if a.Value == "-a" {
+				clear(w.st.shAliases)
+			}
+			delete(w.st.shAliases, a.Value)
+		}
+	case "trap":
+		w.trap(main, rc.words[1:])
 	}
-	return result{first: cmds, last: cmds, out: w.output(main, rc), roots: listRoots(main)}
+	r := result{first: cmds, last: cmds, out: w.output(main, rc), roots: listRoots(main)}
+	if len(expanded.last) > 0 {
+		// What the command hands on is what its expansion does.
+		r.last, r.out, r.roots = expanded.last, expanded.out, expanded.roots
+	}
+	return r
+}
+
+// defineAliases records the aliases alias NAME=VALUE … makes. A value
+// only known at run time is kept as nil, which makes the alias's reading of
+// a command indirect; a name only known at run time cannot be kept.
+func (w *bashWalker) defineAliases(args []word) {
+	for _, a := range args {
+		// -p, --, and a name alone print aliases: no "=" in them.
+		name, val, ok := strings.Cut(a.prefix, "=")
+		switch {
+		case ok:
+			if w.st.shAliases == nil {
+				w.st.shAliases = map[string]*string{}
+			}
+			if a.dynamic {
+				w.st.shAliases[name] = nil
+				w.b.note("an alias whose value is only known at run time")
+			} else {
+				w.st.shAliases[name] = &val
+			}
+		case a.dynamic:
+			w.b.note("an alias whose name is only known at run time")
+		}
+	}
+}
+
+// expandAlias walks a command whose first word was an alias: the alias's
+// value with the rest of the command after it. It runs in this shell, as
+// a function's body does, so a cd or an assignment in it holds for the
+// commands after it, and it reads the command's stdin.
+//
+// The text is never longer than the input: an alias's value comes from the
+// input, and an alias is not expanded again while it is being expanded.
+func (w *bashWalker) expandAlias(name, code string, in pipeIn) result {
+	w.b.call.Inputs = append(w.b.call.Inputs, code)
+	f, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(code), "")
+	if err != nil {
+		w.b.parseError("bash: " + err.Error())
+		w.b.roughBash(code, w.st)
+		return result{}
+	}
+	if w.st.active == nil {
+		w.st.active = map[string]bool{}
+	}
+	w.st.active["alias:"+name] = true
+	w.st.depth++
+	r := (&bashWalker{b: w.b, src: code, st: w.st}).stmtsIn(f.Stmts, in)
+	w.st.depth--
+	delete(w.st.active, "alias:"+name)
+	return r
+}
+
+// trap parses the code trap CODE SIGNAL… runs when a signal comes or the
+// shell exits, where the trap is set: it runs later, unseen. A lone -
+// resets the signals and an empty code ignores them; neither is code. Code
+// only known at run time is dynamic.
+func (w *bashWalker) trap(main *Command, args []word) {
+	if len(args) > 0 && strings.HasPrefix(args[0].value, "-") {
+		if args[0].value != "--" {
+			return // -p and -l print, and - resets: none of them is code
+		}
+		args = args[1:]
+	}
+	if len(args) == 0 {
+		return
+	}
+	switch code := args[0]; {
+	case code.dynamic:
+		main.Inline = &Inline{Lang: Bash, Code: code.value, Dynamic: true}
+	case code.value != "-":
+		w.b.nested(Bash, code.value, w.st, false) // empty code parses to nothing
+	}
 }
 
 func anyDynamicArg(args []Arg) bool {

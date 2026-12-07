@@ -584,6 +584,11 @@ func (p *psParser) assignment(v psTok, op string, rhs []psTok, in pipeIn) ([]*Co
 	} else {
 		p.st.vars[name] = nil
 	}
+	// $alias:x = 'Remove-Item' and $function:x = '…' write to the drives
+	// as Set-Item does.
+	if drive, item := psDrive(name); item != "" {
+		p.define(drive, item, val, !known || op != "=")
+	}
 	// Remember what a variable holds: New-Object Net.WebClient.
 	if len(cmds) > 0 {
 		for _, c := range cmds {
@@ -702,7 +707,8 @@ func (p *psParser) command(toks []psTok, in pipeIn) ([]*Command, *string, []Path
 	main := cmds[0]
 	switch main.Program {
 	case "set-alias", "new-alias":
-		var name, val string
+		var name string
+		var val *Arg
 		for k, a := range main.Args {
 			switch strings.ToLower(a.Value) {
 			case "-name":
@@ -711,32 +717,27 @@ func (p *psParser) command(toks []psTok, in pipeIn) ([]*Command, *string, []Path
 				}
 			case "-value":
 				if k+1 < len(main.Args) {
-					val = main.Args[k+1].Value
+					val = &main.Args[k+1]
 				}
 			}
 		}
-		var pos []string
-		for _, a := range main.Args {
+		var pos []*Arg
+		for k, a := range main.Args {
 			if !strings.HasPrefix(a.Value, "-") {
-				pos = append(pos, a.Value)
+				pos = append(pos, &main.Args[k])
 			}
 		}
 		if name == "" && len(pos) > 0 {
-			name = pos[0]
+			name = pos[0].Value
 		}
-		if val == "" && len(pos) > 1 {
+		if (val == nil || val.Value == "") && len(pos) > 1 {
 			val = pos[1]
 		}
-		if name != "" && val != "" {
-			if p.st.aliases == nil {
-				p.st.aliases = map[string]string{}
-			}
-			target, _ := programName(val, PowerShell)
-			if a, ok := psAliases[target]; ok {
-				target = a
-			}
-			p.st.aliases[strings.ToLower(name)] = target
+		if val != nil {
+			p.setAlias(name, val.Value, val.Dynamic)
 		}
+	case "set-item", "new-item", "set-content":
+		p.driveItem(main.Program, rc.words[1:])
 	case "new-object":
 		for _, a := range main.Args {
 			if !strings.HasPrefix(a.Value, "-") && !a.Dynamic {
@@ -767,6 +768,92 @@ func (p *psParser) command(toks []psTok, in pipeIn) ([]*Command, *string, []Path
 		}
 	}
 	return cmds, out, roots
+}
+
+// setAlias records an alias, as Set-Alias, New-Alias and a write to the
+// alias: drive make one: a later command named name runs val. A value only
+// known at run time, or one that names no program, is kept as "", so the
+// commands named by the alias are indirect, as & $x is: the program they
+// run cannot be known.
+func (p *psParser) setAlias(name, val string, dynamic bool) {
+	if name == "" {
+		return
+	}
+	target := ""
+	if !dynamic {
+		target, _ = programName(val, PowerShell)
+		if a, ok := psAliases[target]; ok {
+			target = a
+		}
+	}
+	if p.st.aliases == nil {
+		p.st.aliases = map[string]string{}
+	}
+	p.st.aliases[strings.ToLower(name)] = target
+}
+
+// driveItem follows Set-Item, New-Item and Set-Content on the alias: and
+// function: drives, which make an alias or a function as Set-Alias and
+// function NAME { … } do. The item is named by -Path or -LiteralPath, or
+// by -Name, which wins over the path's own name as the alias provider
+// has it; the command or the code is -Value. A block's text keeps its
+// braces, which parse as the block they are. Parameters are bound as
+// psFlags binds them, so an abbreviation, a value after a colon and a
+// positional word all count.
+func (p *psParser) driveItem(prog string, args []word) {
+	pf := psFlags(prog, args)
+	param := func(names ...string) word {
+		for _, n := range names {
+			if i, ok := pf.value(n); ok && i >= 0 {
+				return args[i]
+			}
+			for _, f := range pf.flags {
+				if f.Name == n {
+					return lit(f.Value)
+				}
+			}
+		}
+		return word{}
+	}
+	drive, name := psDrive(param("-path", "-literalpath").value)
+	if n := param("-name"); n.value != "" {
+		name = n.value
+	}
+	val := param("-value")
+	p.define(drive, name, val.value, val.dynamic)
+}
+
+// psDrive splits a provider path into its drive, lowercase, and the name
+// of the item in it, "" for the drive itself: alias:x, Alias:\x, Alias::x
+// and Microsoft.PowerShell.Core\Alias::x all name the alias x.
+func psDrive(path string) (drive, name string) {
+	head, rest, ok := strings.Cut(path, ":")
+	if !ok {
+		return "", ""
+	}
+	drive = strings.TrimPrefix(strings.ToLower(head), `microsoft.powershell.core\`)
+	return drive, strings.TrimLeft(rest, `:\/`)
+}
+
+// define records what a write to the alias: or function: drive makes.
+// A function's body is walked where the function runs, as one made by
+// the function keyword is; a body only known at run time makes the
+// commands named by the function indirect, as an alias to such a value
+// does. Other drives make no command.
+func (p *psParser) define(drive, name, body string, dynamic bool) {
+	switch drive {
+	case "alias":
+		p.setAlias(name, body, dynamic)
+	case "function":
+		if dynamic {
+			p.setAlias(name, "", true)
+			return
+		}
+		if p.st.funcs == nil {
+			p.st.funcs = map[string]any{}
+		}
+		p.st.funcs[strings.ToLower(name)] = body
+	}
 }
 
 // psDotSourced reports whether what follows the dot operator is a script
@@ -855,6 +942,12 @@ func (p *psParser) exprWord(toks []psTok) word {
 		}
 		i = 1
 	default:
+		// A script block kept in a variable or a hashtable, or called with
+		// .Invoke(), may run later through a name the parser cannot follow:
+		// its code is checked here, where it is written.
+		if t.kind == tBlock {
+			p.b.nested(PowerShell, t.inner, p.st, false)
+		}
 		cur = p.word(t)
 		i = 1
 	}
