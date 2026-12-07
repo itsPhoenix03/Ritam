@@ -1,0 +1,246 @@
+# Review fixes and design: status on 2026-12-07
+
+A snapshot for picking the work up later. Nothing below changes how
+Ritam works; it records where the work stands.
+
+## Where the plans live
+
+The plans are folders next to this repository, not in git:
+
+- `code-review-fixes/code-review-fixes/`: the fix plan from the full
+  code review, 99 items in waves G, P0, P1, P2 and P3. Its README has
+  the waves, the lanes and the rules each fix follows.
+- `design/design/`: the feature design (tracks S, R and M), 48 work
+  packages, the phase-0 probes and invariants I1 to I17.
+- `command-review-20261122T062104Z-1-001/command-review/`: the parsing
+  guide `command-parsing.md` and the plan's copy of
+  `harmful-commands.yaml`. Several fixes updated both. Those updates
+  exist only on the machine that made them, so copy the folder along.
+
+Agreed scope: review wave 0 (G), wave 1 (P0) and wave 2 (P1), then the
+design. P2 and P3 are not in scope for now.
+
+## Progress
+
+About 40% of the agreed scope is done by effort. The review fixes are
+about 90% done, and the design, which is most of what remains, has not
+started.
+
+| Part | State |
+|---|---|
+| Wave 0 (G) | done |
+| Wave 1 (P0), lanes A to G | done |
+| Wave 2 (P1), lanes A to G | done |
+| Wave 2, lane H (review engine) | 9 of 10 done; REV-12 in progress |
+| Wave 2, lane I (TUI) | TUI-03 step 2 and TUI-02 with TUI-11 step 4 done; the rest in progress |
+| Design, 48 work packages (12 L, 28 M, 7 S) | not started |
+
+## Done: one commit per item, on `dev`
+
+Each commit's body says what was wrong, what changed, what differs
+from the review and why, and ends with the review item and a `Verify:`
+line (tests, race, vet on Windows, Linux and macOS, mutants killed).
+
+| Commit | Item | Title |
+|---|---|---|
+| ec697a8 | HYG-03, step 1 | Keep text files LF in every checkout |
+| 7b00e90 | HYG-03, steps 3 and 4 | Format the five files gofmt flagged |
+| 4a8950c | HYG-02 | Tidy go.mod: mvdan.cc/sh is a direct dependency |
+| d5f65db | HYG-04 | Ignore editor settings and local scratch folders |
+| f6c76ef | HYG-08, first result | Lock the end-to-end test's event list against concurrent publishers |
+| b3634b3 | HYG-01 and HYG-08 | Build, vet and test every push on Windows and Linux |
+| 09b086d | STO-02 | Keep approved project hooks checked and protected through start-up |
+| ce76d8c | STO-03 | Keep a project's id from naming folders outside the app home |
+| ec90360 | STO-12 | Keep a project's hidden folder out of git |
+| cda25c1 | STO-01 | Open exactly the database file a project's path names |
+| 61482f7 | STO-05 and STO-15 | Close three ways a project's settings loosened what the user set |
+| ae2a3cc | APP-01 steps 1-3 | Refuse model and agent names a shell or a path could misread |
+| 44dad05 | APP-02 | Count a sandbox verdict only for the CLI version it was measured on |
+| d18123e | APP-03 | Pass the sandbox check only when the outside write was attempted |
+| 4f6c117 | AGT-01 | Never take an agent's version of a protected file as restored |
+| d24d1ea | AGT-08 | Quote framing lines in the knowledge attached to a prompt |
+| 9df57c9 | ORC-01 | Keep a paused task's queued messages when its run fails |
+| 2a6554e | ORC-02 and ORC-03 | Match late usage reports and failures to the turn they belong to |
+| beedb0c | REV-19a | Pin every known review bypass in a corpus with its own severity |
+| 872f768 | REV-14 | Stop the command parser panicking on remote commands and odd flags |
+| 7171a2a | REV-13 | Refuse a call too large to check instead of asking about it |
+| d7e989b | REV-05 | Bind PowerShell arrays and common aliases where PowerShell does |
+| 8faa2f2 | REV-02 | Bind what a PowerShell pipe brings to the cmdlet it feeds |
+| c3bfe36 | REV-07 | Skip powershell.exe's short options the way psExeFlags reads them |
+| 5c34fac | REV-06 | Read PowerShell's Unicode dashes as "-" and run ". Command" |
+| 1de2428 | REV-04 | End cmd command names where cmd.exe does, and read cmd /c glued to code |
+| 82dc9cb | REV-01 | Read shell options that take a value, so the -c code is what is checked |
+| 0ae2929 | TUI-11, steps 1 and 2 | Benchmark the TUI on a task that looks like real work |
+| 7a12111 | TUI-01 | Answer tool-call approvals only with keys meant for them |
+| 326e0b3 | TUI-04 | Count keys queued behind a slow frame as part of the paste |
+| f65d04f | TUI-07 | Close questions and hold p, r and R when a sentence is typed |
+| 0e0a03f | TUI-11, step 5 | Write down the manual check of the key gate before a release |
+| 9b7196c | STO-04 | Pin a project hook's whole hooks folder, and guard it |
+| 4badf61 | APP-01 | Hold a project's team.json recruits until approved on this machine |
+| b48d476 | APP-11a | Drop session ids a CLI could misread from sessions.json |
+| afc96a6 | STO-06a | Check a snapshot before a restore replaces anything, and roll back |
+| 70e8c3a | STO-06b | Always keep a copy before a restore, and skip it for restore latest |
+| 84e8b94 | STO-09 | Keep each kind of safety snapshot apart when pruning, name in UTC |
+| 9e32372 | STO-06c | Restore only the files an archive should hold, and keep a copy first |
+| d8b6174 | STO-07 | Redact secrets from every log attribute, not only strings |
+| 394c23a | AGT-02, AGT-06 and AGT-11 | End a turn when its CLI exits, not when the last pipe closes |
+| 16f68e8 | AGT-04 and AGT-10 | Start every program through one launcher that keeps cmd.exe out |
+| 71c86b8 | APP-04, steps 1 and 2 | Guard the sandbox check's CLI and prove the checks end on time |
+| 8a52378 | APP-07 | Make a lowered access level reach running turns, and lock info() |
+| 1170c60 | APP-04, step 3 | Hold the sandbox check to its own command through ritam's hook |
+| 4ec9efb | AGT-03 | Keep the file guard's writes out of links swapped in for folders |
+| 4e1689a | STO-10a | Wait a moment for a reader before replacing a file on Windows |
+| bec1579 | AGT-05 | Keep changes made between turns and other ritams' recorded writes |
+| bd180b4 | APP-05 | Run imported Claude Code hooks with Git Bash and report their failures |
+| db1ebfd | ORC-05 | Count a pending retry as work in flush, the chase and the follow-up |
+| f3ad3a0 | ORC-06 | Put dropped agents back on the task when it is followed up |
+| 30d00df | ORC-13 | Pause a task whose run never began as NOT STARTED at start-up |
+| 855f86f | ORC-08 | Never let an agent's message move a paused or ended task |
+| d405847 | ORC-10 | Give up on an agent whose replies are refused twice in a row |
+| 76134f9 | ORC-04 | Take over a task whose run is winding down instead of standing down |
+| ac2e641 | REV-10 | Follow links and junctions when the review places a path |
+| e6769ca | REV-03 | Judge a wildcard path by its whole pattern, not its folder |
+| 3d2b27f | REV-11 | Read Win32 namespace paths as the files they name |
+| c2b2837 | REV-08 | Parse shell code fed through stdin or a process substitution |
+| 3fcb09d | REV-15 | Parse the code a shell named only by a variable is handed |
+| 39d89cb | TUI-03, step 2 | Wrap long words in time linear in their length |
+| 94e65d1 | REV-17 | Judge MCP tool paths by the tool's verb and scan what MCP tools write |
+| d949d68 | REV-19, part b | Fuzz the command parser and keep map order out of its facts |
+| b8437a8 | REV-16 | Read rimraf, trash and moving copies as deletes, -WhatIf as a preview |
+| 182fb40 | REV-09 | Parse code kept in script blocks, aliases and traps where it is written |
+| 2ddd99b | TUI-02 | Show the human the whole tool call before y can allow it |
+
+## In progress
+
+These live in local worktrees next to the repository and are not
+pushed. When an item lands, cherry-pick it onto `dev`, run the full
+checks, then remove the worktree and its branch.
+
+- REV-12 (`env -C`, `sudo -D`, `sudo chroot`, `CDPATH`): worktree
+  `wt-rev09`, branch `wave2-rev09`. Its REV-09 commit is already on
+  `dev`.
+- Lane I, the rest: TUI-03 steps 3 to 6, then TUI-06 step 1 and
+  TUI-05. Worktree `wt-lane-i`, branch `wave2-lane-i`.
+
+## Waiting on a decision from the owner
+
+1. REV-11's raw-device read rule also refuses harmless device checks:
+   `ls /dev/tty*`, `test -e /dev/kvm`, serial tools such as
+   `esptool.py --port /dev/ttyUSB0`, and on Windows
+   `Test-Path \\.\pipe\docker_engine`. Proposal: drop `list` from the
+   rule and exempt serial and GPU device families, but not `/dev/pts`.
+2. Since REV-03, a bare `*` at the workspace root reaches `ritam.yaml`,
+   so `grep foo *` and `cat *` there are refused by
+   `tamper.ritam-state-read`. Proposal: take `ritam.yaml` out of that
+   read rule and keep it protected for writes.
+3. Code known only at run time, handed to a shell named by a variable
+   or to `source`, is not refused: `$SHELL -c "$CMD"` and
+   `& $exe -EncodedCommand $x` only ask, and
+   `some-tool | source /dev/stdin` passes, while `bash -c "$CMD"` is
+   refused. Proposal: extend `obf.shell-dynamic-script` to them.
+4. REV-17:
+   - keep or drop the widened `seq.write-then-run` (it now also
+     counts writes by MCP and unknown tools, and only adds questions);
+   - whether `supply.lockfile-edit` should cover MCP tools;
+   - two new strict behaviours: an MCP tool whose name has no known
+     verb is refused when given a path outside the workspace, and text
+     sent through MCP tools (messages, issue bodies) is scanned as
+     content.
+5. REV-16 made some commands stricter, which its agent accepted:
+   - `rsync --delete` or `robocopy /MIR` into any folder outside the
+     workspace is now critical;
+   - `rsync --remove-source-files` or `robocopy /MOV` is critical when
+     either side is outside the workspace;
+   - `rimraf dist` asks, as `rm -rf dist` does.
+6. Two holes found while fixing REV-16 were there before and are not
+   review items. They are proposed as new items:
+   - `Remove-Item -Path: C:\Users\me -Recurse -Force`, with a space
+     after the colon, records no path and raises nothing. PowerShell
+     binds the next word to any `-Param:`, but the parser drops it.
+     The same flaw leaves `-WhatIf: $false` only suspicious.
+   - In PowerShell, `curl.exe -o C:\Users\me\.bashrc URL` resolves to
+     the Invoke-WebRequest alias, so the write is only info.
+7. For the design phase, STO-04 needs R-C1's handling of
+   `sandbox: preferred` decided. The recommendation is to hold
+   `preferred` the way `off` is held in a project's verify commands, or
+   to refuse to approve one whose sandbox is not `required`.
+
+## Needs approval: paid live CLI checks (`RITAM_LIVE=1`)
+
+- AGT-04 step 5: pass Codex's `-c` values as TOML literal strings. It
+  needs a live Codex turn and resume. Until then a Codex behind an npm
+  shim fails closed.
+- APP-04: the Codex hook check.
+- APP-05: which shell Claude Code itself uses on Windows.
+
+## Known gaps that are not review items
+
+- Bash tilde with a quoted later part (`cat ~/.ssh/"id_rsa"`) is
+  resolved under the workspace, and `~user` records an unknown path, so
+  a key read only asks or passes.
+- `cat /dev/../home/me/.ssh/id_rsa` is treated as a device path. It is
+  refused, but not as critical.
+- cmd: `start rd/s/q x`, `Start-Process cmd '/c "..."'`, and
+  extensionless shims run through `/` (`node_modules/.bin/eslint`).
+- In PowerShell and cmd, `*` also matches names that start with a dot,
+  but the review does not count it: `Get-Content ~\*` misses
+  `.git-credentials`. A recursive read of an ancestor
+  (`grep -r . ~`) is info only.
+- Orchestrator:
+  - an agent can look idle before its reply is read (ORC-14 would
+    close it);
+  - a paused turn's late usage report can lose its message, in about
+    2% of runs under stress, which needs its own fix;
+  - a reply can be counted twice in one refusal case (ORC-14).
+- A put-back restores the guard's last-seen version, so another
+  ritam's write under an agent's change is lost.
+- In a git worktree `.git` is a file, so the file guard watches nothing
+  useful there.
+- TUI:
+  - the approval prompt shows only a shell call's command, not Codex's
+    `workdir` or Claude's `run_in_background`, `timeout` and
+    `dangerouslyDisableSandbox`;
+  - lookalike or blank letters are not escaped;
+  - the manual key check from TUI-11 step 5 has not been run.
+- MCP content inside a list (`edits[].newText`) has no path, and the
+  verb heuristic has not been checked against real payloads.
+- The Unix-only guard tests were only vetted locally, so CI must run
+  them. CI's race step has `continue-on-error`; remove it after the
+  first green run.
+
+## Doc follow-ups
+
+- The design README's §5.1 table and `01-sandboxing.md` (around lines
+  314, 900 and 920) predate the AGT-04 launcher.
+- The design README's §4 table and `01-sandboxing.md` lines 62 to 67
+  still describe `taskkill`, which AGT-02 replaced.
+- S-B4 must keep `Policy.Grant` before `ask` (APP-07), not after as its
+  §11.4 step 2 says.
+- STO-10b (P2): route the claude adapter's settings file through
+  `fsutil.WriteAtomic`.
+
+## How each item is done, so the work continues the same way
+
+1. Write the review's failing "reproduce first" test and see it fail.
+2. Fix it, failing closed. Never weaken a test.
+3. Code comments explain why, in full sentences, and carry no plan IDs.
+4. Update the docs the item names, and remove its rows from
+   `internal/review/rules/testdata/pending-bypass.txt` and
+   `pending-normal.txt`.
+5. Check:
+   - gofmt;
+   - `go vet ./...`, and `CGO_ENABLED=0 GOOS=linux go vet ./...` and
+     the same for darwin;
+   - `go test -count=1 -p 1 ./...`;
+   - race on the changed packages;
+   - a mutation run in which every mutant is killed or argued
+     equivalent.
+6. Commit on `dev`:
+   - a title of at most 72 characters;
+   - a description body whose lines are at most 72 characters;
+   - a body that ends with `Review item <ID> (code-review-fixes/<file>).`
+     and a `Verify:` line;
+   - no co-author trailer.
+7. Never run `RITAM_LIVE=1` without the owner's approval. Tests never
+   start the real `claude` or `codex` CLIs and never touch the real app
+   home.
