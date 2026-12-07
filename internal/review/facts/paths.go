@@ -3,7 +3,10 @@ package facts
 import (
 	"path"
 	"regexp"
+	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // Env is what the parser knows about the machine and the agent: where the
@@ -179,7 +182,9 @@ func (e Env) within(root, p string) bool {
 type resolved struct {
 	path string
 	// real is path with its links followed, when that differs.
-	real    string
+	real string
+	// pattern is the whole of a glob, when it is known.
+	pattern string
 	zone    Zone
 	glob    bool
 	dynamic bool
@@ -195,15 +200,10 @@ func (e Env) resolve(text, prefix string, dynamic, glob bool, cwd, dialect strin
 		known = prefix
 	}
 	known = slash(known)
+	// wild is the part of a glob from the name with its first wildcard on.
+	wild := ""
 	if glob {
-		if i := strings.IndexAny(known, "*?["); i >= 0 {
-			known = known[:i]
-			if j := strings.LastIndex(known, "/"); j >= 0 {
-				known = known[:j+1]
-			} else {
-				known = ""
-			}
-		}
+		known, wild = splitGlob(known)
 	}
 	r := resolved{glob: glob, dynamic: dynamic}
 	if key, ok := registryKey(text); ok && e.OS == "windows" {
@@ -211,6 +211,17 @@ func (e Env) resolve(text, prefix string, dynamic, glob bool, cwd, dialect strin
 		return r
 	}
 	full, special := e.locate(known, cwd, dialect)
+	// A pattern that climbs with ".." after a wildcard is cleaned as if
+	// each wildcard named one folder, so the rules see where it most likely
+	// leads, as they would the same path without the wildcard: in an
+	// unknown folder too, and when the rest of the path is only known at run
+	// time. Its zone is unknown below, since a wildcard may name a link and
+	// "**" any depth. Cleaned, no ".." is left after a wildcard.
+	climbs := wild != "" && slices.Contains(strings.Split(wild, "/"), "..")
+	if climbs {
+		folder, rest := splitGlob(e.clean(strings.TrimSuffix(full, "/") + "/" + wild))
+		full, wild = e.clean(folder), rest
+	}
 	r.path = full
 	switch {
 	case special != "":
@@ -232,10 +243,36 @@ func (e Env) resolve(text, prefix string, dynamic, glob bool, cwd, dialect strin
 			r.zone = worse(r.zone, e.zoneOf(real))
 		}
 	}
+	if climbs {
+		r.zone = worse(r.zone, ZoneUnknown)
+	}
 	if glob && !dynamic && r.zone == ZoneUnknown {
 		r.dynamic = true
 	}
+	// A path known only at run time goes on past its pattern, so it has no
+	// whole one.
+	if wild != "" && !dynamic {
+		r.pattern = strings.TrimSuffix(full, "/") + "/" + wild
+	}
 	return r
+}
+
+// splitGlob cuts a pattern (forward slashes) at the folder before its first
+// wildcard, an extglob group's "+(", "@(" or "!(" among them: known ends
+// with that folder's "/", or is "" when the first name has a wildcard; wild
+// is the rest. A text with no wildcard is all known.
+func splitGlob(p string) (known, wild string) {
+	i := strings.IndexAny(p, "*?[")
+	for _, open := range []string{"+(", "@(", "!("} {
+		if k := strings.Index(p, open); k >= 0 && (i < 0 || k < i) {
+			i = k
+		}
+	}
+	if i < 0 {
+		return p, ""
+	}
+	cut := strings.LastIndex(p[:i], "/") + 1
+	return p[:cut], p[cut:]
 }
 
 // realPath is the path full names with every link and junction on it
@@ -632,4 +669,275 @@ func matchSegs(ps, xs []string) bool {
 		ps, xs = ps[1:], xs[1:]
 	}
 	return len(xs) == 0
+}
+
+// OverlapGlob reports whether some path could match both the rules-file
+// glob rulePattern, as MatchGlob takes it, and pathPattern, a wildcard
+// pattern as Path.Pattern holds it. "**" on either side stands for any
+// number of folders. Unsure, it answers yes: a rule that names files must
+// not miss one a pattern reaches.
+func (e Env) OverlapGlob(rulePattern, pathPattern string) bool {
+	rule, p, ok := e.globNames(rulePattern, pathPattern)
+	return ok && namesMeet(rule, p, false)
+}
+
+// CoversGlob reports whether every path pathPattern could match also
+// matches rulePattern. Unsure, it answers no: an exception must not hide a
+// file the rule names.
+func (e Env) CoversGlob(rulePattern, pathPattern string) bool {
+	rule, p, ok := e.globNames(rulePattern, pathPattern)
+	return ok && namesMeet(rule, p, true)
+}
+
+// globNames expands a rules-file glob and splits it and a path pattern into
+// their names, case folded where the OS folds it, as globMatch does.
+func (e Env) globNames(rulePattern, pathPattern string) (rule, p []string, ok bool) {
+	pat, ok := e.expandPattern(rulePattern)
+	if !ok {
+		return nil, nil, false
+	}
+	pp := slash(pathPattern)
+	if e.caseless() || strings.HasPrefix(pp, "HK") {
+		pat, pp = strings.ToLower(pat), strings.ToLower(pp)
+	}
+	return strings.Split(strings.Trim(pat, "/"), "/"), strings.Split(strings.Trim(pp, "/"), "/"), true
+}
+
+// namesMeet walks a rule's names against a path pattern's. With cover
+// unset it reports whether some path matches both; with cover set, whether
+// every path the pattern matches also matches the rule. A rule's "**" takes
+// any run of the pattern's names, its "**" included. A pattern's "**" meets
+// any run of the rule's names, but only a rule's "**" covers it. A name the
+// rule gives after its "**" names a file wherever it is (see nameMeets).
+func namesMeet(rule, p []string, cover bool) bool {
+	type at struct{ i, j int }
+	memo := map[at]bool{}
+	var meet func(i, j int) bool
+	meet = func(i, j int) bool {
+		if v, ok := memo[at{i, j}]; ok {
+			return v
+		}
+		var r bool
+		switch {
+		case i < len(rule) && rule[i] == "**":
+			r = meet(i+1, j) || j < len(p) && meet(i, j+1)
+		case j < len(p) && p[j] == "**":
+			r = !cover && (meet(i, j+1) || i < len(rule) && meet(i+1, j))
+		case i == len(rule) || j == len(p):
+			r = i == len(rule) && j == len(p)
+		default:
+			r = nameMeets(rule[i], p[j], cover, slices.Contains(rule[:i], "**")) && meet(i+1, j+1)
+		}
+		memo[at{i, j}] = r
+		return r
+	}
+	return meet(0, 0)
+}
+
+// nameMeets weighs one name of a rule against one of a path pattern, part
+// by part (globParts), as namesMeet weighs names: some name matches both,
+// or, with cover set, every name the pattern's matches the rule's. A rule's
+// "*" takes any run of the pattern's parts, so *.pub covers id_*.pub; a
+// pattern's "*" meets any run of the rule's, but only a rule's "*" covers
+// it. An extglob group is taken for a "*" that may also stand for a leading
+// dot and spells what it may: what it holds is not weighed.
+//
+// Two limits keep a broad pattern from meeting every name; neither can
+// widen an exception, which a wildcard is never covered by unless the rule
+// has one there too. A wildcard that starts the pattern's name does not
+// stand for a leading dot, as in bash, zsh and ripgrep: a dot file is
+// reached by a name that starts with a dot. And a name the rule gives after
+// its "**" (anywhere), a file of that name wherever it is, is met only by a
+// pattern that spells some of it (see spells): *.pem meets **/*.pem and
+// .env* meets **/.env, but build/* does not meet **/CLAUDE.md, the whole of
+// which its "*" would have to stand for, nor *.go **/vite.config.*.
+func nameMeets(rule, p string, cover, anywhere bool) bool {
+	x, y := globParts(rule, false), globParts(p, true)
+	if len(x) > 0 && x[0] == "." && len(y) > 0 && wildPart(y[0]) {
+		return false
+	}
+	type at struct {
+		i, j    int
+		spelled bool
+	}
+	memo := map[at]bool{}
+	var meet func(i, j int, spelled bool) bool
+	meet = func(i, j int, spelled bool) bool {
+		k := at{i, j, spelled}
+		if v, ok := memo[k]; ok {
+			return v
+		}
+		var r bool
+		switch {
+		case i < len(x) && x[i] == "*":
+			r = meet(i+1, j, spelled) || j < len(y) && meet(i, j+1, spelled)
+		case j < len(y) && (y[j] == "*" || isGroup(y[j])):
+			spelled = spelled || isGroup(y[j])
+			r = !cover && (meet(i, j+1, spelled) || i < len(x) && meet(i+1, j, spelled))
+		case i == len(x) || j == len(y):
+			r = i == len(x) && j == len(y) && spelled
+		case cover:
+			r = charCovers(x[i], y[j]) && meet(i+1, j+1, spelled)
+		default:
+			r = charsMeet(x[i], y[j]) && meet(i+1, j+1, spelled || spells(x, i) && x[i] == y[j])
+		}
+		memo[k] = r
+		return r
+	}
+	// Only a name with something to spell needs spelling.
+	needs := false
+	for i := range x {
+		needs = needs || spells(x, i)
+	}
+	return meet(0, 0, cover || !anywhere || !needs)
+}
+
+// spells reports whether the rule's part x[i], found in the same place in
+// a pattern, spells some of the rule's name: a letter or a digit, or the
+// name's first character. A "." inside a name is in nearly every file's.
+func spells(x []string, i int) bool {
+	if wildPart(x[i]) {
+		return false
+	}
+	r, _ := utf8.DecodeRuneInString(x[i])
+	return i == 0 || unicode.IsLetter(r) || unicode.IsDigit(r)
+}
+
+// wildPart reports whether a part of a name is "*", "?" or a character
+// class. An extglob group is not weighed as one (see nameMeets).
+func wildPart(part string) bool { return part == "*" || part == "?" || isClass(part) }
+
+// globParts splits one name into "*", "?", a character class "[...]"
+// whole, and single characters. A rule's name is read as Go's path.Match
+// reads it. A path pattern's (shell set) is read as a shell reads it: a
+// class may start with "!" or "^", take "]" as its first member and hold
+// "[:alpha:]"-style classes, and an extglob group ("@(a|b)", "!(*.pub)",
+// groups nested in it included) is one part. Unclosed, "[" and "(" are
+// characters.
+func globParts(s string, shell bool) []string {
+	var out []string
+	for i := 0; i < len(s); {
+		end := -1
+		switch {
+		case shell && i+1 < len(s) && s[i+1] == '(' && strings.IndexByte("?*+@!", s[i]) >= 0:
+			end = groupEnd(s, i+1)
+		case s[i] == '[' && shell:
+			end = classEnd(s, i)
+		case s[i] == '[':
+			if j := strings.IndexByte(s[i+1:], ']'); j > 0 {
+				end = i + j + 2
+			}
+		}
+		if end < 0 {
+			_, n := utf8.DecodeRuneInString(s[i:])
+			end = i + n
+		}
+		out = append(out, s[i:end])
+		i = end
+	}
+	return out
+}
+
+// groupEnd is the index just past the ")" that closes the "(" at s[i], or
+// -1 when none does.
+func groupEnd(s string, i int) int {
+	depth := 0
+	for j := i; j < len(s); j++ {
+		switch s[j] {
+		case '(':
+			depth++
+		case ')':
+			if depth--; depth == 0 {
+				return j + 1
+			}
+		}
+	}
+	return -1
+}
+
+// classEnd is the index just past the "]" that closes a shell's class
+// opening at s[i], or -1 when none does. A "]" first, after any "!" or "^",
+// is a member, and so is one that closes a "[:alpha:]", "[=a=]" or "[.a.]"
+// inside.
+func classEnd(s string, i int) int {
+	j := i + 1
+	if j < len(s) && (s[j] == '!' || s[j] == '^') {
+		j++
+	}
+	if j < len(s) && s[j] == ']' {
+		j++
+	}
+	for ; j < len(s); j++ {
+		switch {
+		case s[j] == ']':
+			return j + 1
+		case s[j] == '[' && j+1 < len(s) && strings.IndexByte(":=.", s[j+1]) >= 0:
+			if k := strings.Index(s[j+2:], s[j+1:j+2]+"]"); k >= 0 {
+				j += k + 3
+			}
+		}
+	}
+	return -1
+}
+
+func isClass(part string) bool { return len(part) > 2 && part[0] == '[' }
+
+func isGroup(part string) bool { return len(part) > 2 && part[1] == '(' }
+
+// charsMeet reports whether one character could match both parts: x a
+// rule's, y a path pattern's. Two classes, or one that is not well formed,
+// are taken to share one: unsure, yes.
+func charsMeet(x, y string) bool {
+	switch {
+	case x == "?" || y == "?" || isClass(x) && isClass(y):
+		return true
+	case isClass(x):
+		ok, err := path.Match(x, y)
+		return ok || err != nil
+	case isClass(y):
+		return classHolds(y, x)
+	}
+	return x == y
+}
+
+// classHolds reports whether a shell's class could match the character c.
+// A negated class, or one holding a named class such as "[:alpha:]", is
+// not weighed: unsure, yes.
+func classHolds(class, c string) bool {
+	body := class[1 : len(class)-1]
+	if body[0] == '!' || body[0] == '^' || strings.Contains(body, "[") {
+		return true
+	}
+	r, _ := utf8.DecodeRuneInString(c)
+	for i := 0; i < len(body); {
+		lo, n := utf8.DecodeRuneInString(body[i:])
+		i += n
+		hi := lo
+		if i+1 < len(body) && body[i] == '-' {
+			hi, n = utf8.DecodeRuneInString(body[i+1:])
+			i += 1 + n
+		}
+		if lo <= r && r <= hi {
+			return true
+		}
+	}
+	return false
+}
+
+// charCovers reports whether every character the pattern's part y could be
+// matches the rule's part x. A class covers only a character in it or the
+// same class.
+func charCovers(x, y string) bool {
+	switch {
+	case x == "?":
+		return true
+	case y == "?":
+		return false
+	case isClass(y):
+		return x == y
+	case isClass(x):
+		ok, _ := path.Match(x, y)
+		return ok
+	}
+	return x == y
 }

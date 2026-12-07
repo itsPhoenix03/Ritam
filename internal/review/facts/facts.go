@@ -206,6 +206,10 @@ type Path struct {
 	Zone   Zone
 	// Glob: a wildcard pattern, its zone that of its fixed prefix.
 	Glob bool
+	// Pattern is the whole wildcard pattern, from the same folder Path is,
+	// when Glob is set and it is known; Path is then the fixed folder before
+	// the first wildcard, which decides the zone.
+	Pattern string
 	// Dynamic: part of the path is only known at run time.
 	Dynamic bool
 	Tool    ToolKind

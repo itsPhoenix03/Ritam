@@ -323,8 +323,8 @@ func (b *builder) path(c *Command, w word, acc Access, st *sh) (Path, bool) {
 		text = slash(b.env.Home) + text[1:]
 	}
 	r := b.env.resolve(text, prefix, w.dynamic, w.glob, st.cwd, st.dialect)
-	p := Path{Path: r.path, Raw: w.raw, Real: r.real, Access: acc, Zone: r.zone, Glob: r.glob, Dynamic: r.dynamic,
-		Tool: b.call.Kind}
+	p := Path{Path: r.path, Raw: w.raw, Real: r.real, Access: acc, Zone: r.zone, Glob: r.glob,
+		Pattern: r.pattern, Dynamic: r.dynamic, Tool: b.call.Kind}
 	b.addPath(c, p)
 	if strings.HasPrefix(r.path, "/dev/tcp/") || strings.HasPrefix(r.path, "/dev/udp/") {
 		parts := strings.Split(r.path, "/")

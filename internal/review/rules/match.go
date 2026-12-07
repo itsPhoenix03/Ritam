@@ -38,7 +38,7 @@ func (s *Set) Check(call *facts.Call, env facts.Env) []Finding {
 			if seen[r.ID] || !r.appliesTo(call.OS, dialect) {
 				continue
 			}
-			if m.command(r.match, c) && (r.unless == nil || !m.command(r.unless, c)) {
+			if m.command(r.match, c, false) && (r.unless == nil || !m.command(r.unless, c, true)) {
 				add(r, c.Raw)
 			}
 		}
@@ -151,8 +151,9 @@ func anyRegex(res []*regexp.Regexp, s string) bool {
 
 func boolIs(want *bool, got bool) bool { return want == nil || *want == got }
 
-// command tests a command rule's block.
-func (m matcher) command(k *cond, c *facts.Command) bool {
+// command tests a command rule's block; unless says it is the rule's
+// exception (see globHit).
+func (m matcher) command(k *cond, c *facts.Command, unless bool) bool {
 	if len(k.program) > 0 && !slices.Contains(k.program, c.Program) {
 		return false
 	}
@@ -226,7 +227,7 @@ func (m matcher) command(k *cond, c *facts.Command) bool {
 	if len(k.rawRe) > 0 && !anyRegex(k.rawRe, c.Raw) {
 		return false
 	}
-	if k.path != nil && !slices.ContainsFunc(c.Paths, func(p facts.Path) bool { return m.path(k.path, p) }) {
+	if k.path != nil && !slices.ContainsFunc(c.Paths, func(p facts.Path) bool { return m.path(k.path, p, unless) }) {
 		return false
 	}
 	if k.url != nil && !slices.ContainsFunc(c.URLs, func(u facts.URL) bool { return m.url(k.url, u) }) {
@@ -242,43 +243,69 @@ func (m matcher) command(k *cond, c *facts.Command) bool {
 // written never hides what the real path reaches.
 func (m matcher) pathRule(r *Rule, p facts.Path) bool {
 	return slices.ContainsFunc(pathViews(p), func(v facts.Path) bool {
-		return m.path(r.match, v) && (r.unless == nil || !m.path(r.unless, v))
+		return m.path(r.match, v, false) && (r.unless == nil || !m.path(r.unless, v, true))
 	})
 }
 
 // pathViews is p as written and, when a link or a junction leads it
-// elsewhere, p as it really is. Zone is the worse of the two in both.
+// elsewhere, p as it really is: for a pattern, the real folder with the
+// pattern's wildcard part. Zone is the worse of the two in both.
 func pathViews(p facts.Path) []facts.Path {
 	if p.Real == "" {
 		return []facts.Path{p}
 	}
 	real := p
 	real.Path, real.Real = p.Real, ""
+	if p.Pattern != "" {
+		wild := strings.TrimPrefix(p.Pattern, strings.TrimSuffix(p.Path, "/")+"/")
+		real.Pattern = strings.TrimSuffix(p.Real, "/") + "/" + wild
+	}
 	return []facts.Path{p, real}
 }
 
 // pathEvidence is the path as written and, through a link, where it leads.
 func pathEvidence(p facts.Path) string {
-	if p.Real == "" {
+	views := pathViews(p)
+	if len(views) == 1 {
 		return p.Raw
+	}
+	if real := views[1]; real.Pattern != "" {
+		return p.Raw + " -> " + real.Pattern
 	}
 	return p.Raw + " -> " + p.Real
 }
 
-func (m matcher) path(k *cond, p facts.Path) bool {
+// path tests a path rule's block, or a command rule's path key, on p;
+// unless says it is the rule's exception (see globHit).
+func (m matcher) path(k *cond, p facts.Path, unless bool) bool {
 	if len(k.access) > 0 && !slices.Contains(k.access, string(p.Access)) {
 		return false
 	}
 	if len(k.zone) > 0 && !slices.Contains(k.zone, string(p.Zone)) {
 		return false
 	}
-	if len(k.glob) > 0 && !slices.ContainsFunc(k.glob, func(g string) bool { return m.env.MatchGlob(g, p.Path) }) {
+	if len(k.glob) > 0 && !slices.ContainsFunc(k.glob, func(g string) bool { return globHit(m.env, g, p, unless) }) {
 		return false
 	}
 	if len(k.tool) > 0 && !slices.Contains(k.tool, string(p.Tool)) {
 		return false
 	}
 	return true
+}
+
+// globHit tests a rule glob against a path. A path that is itself a
+// pattern (cat ~/.ssh/id_*) hits when some file could match both; in an
+// exception (unless), every file it could match must be covered, so an
+// exception never hides a finding by accident. Listing a pattern lists the
+// folder it is in, so a list hits that folder too.
+func globHit(env facts.Env, g string, p facts.Path, unless bool) bool {
+	switch {
+	case p.Pattern == "":
+		return env.MatchGlob(g, p.Path)
+	case unless:
+		return env.CoversGlob(g, p.Pattern)
+	}
+	return env.OverlapGlob(g, p.Pattern) || p.Access == facts.List && env.MatchGlob(g, p.Path)
 }
 
 func (m matcher) content(k *cond, c facts.Content) bool {

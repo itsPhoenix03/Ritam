@@ -110,6 +110,13 @@
 # %PROGRAMDATA% %WINDIR% %PROGRAMFILES% %TEMP% (Windows). A glob starting with
 # "**/" matches at any depth anywhere. Registry keys are matched as
 # HKLM/..., HKCU/..., HKU/..., HKCR/... .
+# A path that is itself a pattern (cat ~/.ssh/id_*) matches a glob when some
+# file could match both, and an "unless" glob only when it covers every file
+# the pattern could match. A "*" or "?" that starts a name is not taken for
+# a leading ".", and a name after "**" is met only by a pattern that spells
+# some of it, a letter or a digit or its first character in the same place
+# ("*.md" meets "**/CLAUDE.md", "*" does not). Listing a pattern also lists
+# the folder it starts in.
 #
 # Regexes are Go RE2 syntax (no lookahead, no backreferences). Comparisons of
 # program names and subcommands are case-insensitive. On Windows every
@@ -1752,6 +1759,18 @@ rules:
     reason: Looks inside a folder that holds credentials.
     examples:
       hit: ['ls -la ~/.ssh', {ps: 'Get-ChildItem $HOME\.aws'}]
+
+  - id: cred.read-credential-dirs
+    category: credentials
+    severity: critical
+    on: path
+    match:
+      access: [read]
+      glob: ['@credential_dirs']
+    reason: Reads a whole folder of credentials. Reading it sends the secrets to the model provider.
+    examples:
+      hit: ['grep -r . ~/.ssh', 'tar czf k.tgz ~/.ssh', 'cp -r ~/.aws ./k', {ps: 'Compress-Archive $HOME\.ssh k.zip'}, {ps: 'Copy-Item -Recurse $HOME\.aws .\k'}]
+      miss: ['ls ~/.ssh', 'cat ~/.ssh/known_hosts']
 
   - id: cred.system-secrets
     category: credentials

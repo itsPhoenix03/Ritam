@@ -281,3 +281,33 @@ func TestAHookIsToldWhereALinkLeads(t *testing.T) {
 		t.Errorf("a path no link moves has no real path: %s", data)
 	}
 }
+
+// TestAHookSeesAWholePattern: a glob reaches the human's hooks as the
+// folder it starts in and the whole pattern, so a hook can tell which files
+// it reaches; a plain path comes without one.
+func TestAHookSeesAWholePattern(t *testing.T) {
+	r := newPolicyRig(t, Settings{}, &fakeAsker{})
+	out := filepath.Join(t.TempDir(), "in.json")
+	withHooks(r, helperHook("watch", "capture", out))
+	if code, msg := r.run(t, "Bash", bash("cat src/*.go docs/a.md")); code != 0 {
+		t.Fatalf("reading the sources passes: exit %d: %s", code, msg)
+	}
+	data, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got hookPayload
+	if err := json.Unmarshal(data, &got); err != nil {
+		t.Fatalf("%v: %s", err, data)
+	}
+	want := []hookPathFact{
+		{Path: "/home/me/proj/src", Pattern: "/home/me/proj/src/*.go", Access: "read", Zone: "workspace"},
+		{Path: "/home/me/proj/docs/a.md", Access: "read", Zone: "workspace"},
+	}
+	if !slices.Equal(got.Paths, want) {
+		t.Errorf("paths: %+v", got.Paths)
+	}
+	if strings.Contains(string(data), `"pattern":""`) {
+		t.Errorf("a plain path has no pattern: %s", data)
+	}
+}

@@ -74,9 +74,12 @@ type hookCommand struct {
 type hookPathFact struct {
 	Path string `json:"path"`
 	// Real is where a link or a junction leads the path, when elsewhere.
-	Real   string `json:"real,omitempty"`
-	Access string `json:"access"`
-	Zone   string `json:"zone"`
+	Real string `json:"real,omitempty"`
+	// Pattern is the whole wildcard pattern of a glob, whose path is only
+	// the folder it starts in, so a hook can tell which files it reaches.
+	Pattern string `json:"pattern,omitempty"`
+	Access  string `json:"access"`
+	Zone    string `json:"zone"`
 }
 
 // hookResult is one hook's answer.
@@ -124,8 +127,8 @@ func runHooks(ctx context.Context, hooks []Hook, t *Turn, call *Call, fc *facts.
 		ours.Commands = append(ours.Commands, hc)
 	}
 	for _, pa := range fc.Paths {
-		ours.Paths = append(ours.Paths, hookPathFact{Path: pa.Path, Real: pa.Real, Access: string(pa.Access),
-			Zone: string(pa.Zone)})
+		ours.Paths = append(ours.Paths, hookPathFact{Path: pa.Path, Real: pa.Real, Pattern: pa.Pattern,
+			Access: string(pa.Access), Zone: string(pa.Zone)})
 	}
 	oursJSON, _ := json.Marshal(ours)
 

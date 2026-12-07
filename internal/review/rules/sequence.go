@@ -188,7 +188,7 @@ func pathFits(st step, p facts.Path, env facts.Env) bool {
 	if len(st.access) > 0 && !slices.Contains(st.access, string(p.Access)) {
 		return false
 	}
-	return len(st.glob) == 0 || slices.ContainsFunc(st.glob, func(g string) bool { return env.MatchGlob(g, p.Path) })
+	return len(st.glob) == 0 || slices.ContainsFunc(st.glob, func(g string) bool { return globHit(env, g, p, false) })
 }
 
 // stepMatches tests one step's keys against a call.
