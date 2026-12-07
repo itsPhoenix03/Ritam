@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"ritam/internal/agents/fake"
 	mockagent "ritam/internal/agents/mock"
 	"ritam/internal/domain"
 	"ritam/internal/ports"
@@ -244,6 +245,41 @@ func TestMaxDurationTripsWhenAgentsOnlySendUnreadableReplies(t *testing.T) {
 	if got.State != domain.TaskPaused || got.PauseReason != domain.PauseReasonMaxDuration {
 		t.Errorf("state = %s (%s), want PAUSED for MaxDuration", got.State, got.PauseReason)
 	}
+}
+
+// TestAnAgentWhoseRepliesAreAllRefusedIsCappedLikeAnUnreadableOne: a reply
+// that is refused (here a FINAL_DECISION from a supporting agent) was never
+// counted. Its notice started the agent's next turn, so an agent that kept
+// sending what it may not send was re-prompted until a duration or budget
+// limit stopped it: 455 turns in 0.2 s in the probe. It is now dropped after
+// two refused replies in a row, as it is for unreadable ones.
+func TestAnAgentWhoseRepliesAreAllRefusedIsCappedLikeAnUnreadableOne(t *testing.T) {
+	gw := newGateway()
+	gw.add(fake.New("opus", fakeAuthority()), domain.RoleAuthority)
+	// codex answers everything with a FINAL_DECISION, which only the
+	// authority may send: an AUTHORITY violation every time.
+	codex := fake.New("codex", func(int, *domain.Task, domain.Message) fake.Turn {
+		return fake.Reply(fake.Header(domain.MsgFinalDecision, "*", "Ship it."))
+	})
+	gw.add(codex, domain.RoleImplementer)
+	h := newHarness(t, defaultLimits(), time.Minute, gw)
+	task := createTask(t, h, "opus", "opus", "codex")
+	ctx := context.Background()
+
+	done := runInBackground(h, task.ID)
+	waitFor(t, func() bool {
+		cur, _ := h.orch.Tasks.Get(ctx, task.ID)
+		return cur.IsDropped("codex") || codex.Turns() > 3
+	})
+	time.Sleep(200 * time.Millisecond) // a turn already handed over may still run
+	if n := codex.Turns(); n > 3 {
+		endRun(t, h, task.ID, done)
+		t.Fatalf("codex took %d turns whose replies were all refused; want at most 3", n)
+	}
+	if cur, _ := h.orch.Tasks.Get(ctx, task.ID); !cur.IsDropped("codex") {
+		t.Fatalf("codex should be dropped after two refused replies in a row: %v", cur.Dropped)
+	}
+	endRun(t, h, task.ID, done)
 }
 
 // malformed is what an adapter reports for a reply it could not read.

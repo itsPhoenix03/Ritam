@@ -42,8 +42,8 @@ From the `transitions` map in `internal/domain/task.go`. `CanTransition(from, to
 
 Two moves are deliberately not in the table, because nothing an agent or the run loop does should cause them; only the human does, each through its own method:
 
-- **Reopen** (`TaskManager.Reopen`): `COMPLETED -> DELIBERATING` for a follow-up, with dropped agents and unreadable-reply counts cleared (`Orchestrator.Reopen` also clears failure counts), so an agent dropped in the run can be asked. The accepted decision stays; a new `FINAL_DECISION` supersedes it.
-- **Retry** (`TaskManager.Retry`): `FAILED -> DELIBERATING`, with the failure reason cleared (it stays in the events), dropped agents and unreadable-reply counts cleared, and a fresh allowance. The authority is told the task had failed and why.
+- **Reopen** (`TaskManager.Reopen`): `COMPLETED -> DELIBERATING` for a follow-up, with dropped agents and the counts of unreadable or refused replies cleared (`Orchestrator.Reopen` also clears failure counts), so an agent dropped in the run can be asked. The accepted decision stays; a new `FINAL_DECISION` supersedes it.
+- **Retry** (`TaskManager.Retry`): `FAILED -> DELIBERATING`, with the failure reason cleared (it stays in the events), dropped agents and the counts of unreadable or refused replies cleared, and a fresh allowance. The authority is told the task had failed and why.
 
 ## 3. What moves a task
 
@@ -95,7 +95,7 @@ When the authority's `FINAL_DECISION` arrives, in order:
 - the idle timeout, only when no agent is working and no retry is waiting (the reason names the reply it waits for, if any);
 - the human's question still unanswered after a reminder;
 - agent failures that give up on the authority, and a usage limit that resets later than `maxRateLimitWait` (the reason says when);
-- the authority's replies unreadable twice in a row;
+- the authority's replies unreadable or refused twice in a row;
 - a run that ends on an error, or agents that cannot start;
 - a restart, for tasks that were running (`INTERRUPTED`) or queued and never started (`NOT STARTED`).
 
@@ -105,4 +105,4 @@ When the authority's `FINAL_DECISION` arrives, in order:
 
 ## 7. Agents leaving a task
 
-A supporting agent whose turns keep failing, whose replies cannot be read, or whose account cannot run its model is **dropped** (`Task.Dropped`, stored with the task): its queued messages are discarded, it receives nothing more, the requests it owed are closed, and the authority is told once to carry on without it. A message later sent to a dropped agent is recorded but not delivered, and its sender is told. The failure policy is in [architecture.md](architecture.md#5-failure-handling). The authority is never dropped; its failures pause the task. Resuming or retrying the task, or following it up, puts every dropped agent back.
+A supporting agent whose turns keep failing, whose replies cannot be read or are refused twice in a row, or whose account cannot run its model is **dropped** (`Task.Dropped`, stored with the task): its queued messages are discarded, it receives nothing more, the requests it owed are closed, and the authority is told once to carry on without it. A message later sent to a dropped agent is recorded but not delivered, and its sender is told. The failure policy is in [architecture.md](architecture.md#5-failure-handling). The authority is never dropped; its failures pause the task. Resuming or retrying the task, or following it up, puts every dropped agent back.

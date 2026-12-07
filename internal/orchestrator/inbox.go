@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"ritam/internal/domain"
@@ -700,6 +701,10 @@ type turnRec struct {
 	// replied is set once a message of the agent's was taken from this
 	// turn: it was answered, whatever happens to the rest of it.
 	replied bool
+	// refused is set once a refused message of this turn's has been counted
+	// against the agent: a reply is one reply however many of its messages
+	// were refused.
+	refused atomic.Bool
 	// expectUsage is set when the agent's adapter reports usage after each
 	// turn: an end seen before the report keeps a place for it.
 	expectUsage bool
@@ -712,19 +717,32 @@ type turnRec struct {
 // turnReplied notes that agent's oldest open turn has produced a message,
 // unless the turn before still waits for its usage report: an adapter sends
 // a turn's messages before its usage, so the message is that turn's.
-func (o *Orchestrator) turnReplied(id domain.TaskID, agent domain.AgentID) {
+//
+// It returns the turn the message is taken to come from: the one that waits
+// for its usage report, else the one it marks; nil when there is none.
+func (o *Orchestrator) turnReplied(id domain.TaskID, agent domain.AgentID) *turnRec {
 	ib := o.inbox(id)
 	if ib == nil {
-		return
+		return nil
 	}
 	ib.tmu.Lock()
 	defer ib.tmu.Unlock()
 	if last := ib.last[agent]; last != nil && last.pending {
-		return // a late message of the turn already seen to end
+		return last // a late message of the turn already seen to end
 	}
 	if q := ib.open[agent]; len(q) > 0 {
 		q[0].replied = true
+		return q[0]
 	}
+	return nil
+}
+
+// firstRefusal reports whether rec, the turn a refused message came from,
+// has had no refusal counted yet, and marks that it has. A message whose
+// turn is unknown (nil) is counted every time: nothing tells it apart from
+// the next turn's.
+func firstRefusal(rec *turnRec) bool {
+	return rec == nil || rec.refused.CompareAndSwap(false, true)
 }
 
 // saveTurn writes rec's record. A turn is only a record: failing to write

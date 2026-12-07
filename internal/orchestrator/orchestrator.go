@@ -704,7 +704,7 @@ func (o *Orchestrator) handleOutbound(ctx context.Context, id domain.TaskID, out
 		o.turnFailed(id, out.AgentID)
 		return o.handleFailure(ctx, id, out, ft)
 	}
-	o.turnReplied(id, out.AgentID)
+	rec := o.turnReplied(id, out.AgentID)
 
 	t, err := o.Tasks.Get(ctx, id)
 	if err != nil {
@@ -752,11 +752,11 @@ func (o *Orchestrator) handleOutbound(ctx context.Context, id domain.TaskID, out
 		var v *Violation
 		if errors.As(err, &v) {
 			// Rejected agent action: already recorded as an event. The task
-			// continues; a misbehaving agent does not get to stop the work.
+			// continues; a misbehaving agent does not get to stop the work,
+			// but one that keeps doing it is no longer asked (refusedReply).
 			o.log.Warn("rejected agent action", "taskId", string(id),
 				"agentId", string(out.AgentID), "kind", string(v.Kind), "reason", v.Reason)
-			o.notifyRejection(ctx, t, m, v)
-			return o.pauseIfOverTimeOrBudget(ctx, t, out.AgentID)
+			return o.refusedReply(ctx, t, out.AgentID, rec, m, v)
 		}
 		return true, err
 	}
@@ -1401,10 +1401,11 @@ func (o *Orchestrator) proposeDecision(ctx context.Context, t *domain.Task, m *d
 	return d, nil
 }
 
-// maxMalformedReplies is how many unreadable replies in a row an agent may
-// send before the orchestrator stops asking it again. A probe with every limit
-// set ran 1,799 re-prompted turns in three seconds against an agent that never
-// produced a header; with this, a broken agent costs at most one extra turn.
+// maxMalformedReplies is how many unreadable or refused replies in a row an
+// agent may send before the orchestrator stops asking it again. A probe with
+// every limit set ran 1,799 re-prompted turns in three seconds against an
+// agent that never produced a header; with this, a broken agent costs at most
+// one extra turn.
 const maxMalformedReplies = 2
 
 // malformedExcerptChars bounds how much of an unreadable reply (or of the
@@ -1449,7 +1450,7 @@ func (o *Orchestrator) malformedReply(ctx context.Context, id domain.TaskID, out
 		reason := fmt.Sprintf("the authority's replies could not be read: %s sent %d unreadable replies in a row; the last: %q",
 			agent, n, what)
 		o.Events.emit(ctx, domain.EvtLimitReached, id, agent, reason,
-			map[string]string{"kind": "MALFORMED_REPLIES", "count": fmt.Sprint(n)})
+			map[string]string{"kind": unreadableReplies.limit, "count": fmt.Sprint(n)})
 		_, err := o.Tasks.Pause(ctx, id, domain.HumanAgentID, reason)
 		return true, err
 	}
@@ -1460,22 +1461,83 @@ func (o *Orchestrator) malformedReply(ctx context.Context, id domain.TaskID, out
 		return true, err
 	}
 	if n >= maxMalformedReplies {
-		o.giveUpOn(ctx, t, agent, n, what)
+		o.giveUpOn(ctx, t, agent, n, fmt.Sprintf("%q", what), unreadableReplies)
 		return false, nil
 	}
 	o.notifyMalformed(ctx, t, agent, what)
 	return false, nil
 }
 
-// giveUpOn stops waiting for a supporting agent whose replies cannot be read:
-// it is dropped from the task (dropAgent), so the work is reassigned rather
-// than waited on until the idle timeout, and it is sent nothing more.
-func (o *Orchestrator) giveUpOn(ctx context.Context, t *domain.Task, agent domain.AgentID, n int, what string) {
+// refusedReply handles an agent's message that was refused (an AUTHORITY,
+// ROUTING or PROTOCOL violation). Its notice starts the agent's next turn,
+// so an agent that keeps sending what it may not send would be asked again
+// until a duration or budget limit stopped it. Refused replies are therefore
+// capped as unreadable ones are, and share their count: a reply with a
+// refused message counts once, and after maxMalformedReplies in a row a
+// supporting agent is dropped and an authority pauses the task. The agent's
+// next routed message clears the count (TaskManager.NoteMessage).
+//
+// Not counted: a refusal because the task is paused or ended (a
+// STATE_VIOLATION, not the agent's doing); one that starts no turn, so
+// cannot loop: from a sender that is not a participant or that was dropped,
+// or of an ERROR, which is never answered; and a second refusal in the same
+// turn. Those are still answered (notifyRejection), as is every refusal
+// below the cap.
+func (o *Orchestrator) refusedReply(ctx context.Context, t *domain.Task, agent domain.AgentID, rec *turnRec, m *domain.Message, v *Violation) (bool, error) {
+	if !t.HasParticipant(agent) || t.IsDropped(agent) || t.State.IsTerminal() || t.State == domain.TaskPaused ||
+		m.Type == domain.MsgError || !firstRefusal(rec) {
+		o.notifyRejection(ctx, t, m, v)
+		return o.pauseIfOverTimeOrBudget(ctx, t, agent)
+	}
+	t, err := o.Tasks.NoteMalformed(ctx, t.ID, agent)
+	if err != nil {
+		return true, err
+	}
+	n := t.MalformedCount[agent]
+	what := excerpt(fmt.Sprintf("%s (%s): %s", m.Type, v.Kind, v.Reason), malformedExcerptChars)
+
+	if n >= maxMalformedReplies && agent == t.AuthorityAgent {
+		reason := fmt.Sprintf("the authority's replies were refused: %s sent %d refused replies in a row; the last: %s",
+			agent, n, what)
+		o.Events.emit(ctx, domain.EvtLimitReached, t.ID, agent, reason,
+			map[string]string{"kind": refusedReplies.limit, "count": fmt.Sprint(n)})
+		_, err := o.Tasks.Pause(ctx, t.ID, domain.HumanAgentID, reason)
+		return true, err
+	}
+	if reason, over := LimitExceeded(t); over {
+		o.Events.emit(ctx, domain.EvtLimitReached, t.ID, agent, reason,
+			map[string]string{"stalled": fmt.Sprint(t.StallCount)})
+		_, err := o.Tasks.Pause(ctx, t.ID, domain.HumanAgentID, reason)
+		return true, err
+	}
+	if n >= maxMalformedReplies {
+		o.giveUpOn(ctx, t, agent, n, what, refusedReplies)
+		return false, nil
+	}
+	o.notifyRejection(ctx, t, m, v)
+	return false, nil
+}
+
+// badReplies is a kind of reply an agent is given up on after
+// maxMalformedReplies in a row: the word its texts use, and the kind on the
+// events that report it.
+type badReplies struct{ word, limit string }
+
+var (
+	unreadableReplies = badReplies{word: "unreadable", limit: "MALFORMED_REPLIES"}
+	refusedReplies    = badReplies{word: "refused", limit: "REFUSED_REPLIES"}
+)
+
+// giveUpOn stops waiting for a supporting agent whose replies are unreadable
+// or refused: it is dropped from the task (dropAgent), so the work is
+// reassigned rather than waited on until the idle timeout, and it is sent
+// nothing more. last is its last reply as the drop reason shows it.
+func (o *Orchestrator) giveUpOn(ctx context.Context, t *domain.Task, agent domain.AgentID, n int, last string, kind badReplies) {
 	o.Events.emit(ctx, domain.EvtValidationRejected, t.ID, agent,
-		fmt.Sprintf("%s sent %d unreadable replies in a row; it is no longer asked to reply again", agent, n),
-		map[string]string{"kind": "MALFORMED_REPLIES", "count": fmt.Sprint(n)})
-	why := fmt.Sprintf("%s could not produce a valid reply (%d unreadable replies in a row; the last: %q)", agent, n, what)
-	o.dropAgent(ctx, t, agent, domain.FailureMalformed, why, "unreadable")
+		fmt.Sprintf("%s sent %d %s replies in a row; it is no longer asked to reply again", agent, n, kind.word),
+		map[string]string{"kind": kind.limit, "count": fmt.Sprint(n)})
+	why := fmt.Sprintf("%s could not produce a valid reply (%d %s replies in a row; the last: %s)", agent, n, kind.word, last)
+	o.dropAgent(ctx, t, agent, domain.FailureMalformed, why, kind.word)
 }
 
 // notifyMalformed tells an agent that its last reply could not be understood,

@@ -90,7 +90,7 @@ Authority is enforced in code by `internal/orchestrator/authority.go`'s `Authori
 - `AuthorityManager.Authorize` checks every agent message against the task record before it is recorded or delivered. A supporting agent sending an authority-only type gets an `AUTHORITY_VIOLATION`, and the refusal says what to send instead (a `REVIEW` with a verdict, a `QUESTION`, a `PROPOSAL`).
 - An `IMPLEMENT` addressed to a read-only agent is refused, naming the agents that can write.
 - The sender's claimed identity is never trusted: a message whose sender differs from the adapter that produced it is refused as an `IDENTITY_VIOLATION`.
-- A refused message is **not silently dropped**: it is recorded as an event, the agent is told why, and the task continues.
+- A refused message is **not silently dropped**: it is recorded as an event, the agent is told why, and the task continues. An agent whose replies are refused twice in a row is given up on, as one whose replies cannot be read is (see "give up" below); a reply counts once however many of its messages were refused.
 - The human (`human`) can always act, whichever agent holds authority: pause, resume, retry, cancel, approve, reject, instruct, change the authority. The orchestrator's own notes (`orchestrator`) pass the same way; neither name can be an agent's.
 
 `TestAuthorityViolationIsRejected` (`internal/orchestrator/orchestrator_test.go`) drives a rogue agent that attempts an unauthorised `FINAL_DECISION` and a delegation to a non-participant, and asserts both are refused while the task keeps running.
@@ -346,7 +346,7 @@ Commonly changed settings (`orchestrator:` section unless noted; defaults in bra
 - **Verdicts, not approvals.** A supporting agent records agreement or objection with `REVIEW verdict=approve|changes|reject`. Only the authority's `APPROVE`, `REJECT` and `FINAL_DECISION` change a task.
 - **Only real answers close a request.** The orchestrator's own notes never answer or open a request, and a clarifying `QUESTION` or a `STATUS_UPDATE` back does not close a `DELEGATE`.
 - **Agents work until done.** The limits meter autonomous agent work: your input (an instruction, a follow-up, a resume, a rejection) starts a fresh allowance, and messages to or from you never count. Every `maxDeliberationRounds` authority-led rounds a **checkpoint** asks the authority for a progress `STATUS_UPDATE` and notifies you; work continues. What pauses a task:
-  - a **stall**: `stallMessages` agent messages in a row with no progress (repeats, remarks that answer and produce nothing; unreadable replies count too);
+  - a **stall**: `stallMessages` agent messages in a row with no progress (repeats, remarks that answer and produce nothing; unreadable and refused replies count too);
   - long **unattended** work: `maxMessages` or `maxTaskDuration` since your last input;
   - the **budget**: `maxTaskCostUSD` or `maxTaskTokens`, from the usage the CLIs report;
   - the **day's spending**: `maxDailyCostUSD` or `maxDailyTokens` over every task and project on this machine;
@@ -364,7 +364,7 @@ Adapters report what kind of failure a turn had; the orchestrator acts on the ki
 
 | Failure | What happens |
 |---|---|
-| unreadable reply (no header, or no block that can be delivered) | the agent is shown what it sent and the exact header to write, with this task's ids, and asked again. A second unreadable reply in a row: see "give up" |
+| unreadable reply (no header, or no block that can be delivered) | the agent is shown what it sent and the exact header to write, with this task's ids, and asked again. A second unreadable or refused reply in a row: see "give up" |
 | part of a reply unreadable | the readable blocks are delivered (an unknown type as `INFORMATION`, a block with no recipient dropped) and the agent is told what to fix |
 | the turn ran past its time limit | sent again at once, the agent told it was cut off; a second timeout: give up |
 | crash, overloaded or server error, lost session | sent again after 10 s, 30 s and 90 s; then give up |
