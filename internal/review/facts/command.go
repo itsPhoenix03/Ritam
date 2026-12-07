@@ -294,6 +294,9 @@ func (b *builder) command(rc *rawCmd, st *sh, wrapped []string) []*Command {
 	}
 	b.redirects(c, rc, st)
 	inner := b.inline(c, rc, args, pf, st)
+	if c.Dynamic {
+		inner = append(inner, b.dynamicShell(c, args, st)...)
+	}
 	b.paths(c, rc, args, pf, st)
 	b.urls(c, args, pf, st)
 	b.writes(c, rc, args, pf, st)
@@ -1797,19 +1800,7 @@ func (b *builder) unwrap(c *Command, rc *rawCmd, args []word, pf parsed, st *sh,
 	case wrapSub:
 		return b.unwrapSub(c, args, pf, inner)
 	case wrapCmdC:
-		for k, a := range args {
-			glued, ok := cmdSwitchCode(a.value)
-			if !ok {
-				continue
-			}
-			var parts []string
-			if glued != "" {
-				parts = append(parts, glued)
-			}
-			for _, w := range args[k+1:] {
-				parts = append(parts, w.value)
-			}
-			code := strings.Join(parts, " ")
+		if code, ok := cmdCode(args); ok {
 			c.Inline = &Inline{Lang: Cmd, Code: code}
 			return b.nested(Cmd, code, st, false)
 		}
@@ -2030,6 +2021,68 @@ func (b *builder) unwrapSub(c *Command, args []word, pf parsed, inner func([]wor
 		return inner(rest)
 	}
 	return nil
+}
+
+// dynamicShell parses the code a program named only at run time is handed
+// the way a shell takes it: bash's -c, cmd's /c, /k or /r, and, on Windows
+// or in PowerShell, PowerShell's -Command or -EncodedCommand. $SHELL and
+// %COMSPEC% could be any of these shells, so each reading that finds code
+// is parsed and the rules take the worst. The record stays indirect.
+func (b *builder) dynamicShell(c *Command, args []word, st *sh) []*Command {
+	var out []*Command
+	if pf := parseFlags("bash", args, st.dialect); shellRunsCode(pf) && len(pf.pos) > 0 {
+		code := args[pf.pos[0]]
+		c.Inline = &Inline{Lang: Bash, Code: code.value, Dynamic: code.dynamic}
+		if !code.dynamic {
+			out = append(out, b.nested(Bash, code.value, st, false)...)
+		}
+	}
+	if code, ok := cmdCode(args); ok {
+		c.Inline = &Inline{Lang: Cmd, Code: code}
+		out = append(out, b.nested(Cmd, code, st, false)...)
+	}
+	if (b.env.OS == "windows" || st.dialect == PowerShell) && psRunsCode(args) {
+		out = append(out, b.unwrapPowerShell(c, args, st)...)
+	}
+	return out
+}
+
+// cmdCode finds the code cmd.exe runs: from the first word with a /c, /k
+// or /r switch (cmdSwitchCode), the rest of the line.
+func cmdCode(args []word) (string, bool) {
+	for k, a := range args {
+		glued, ok := cmdSwitchCode(a.value)
+		if !ok {
+			continue
+		}
+		var parts []string
+		if glued != "" {
+			parts = append(parts, glued)
+		}
+		for _, w := range args[k+1:] {
+			parts = append(parts, w.value)
+		}
+		return strings.Join(parts, " "), true
+	}
+	return "", false
+}
+
+// psRunsCode says whether powershell.exe's options, read as psExeName
+// reads them, hand it code: -Command or -EncodedCommand, in any spelling
+// it takes, before the first word that is no option.
+func psRunsCode(args []word) bool {
+	for k := 0; k < len(args); k++ {
+		name, _, hasInline, ok := psExeName(args[k].value)
+		switch {
+		case !ok:
+			return false
+		case name == "-command" || name == "-commandwithargs" || name == "-encodedcommand":
+			return true
+		case slices.Contains(psExeValues, name) && !hasInline:
+			k++ // its value
+		}
+	}
+	return false
 }
 
 // unwrapPowerShell finds the code powershell.exe or pwsh is given.
