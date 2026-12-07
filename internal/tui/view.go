@@ -38,14 +38,20 @@ func (m Model) View() string {
 	m.frameGeom = &g
 
 	width, height := m.screenSize()
-	headH, bodyH, promptH, helpH := m.chromeBudget(height)
-
 	rows := make([]string, 0, height)
-	rows = append(rows, m.headerRows(width, headH)...)
-	rows = append(rows, m.bodyRows(width, bodyH)...)
-	rows = append(rows, m.commandRows(width, promptH)...)
-	if helpH > 0 {
-		rows = append(rows, m.helpBarRow(width))
+	if m.approvalFull() {
+		// The call waiting for approval fills the screen but for the
+		// header's row (v).
+		rows = append(rows, m.headerRows(width, 1)...)
+		rows = append(rows, m.approvalRows(width, height-1)...)
+	} else {
+		headH, bodyH, promptH, helpH := m.chromeBudget(height)
+		rows = append(rows, m.headerRows(width, headH)...)
+		rows = append(rows, m.bodyRows(width, bodyH)...)
+		rows = append(rows, m.commandRows(width, promptH)...)
+		if helpH > 0 {
+			rows = append(rows, m.helpBarRow(width))
+		}
 	}
 	out := strings.Join(rows, "\n")
 	// Stamped once the frame is built: a key read next waited behind it.
@@ -70,6 +76,9 @@ func (m Model) headerHeight() int {
 // chromeBudget divides the rows between the chrome and the body, sacrificing
 // chrome before content.
 func (m Model) chromeBudget(height int) (headH, bodyH, promptH, helpH int) {
+	if m.mode == modeApproval {
+		return m.approvalBudget(height)
+	}
 	if m.showHelpBar {
 		helpH = helpHeight
 	}
@@ -95,6 +104,30 @@ func (m Model) chromeBudget(height int) (headH, bodyH, promptH, helpH int) {
 		bodyH = 1
 	}
 	return headH, bodyH, promptH, helpH
+}
+
+// approvalBudget divides the rows while a call waits for approval. The
+// strip is never cut to one row: that row showed the start of the call and
+// no keys, and the human approved what they could not see. The help bar,
+// then the header (to three rows, then to one) and last the body (to one
+// row) give up their rows, until the strip holds the whole call or has all
+// the rest.
+func (m Model) approvalBudget(height int) (headH, bodyH, promptH, helpH int) {
+	if m.showHelpBar {
+		helpH = helpHeight
+	}
+	headH, promptH = m.headerHeight(), m.inputBoxHeight()
+	if height-headH-promptH-helpH < minBodyHeight {
+		helpH = 0
+	}
+	if height-headH-promptH-helpH < minBodyHeight {
+		headH = 3
+	}
+	if height-headH-promptH-helpH < minBodyHeight {
+		headH = 1
+	}
+	bodyH = maxInt(1, height-headH-promptH-helpH)
+	return headH, bodyH, height - headH - bodyH - helpH, helpH
 }
 
 // ---------------------------------------------------------------------------
@@ -329,9 +362,9 @@ func (m Model) commandRows(width, height int) []string {
 		spec = boxSpec{active: true, accent: &accent, right: keyLegend("y confirm", "esc/n keep")}
 		body = m.inputBodyLines(inner)
 	case modeApproval:
-		accent := colorYellow
-		spec = boxSpec{active: true, accent: &accent, right: keyLegend("y allow", "n refuse", "esc later")}
-		body = m.approvalLines(inner)
+		// Always the box, however few rows: its legend says which keys
+		// answer, and its window scrolls through the whole call.
+		return m.approvalRows(width, height)
 	default:
 		status := m.statusLine
 		if status == "" {

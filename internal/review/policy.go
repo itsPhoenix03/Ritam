@@ -2,6 +2,7 @@ package review
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -89,6 +90,12 @@ type Question struct {
 	Tool  string
 	// Summary says what the call does, secrets redacted.
 	Summary string
+	// Input is the call's input as the human must see it before allowing
+	// it (describe): whole, unredacted. It is never recorded: records keep
+	// Summary.
+	Input string
+	// InputCut: Input was cut at inputLimit, so the call can only be refused.
+	InputCut bool
 	// Reasons are why it is asked: the findings, or manual mode.
 	Reasons  []string
 	Severity string
@@ -214,7 +221,7 @@ func (s *Server) review(ctx context.Context, t *Turn, p payload, raw []byte, cal
 		}
 	case Ask:
 		call.Asked = true
-		reason = s.ask(ctx, t, call, d, set, hookAsks)
+		reason = s.ask(ctx, t, call, p.ToolInput, d, set, hookAsks)
 		if reason == "" {
 			d.decision = Pass
 		} else {
@@ -255,10 +262,14 @@ func refusal(findings []rules.Finding) string {
 
 // ask puts the call to the human and waits. It returns "" when the human
 // approved, otherwise why the call is refused.
-func (s *Server) ask(parent context.Context, t *Turn, call *Call, d decision, set Settings, extra []string) string {
+func (s *Server) ask(parent context.Context, t *Turn, call *Call, input json.RawMessage, d decision, set Settings,
+	extra []string) string {
 	q := Question{ID: newToken()[:16], Task: t.scope.Task, Agent: t.scope.Agent, Kind: t.scope.Kind, Tool: call.Tool,
 		Summary: call.Summary, Severity: d.severity.String(), Manual: d.manual,
 		Deadline: time.Now().Add(set.AskTimeout)}
+	// Only a call put to the human is described: the text is theirs to read
+	// and goes nowhere else.
+	q.Input, q.InputCut = describe(input)
 	for _, f := range d.findings {
 		if f.Rule.Severity >= rules.Suspicious {
 			q.Reasons = append(q.Reasons, f.Rule.Reason)

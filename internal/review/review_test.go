@@ -233,3 +233,73 @@ func TestASummarySaysWhatTheCallDoesWithoutSecrets(t *testing.T) {
 		t.Errorf("a long command is cut to %d characters, got %d", summaryLimit, n)
 	}
 }
+
+// TestDescribeShowsWhatRuns: what the human is asked about is the input as
+// it will run, with nothing collapsed, clipped or redacted.
+func TestDescribeShowsWhatRuns(t *testing.T) {
+	for _, tc := range []struct {
+		name, input, want string
+	}{
+		{"string command", `{"command":"go  test\n ./... && export TOKEN=sk-ant-0123456789abcdefghij","description":"x"}`,
+			"go  test\n ./... && export TOKEN=sk-ant-0123456789abcdefghij"},
+		{"argv list", `{"command":["bash","-lc","make test"]}`, `bash -lc "make test"`},
+		{"argv quoting", `{"command":["a","",  "t\tb", "c\rd", "e\nf", "g\"h", "i'j", "k\\l"]}`,
+			`a "" "t\tb" "c\rd" "e\nf" "g\"h" "i'j" k\l`},
+		{"argv not strings", `{"command":["sleep", 1e21, {"a" : 1}, null, true]}`, `sleep 1e21 {"a":1} null true`},
+		{"codex cmd", `{"cmd":"cargo build","workdir":"src"}`, "cargo build"},
+		{"null command", `{"command":null,"cmd":"cargo test"}`, "cargo test"},
+		{"command over cmd", `{"command":"ls","cmd":"rm -rf ~"}`, "ls"},
+		{"empty command", `{"command":""}`, "{\n  \"command\": \"\"\n}"},
+		{"empty list", `{"command":[]}`, "{\n  \"command\": []\n}"},
+		{"number command", `{"command":7}`, "{\n  \"command\": 7\n}"},
+		{"write", `{"file_path":"a.go","content":"package a\n"}`,
+			"{\n  \"file_path\": \"a.go\",\n  \"content\": \"package a\\n\"\n}"},
+		{"not an object", `["x"]`, "[\n  \"x\"\n]"},
+		{"not JSON", `{"command": nope`, `{"command": nope`},
+		{"not JSON, spaced", " {nope \n", " {nope \n"},
+		{"empty", ``, "(no input)"},
+		{"null", ` null `, "(no input)"},
+	} {
+		got, cut := describe(json.RawMessage(tc.input))
+		if got != tc.want || cut {
+			t.Errorf("%s: describe = %q (cut %v), want %q", tc.name, got, cut, tc.want)
+		}
+	}
+}
+
+// TestDescribeCutsALongInputAtARuneStart: an input over inputLimit is cut
+// at the start of a rune, and says so.
+func TestDescribeCutsALongInputAtARuneStart(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		command string
+		want    int
+	}{
+		{"ascii", strings.Repeat("a", 300<<10), inputLimit},
+		{"split rune", strings.Repeat("a", inputLimit-1) + "é" + strings.Repeat("b", 10), inputLimit - 1},
+		{"four-byte rune", strings.Repeat("a", inputLimit-3) + "😀" + "b", inputLimit - 3},
+		{"four-byte rune at the limit", strings.Repeat("a", inputLimit) + "😀", inputLimit},
+	} {
+		in, _ := json.Marshal(map[string]string{"command": tc.command})
+		got, cut := describe(in)
+		if !cut || len(got) != tc.want || !strings.HasPrefix(tc.command, got) {
+			t.Errorf("%s: %d bytes, cut %v; want %d bytes cut from the start", tc.name, len(got), cut, tc.want)
+		}
+	}
+	// JSON brings no bytes that are not UTF-8, but input that is not JSON is
+	// shown as sent: a run of them is cut at the limit, not scanned back.
+	notJSON := "{" + strings.Repeat("a", inputLimit-4) + strings.Repeat("\x80", 20)
+	if got, cut := describe(json.RawMessage(notJSON)); !cut || got != notJSON[:inputLimit] {
+		t.Errorf("not UTF-8: %d bytes, cut %v; want %d", len(got), cut, inputLimit)
+	}
+	// An input shown as JSON is cut the same way.
+	write, _ := json.Marshal(map[string]string{"file_path": "a.txt", "content": strings.Repeat("a", 300<<10)})
+	if got, cut := describe(write); !cut || len(got) != inputLimit || !strings.HasPrefix(got, "{\n  \"") {
+		t.Errorf("a long write: %d bytes, cut %v; want %d of its JSON", len(got), cut, inputLimit)
+	}
+	exact := strings.Repeat("a", inputLimit)
+	in, _ := json.Marshal(map[string]string{"command": exact})
+	if got, cut := describe(in); got != exact || cut {
+		t.Errorf("an input of exactly the limit: %d bytes, cut %v", len(got), cut)
+	}
+}

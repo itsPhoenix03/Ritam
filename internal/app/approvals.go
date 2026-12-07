@@ -112,7 +112,8 @@ func (a *approvals) pending() []ports.Approval {
 	for _, w := range a.waiting {
 		q := w.q
 		out = append(out, ports.Approval{ID: q.ID, Task: q.Task, Agent: q.Agent, Tool: q.Tool, Summary: q.Summary,
-			Reasons: slices.Clone(q.Reasons), Severity: q.Severity, Manual: q.Manual, Deadline: q.Deadline})
+			Input: q.Input, InputCut: q.InputCut, Reasons: slices.Clone(q.Reasons), Severity: q.Severity,
+			Manual: q.Manual, Deadline: q.Deadline})
 	}
 	slices.SortFunc(out, func(x, y ports.Approval) int { return x.Deadline.Compare(y.Deadline) })
 	return out

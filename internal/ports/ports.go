@@ -557,6 +557,12 @@ type Approval struct {
 	Tool  string
 	// Summary says what the call does, secrets redacted.
 	Summary string
+	// Input is the call's input as the human must see it before allowing
+	// it: whole, unredacted. It is never recorded: records keep Summary. A
+	// call without it can only be refused.
+	Input string
+	// InputCut: Input was cut short, so the call can only be refused.
+	InputCut bool
 	// Reasons are why it is asked: the rules that fired, or manual mode.
 	Reasons  []string
 	Severity string

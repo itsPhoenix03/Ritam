@@ -359,7 +359,8 @@ func TestRealAgentsCallsAreDecidedByTheRules(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 		waiting = sys.Service.PendingApprovals(context.Background())
 	}
-	if len(waiting) != 1 || waiting[0].Summary != "rm -rf src" || waiting[0].Task != "TASK-001" {
+	if len(waiting) != 1 || waiting[0].Summary != "rm -rf src" || waiting[0].Input != "rm -rf src" || waiting[0].InputCut ||
+		waiting[0].Task != "TASK-001" {
 		t.Fatalf("waiting: %+v", waiting)
 	}
 	if err := sys.Service.AnswerApproval(context.Background(), waiting[0].ID, true, ""); err != nil {
@@ -599,5 +600,32 @@ func linkFolder(t *testing.T, link, target string) {
 	}
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+// TestAWaitingCallCarriesItsWholeInput: the TUI gets the call's input as
+// the human must see it, and whether it was cut, next to the summary.
+func TestAWaitingCallCarriesItsWholeInput(t *testing.T) {
+	a := newApprovals(nil)
+	a.attend(true)
+	input := "go  test ./...\necho token=$(cat notes.txt)"
+	q := review.Question{ID: "q1", Task: "TASK-001", Agent: "opus", Tool: "Bash", Summary: "go test ./... echo [REDACTED]",
+		Input: input, InputCut: true, Deadline: time.Now().Add(time.Minute)}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = a.Ask(ctx, q)
+	}()
+	var waiting []ports.Approval
+	for deadline := time.Now().Add(5 * time.Second); len(waiting) == 0 && time.Now().Before(deadline); {
+		time.Sleep(time.Millisecond)
+		waiting = a.pending()
+	}
+	cancel()
+	<-done
+	if len(waiting) != 1 || waiting[0].Input != input || !waiting[0].InputCut || waiting[0].Summary != q.Summary {
+		t.Errorf("waiting: %+v", waiting)
 	}
 }

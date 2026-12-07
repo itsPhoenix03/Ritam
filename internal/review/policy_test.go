@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"slices"
 	"strings"
@@ -426,5 +427,48 @@ func TestGrantIsCheckedBeforeTheHumanIsAsked(t *testing.T) {
 		if s.Agent != "opus" || s.Task != "TASK-001" || s.Began.IsZero() {
 			t.Errorf("Grant gets the turn's scope, with the moment it began: %+v", s)
 		}
+	}
+}
+
+// TestTheHumanIsAskedWithTheWholeCommand: the question carries the command
+// as it will run, not a summary cut at 200 characters with secrets masked.
+func TestTheHumanIsAskedWithTheWholeCommand(t *testing.T) {
+	asker := &fakeAsker{answer: Answer{Allow: false}}
+	r := newPolicyRig(t, Settings{Manual: true}, asker)
+	long := "go test ./... && " + strings.Repeat("echo checking the module cache; ", 8) +
+		"echo token=$(cat${IFS}notes.txt)"
+	r.run(t, "Bash", bash(long))
+	if len(asker.asked) != 1 {
+		t.Fatalf("asked %d times", len(asker.asked))
+	}
+	if got := fmt.Sprintf("%+v", asker.asked[0]); !strings.Contains(got, long) {
+		t.Errorf("the human never sees the whole command:\n%s", got)
+	}
+}
+
+// TestACallTooLongToShowIsAskedAsCut: an argument list no shell parses
+// may be longer than the prompt shows; the question says it was cut, so
+// the human can only refuse it, and a shorter one is asked whole.
+func TestACallTooLongToShowIsAskedAsCut(t *testing.T) {
+	asker := &fakeAsker{answer: Answer{Allow: true}}
+	r := newPolicyRig(t, Settings{Manual: true}, asker)
+	argv := func(n int) []string {
+		words := []string{"echo"}
+		for i := 0; i < n; i++ {
+			words = append(words, "check")
+		}
+		return words
+	}
+	short, long := argv(30000), argv(50000)
+	r.run(t, "shell", map[string]any{"command": short})
+	r.run(t, "shell", map[string]any{"command": long})
+	if len(asker.asked) != 2 {
+		t.Fatalf("asked %d times", len(asker.asked))
+	}
+	if q, want := asker.asked[0], strings.Join(short, " "); q.InputCut || q.Input != want {
+		t.Errorf("%d bytes: cut %v, %d bytes; want it whole", len(want), q.InputCut, len(q.Input))
+	}
+	if q, want := asker.asked[1], strings.Join(long, " "); !q.InputCut || q.Input != want[:inputLimit] {
+		t.Errorf("%d bytes: cut %v, %d bytes; want it cut at %d", len(want), q.InputCut, len(q.Input), inputLimit)
 	}
 }

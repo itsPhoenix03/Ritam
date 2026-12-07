@@ -1,8 +1,10 @@
 package review
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -159,4 +161,93 @@ func clip(s string, n int) string {
 	}
 	r := []rune(s)
 	return string(r[:n-3]) + "..."
+}
+
+// inputLimit is the most of a call's input shown to the human, in bytes. It
+// matches the parser's limit on shell code (facts: maxInput), so a call the
+// rules could read in full can also be shown in full.
+const inputLimit = 256 << 10
+
+// describe is a call's input as the human must see it before allowing it:
+// the command as it will run, or the whole input as indented JSON. Nothing
+// is collapsed, clipped or redacted, because what is hidden here would run
+// unseen. cut reports that the input was longer than inputLimit, so the
+// human cannot have seen all of it.
+//
+// The command is the one the review read: command, or cmd when command is
+// missing or null. A command that is empty, or neither a string nor a list,
+// is shown as the whole input instead, so the text is never empty.
+func describe(input json.RawMessage) (text string, cut bool) {
+	trimmed := bytes.TrimSpace(input)
+	if len(trimmed) == 0 || string(trimmed) == "null" {
+		return "(no input)", false
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(trimmed, &fields) == nil {
+		raw := bytes.TrimSpace(fields["command"])
+		if len(raw) == 0 || string(raw) == "null" {
+			raw = bytes.TrimSpace(fields["cmd"])
+		}
+		if text = commandText(raw); text != "" {
+			return cutInput(text)
+		}
+	}
+	var indented bytes.Buffer
+	if json.Indent(&indented, trimmed, "", "  ") == nil {
+		return cutInput(indented.String())
+	}
+	return cutInput(string(input))
+}
+
+// commandText is a command field as it will run: a string unchanged, a list
+// of words joined by single spaces (argvWord). Anything else is "".
+func commandText(raw json.RawMessage) string {
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		return s
+	}
+	var list []json.RawMessage
+	if json.Unmarshal(raw, &list) != nil {
+		return ""
+	}
+	words := make([]string, len(list))
+	for i, w := range list {
+		words[i] = argvWord(w)
+	}
+	return strings.Join(words, " ")
+}
+
+// argvWord writes one word of an argument list so that where it starts and
+// ends shows: quoted when it is empty or holds a space, a tab, a line break
+// or a quote. A word that is not a string is shown as its JSON: the review
+// reads only the strings of a list, so the human must see the rest as sent.
+func argvWord(raw json.RawMessage) string {
+	var v any
+	_ = json.Unmarshal(raw, &v)
+	s, ok := v.(string)
+	if !ok {
+		// raw came out of a decoded list, so it is valid JSON and compacts.
+		var compact bytes.Buffer
+		_ = json.Compact(&compact, raw)
+		return compact.String()
+	}
+	if s == "" || strings.ContainsAny(s, " \t\r\n\"'") {
+		return strconv.Quote(s)
+	}
+	return s
+}
+
+// cutInput cuts text to inputLimit bytes, at the start of a rune when one
+// is near: it backs off no more than one rune's length, so bytes that are
+// not UTF-8 are cut at the limit.
+func cutInput(text string) (string, bool) {
+	if len(text) <= inputLimit {
+		return text, false
+	}
+	for i := inputLimit; i > inputLimit-utf8.UTFMax; i-- {
+		if utf8.RuneStart(text[i]) {
+			return text[:i], true
+		}
+	}
+	return text[:inputLimit], true
 }

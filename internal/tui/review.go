@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
@@ -18,12 +20,14 @@ import (
 // approval, and the review mode in the settings tab.
 //
 // A call waiting for approval opens a prompt at the bottom once no key has
-// come for openIdle: y allows it, n refuses it, esc leaves it for later (A
-// brings it back). Until it opens, and while it is put off, the header says
-// that calls wait. y and n answer only a call that has been on screen for
-// armDelay, and not from inside a paste or a typed sentence (the key gate,
-// input.go). A call is refused anyway if nobody answers in time. The mode
-// is set with :review auto|manual and shown at the top of the settings tab.
+// come for openIdle. It shows the whole call, which j and k scroll and v
+// shows over the whole screen: y allows it once its last line has been on
+// screen, n refuses it, esc leaves it for later (A brings it back). Until
+// it opens, and while it is put off, the header says that calls wait. y
+// and n answer only a call that has been on screen for armDelay, and not
+// from inside a paste or a typed sentence (the key gate, input.go). A call
+// is refused anyway if nobody answers in time. The mode is set with
+// :review auto|manual and shown at the top of the settings tab.
 
 type reviewLoadedMsg struct {
 	info ports.ReviewInfo
@@ -203,6 +207,19 @@ func (m Model) updateApproval(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.setStatus("refusing %s's %s...", a.Agent, a.Tool)
 		}
 		return m, answerApprovalCmd(m.ctx, m.svc, a, allow)
+	case "j", "down":
+		return m.scrollApproval(1, 0), nil
+	case "k", "up":
+		return m.scrollApproval(-1, 0), nil
+	case "pgdown":
+		return m.scrollApproval(0, 1), nil
+	case "pgup":
+		return m.scrollApproval(0, -1), nil
+	case "v":
+		pos := m.approvalPosFor(a)
+		pos.full = !pos.full
+		m.approvalAt = pos
+		return m, nil
 	case "esc":
 		m.mode = modeNormal
 		m.approvalsLater = true
@@ -218,12 +235,27 @@ func (m Model) updateApproval(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 // not pressed for this call (R1), and neither was one that came before the
 // call had been on screen for armDelay (R4), such as a second y meant for
 // the call before it.
+//
+// y allows only what the human has seen whole: a call they have not had on
+// screen to its end, one cut short or known only by its summary, or one on
+// a terminal too small to show what is laid out can only be refused.
 func (m Model) answerRefused(a ports.Approval, k string) string {
 	switch {
 	case m.burst:
 		return "it came with pasted text; press it again"
 	case !m.armed(approvalSubject(a)):
 		return "the call had only just appeared; read it, then press " + strings.ToLower(k)
+	case k == "n" || k == "N":
+		return ""
+	case a.Input == "":
+		return "only a summary of this call is available; it can only be refused (n)"
+	case a.InputCut:
+		return "the call is too long to show whole and was cut; it can only be refused (n)"
+	case m.width < minWidth || m.height < minHeight:
+		return fmt.Sprintf("the terminal is smaller than %dx%d, so part of the call is cut off; "+
+			"make it larger, or refuse (n)", minWidth, minHeight)
+	case !m.seenWhole(a):
+		return "scroll to the end of the call first (j, pgdn or v)"
 	}
 	return ""
 }
@@ -269,40 +301,292 @@ func (m Model) approvalsWaiting() (line, bool) {
 	return l, true
 }
 
-// approvalLines is the bottom strip while a call waits.
+// The approval prompt shows the whole call, as it will run: the human's
+// consent covers what they saw, so nothing is collapsed, clipped or masked.
+// The box at the bottom is a window onto the call's lines; j, k, pgdn and
+// pgup scroll it, v fills the screen with it, and y allows the call only
+// once its last line has been on screen.
+
+// approvalPos is where the human is in the call in front of the approval
+// prompt. It belongs to that call: another call in front starts at the top,
+// unseen, in the strip.
+type approvalPos struct {
+	id     string
+	scroll int  // the first line shown
+	seen   bool // the last line has been on screen
+	full   bool // the call fills the screen (v)
+}
+
+// approvalPosFor is where the human is in a, the call in front.
+func (m Model) approvalPosFor(a ports.Approval) approvalPos {
+	if m.approvalAt.id != a.ID {
+		return approvalPos{id: a.ID}
+	}
+	return m.approvalAt
+}
+
+// approvalFull reports whether the call in front fills the screen (v).
+func (m Model) approvalFull() bool {
+	return m.mode == modeApproval && len(m.approvals) > 0 && m.approvalPosFor(m.approvals[0]).full
+}
+
+// approvalMemo keeps the rows of the call in front between frames. An input
+// can be 256 KiB, and a frame lays the box out several times (the budget,
+// the geometry, the box itself), so it is wrapped once.
+type approvalMemo struct {
+	key  approvalKey
+	rows []line
+}
+
+// approvalKey is what a call's rows are built from.
+type approvalKey struct {
+	head, text string
+	width      int
+	ascii      bool
+}
+
+// approvalLines is what the approval box shows of the call in front, for a
+// box inner columns wide: the call, a note when it can only be refused, and
+// the reason row (its task, why it is asked, its place in the queue and
+// when it is refused).
 func (m Model) approvalLines(inner int) []line {
 	if len(m.approvals) == 0 {
 		return nil
 	}
 	a := m.approvals[0]
-	g := gl()
-	what := a.Tool
-	if a.Summary != "" {
-		what += ": " + a.Summary
+	width := maxInt(8, inner-2)
+	out := slices.Clip(m.callRows(a, width))
+	note := ""
+	switch {
+	case a.Input == "":
+		note = "only a summary of this call is available: it can only be refused"
+	case a.InputCut:
+		note = "the call is too long to show whole and was cut here: it can only be refused"
 	}
-	head := fmt.Sprintf("%s asks to run %s", a.Agent, what)
-	if len(m.approvals) > 1 {
-		head += fmt.Sprintf("  (1 of %d)", len(m.approvals))
-	}
-	var out []line
-	for i, l := range wrapWords(head, maxInt(8, inner-2)) {
-		p := txt("  ")
-		if i == 0 {
-			p = st(g.caret+" ", warnStyle)
+	if note != "" {
+		for _, l := range wrapWords(note, width) {
+			out = append(out, line{txt("  "), st(l, errorStyle)})
 		}
-		out = append(out, line{p, st(l, warnStyle)})
 	}
-	why := strings.Join(a.Reasons, "; ")
-	if left := time.Until(a.Deadline).Round(time.Second); left > 0 {
-		why += fmt.Sprintf(" "+dot()+" refused in %s if unanswered", left)
-	}
+	var why []string
 	if a.Task != "" {
-		why = string(a.Task) + " " + dot() + " " + why
+		why = append(why, string(a.Task))
 	}
-	for _, l := range wrapWords(why, maxInt(8, inner-2)) {
-		out = append(out, line{txt("  "), st(l, dimStyle)})
+	if len(a.Reasons) > 0 {
+		why = append(why, strings.Join(a.Reasons, "; "))
+	}
+	if len(m.approvals) > 1 {
+		why = append(why, fmt.Sprintf("1 of %d", len(m.approvals)))
+	}
+	if left := time.Until(a.Deadline).Round(time.Second); left > 0 {
+		why = append(why, fmt.Sprintf("refused in %s if unanswered", left))
+	}
+	if len(why) > 0 {
+		for _, l := range wrapWords(strings.Join(why, " "+dot()+" "), width) {
+			out = append(out, line{txt("  "), st(l, dimStyle)})
+		}
 	}
 	return out
+}
+
+// callRows is the call a laid out in rows width columns wide, through the
+// memo when the model has one. A service that sends no input leaves only
+// the summary to show.
+func (m Model) callRows(a ports.Approval, width int) []line {
+	text := a.Input
+	if text == "" {
+		text = a.Summary
+	}
+	key := approvalKey{head: fmt.Sprintf("%s asks to run %s: ", a.Agent, a.Tool), text: text, width: width, ascii: asciiOnly}
+	memo := m.approvalMemo
+	if memo != nil && memo.key == key {
+		return memo.rows
+	}
+	rows := layCall(key.head, text, width)
+	if memo != nil {
+		memo.key, memo.rows = key, rows
+	}
+	return rows
+}
+
+// layCall lays out what a call runs: the head and the first line of text,
+// then each further line on rows of its own. A line too long for its row
+// goes on in the next, with an arrow in the gutter, so a wrapped line never
+// passes for a line of its own: in a shell, a line break starts a new
+// command. Spaces are kept as they are, and characters that could hide
+// something are shown as escapes (showControls).
+func layCall(head, text string, width int) []line {
+	g := gl()
+	var out []line
+	for i, src := range strings.Split(text, "\n") {
+		if i == 0 {
+			src = head + src
+		}
+		for j, row := range wrapKeepingSpaces(showControls(src), width) {
+			gutter := txt("  ")
+			switch {
+			case j > 0:
+				gutter = st(padWidth(g.arrow, 2), dimStyle)
+			case i == 0:
+				gutter = st(g.caret+" ", warnStyle)
+			}
+			out = append(out, line{gutter, st(row, warnStyle)})
+		}
+	}
+	return out
+}
+
+// showControls returns s with every character that could hide or change
+// what the screen shows replaced by a visible escape, dropping nothing: C0
+// controls but the line break, DEL and C1 as \xNN, a byte that is not UTF-8
+// as \xNN of the byte, and format characters (the zero-width ones and the
+// bidirectional overrides), line and paragraph separators and spaces other
+// than the plain space as \u{NNNN}. A terminal could act on a control, an
+// override could reorder what follows it, and a lookalike space is no word
+// break to a shell.
+func showControls(s string) string {
+	if utf8.ValidString(s) && !strings.ContainsFunc(s, hidesText) {
+		return s
+	}
+	var b strings.Builder
+	for i := 0; i < len(s); {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		switch {
+		case r == utf8.RuneError && size == 1:
+			fmt.Fprintf(&b, `\x%02x`, s[i])
+		case !hidesText(r):
+			b.WriteString(s[i : i+size])
+		case r <= 0x9f:
+			fmt.Fprintf(&b, `\x%02x`, r)
+		default:
+			fmt.Fprintf(&b, `\u{%04x}`, r)
+		}
+		i += size
+	}
+	return b.String()
+}
+
+// hidesText reports whether r could hide or change what is shown (see
+// showControls). The line break is not one: the box shows it as one.
+func hidesText(r rune) bool {
+	return r < 0x20 && r != '\n' || r >= 0x7f && r <= 0x9f || unicode.Is(unicode.Cf, r) ||
+		unicode.In(r, unicode.Zl, unicode.Zp) || r != ' ' && unicode.Is(unicode.Zs, r)
+}
+
+// approvalLegend is the approval box's key legend for a box inner columns
+// wide: inlaid in the top border when it fits there, otherwise rows pinned
+// at the bottom of the box, so that it is never cut. scrolls adds the
+// scroll keys, for a call longer than its window.
+func approvalLegend(inner int, scrolls bool) (border string, rows []line) {
+	hints := []string{"y allow", "n refuse", "v read all", "esc later"}
+	if scrolls {
+		hints = append(hints, "j/k scroll")
+	}
+	// The top border holds a corner, a dash, the legend between spaces, a
+	// dash and a corner (borderRow).
+	if legend := keyLegend(hints...); textWidth(legend)+4 <= inner {
+		return legend, nil
+	}
+	for _, r := range packHints(hints, maxInt(8, inner-2)) {
+		rows = append(rows, line{txt("  "), st(r, dimStyle)})
+	}
+	return "", rows
+}
+
+// packHints lays key hints out on rows at most width columns wide, never
+// breaking one.
+func packHints(hints []string, width int) []string {
+	var rows []string
+	row := ""
+	for _, h := range hints {
+		switch next := row + " " + dot() + " " + h; {
+		case row == "":
+			row = h
+		case textWidth(next) <= width:
+			row = next
+		default:
+			rows = append(rows, row)
+			row = h
+		}
+	}
+	return append(rows, row)
+}
+
+// approvalFrame is the approval box laid out on the screen: the call's
+// lines, the window of them shown, and the legend.
+type approvalFrame struct {
+	lines  []line
+	window int // how many lines show at once
+	scroll int // the first line shown
+	border string
+	legend []line
+}
+
+// end reports whether the window shows the call's last line.
+func (f approvalFrame) end() bool { return f.scroll+f.window >= len(f.lines) }
+
+// layoutApproval lays the approval box out in height rows of width columns.
+func (m Model) layoutApproval(width, height int) approvalFrame {
+	inner := width - 2
+	f := approvalFrame{lines: m.approvalLines(inner)}
+	f.border, f.legend = approvalLegend(inner, false)
+	if len(f.lines) > height-2-len(f.legend) {
+		f.border, f.legend = approvalLegend(inner, true)
+	}
+	f.window = maxInt(1, height-2-len(f.legend))
+	if len(m.approvals) > 0 {
+		f.scroll = clampInt(m.approvalPosFor(m.approvals[0]).scroll, 0, maxInt(0, len(f.lines)-f.window))
+	}
+	return f
+}
+
+// approvalBox is the approval box's size on this screen: the strip's share
+// of the rows, or every row but the header's when the call fills the
+// screen.
+func (m Model) approvalBox() (width, height int) {
+	width, height = m.screenSize()
+	if m.approvalFull() {
+		return width, height - 1
+	}
+	_, _, promptH, _ := m.chromeBudget(height)
+	return width, promptH
+}
+
+// approvalRows draws the approval box: the window onto the call, a mark on
+// its last row when lines are hidden below, and the legend.
+func (m Model) approvalRows(width, height int) []string {
+	f := m.layoutApproval(width, height)
+	last := minInt(len(f.lines), f.scroll+f.window)
+	body := slices.Clone(f.lines[f.scroll:last])
+	if more := len(f.lines) - last; more > 0 && len(body) > 0 {
+		tag := fmt.Sprintf(" %s %d more", gl().down, more)
+		room := maxInt(0, width-2-textWidth(tag))
+		body[len(body)-1] = line{raw(body[len(body)-1].render(room), room), st(tag, dimStyle)}
+	}
+	for len(body) < f.window {
+		body = append(body, blank())
+	}
+	accent := colorYellow
+	return renderBox(boxSpec{active: true, accent: &accent, right: f.border}, append(body, f.legend...), width, height)
+}
+
+// scrollApproval moves the window onto the call in front by lines and by
+// pages, keeping it on the call, and notes when the last line has been on
+// screen.
+func (m Model) scrollApproval(lines, pages int) Model {
+	a := m.approvals[0]
+	pos := m.approvalPosFor(a)
+	f := m.layoutApproval(m.approvalBox())
+	f.scroll = clampInt(f.scroll+lines+pages*maxInt(1, f.window-1), 0, maxInt(0, len(f.lines)-f.window))
+	pos.scroll, pos.seen = f.scroll, pos.seen || f.end()
+	m.approvalAt = pos
+	return m
+}
+
+// seenWhole reports whether the call a in front has had its last line on
+// screen: the window shows it now, or the human scrolled to it.
+func (m Model) seenWhole(a ports.Approval) bool {
+	return m.approvalPosFor(a).seen || m.layoutApproval(m.approvalBox()).end()
 }
 
 // reviewLines is the REVIEW section at the top of the settings tab.

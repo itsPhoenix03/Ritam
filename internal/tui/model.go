@@ -58,7 +58,7 @@ const (
 	// runs going, cancel a task): y does it, esc or n does not.
 	modeConfirm
 	// modeApproval asks about a tool call waiting for the human (review.go):
-	// y allows it, n refuses it, esc leaves it for later.
+	// y allows it once seen whole, n refuses it, esc leaves it for later.
 	modeApproval
 )
 
@@ -288,7 +288,14 @@ type Model struct {
 	answered         []answeredCall
 	approvalDeferred bool
 	approvalRetrying bool
-	levelSel         int
+	// approvalAt is where the human is in the call in front: how far it is
+	// scrolled, whether its end has been on screen, whether it fills the
+	// screen (review.go). approvalMemo keeps the call's laid-out rows
+	// between frames; it is a pointer, shared by every copy, as View has a
+	// value receiver.
+	approvalAt   approvalPos
+	approvalMemo *approvalMemo
+	levelSel     int
 	// spendToday is today's spending against the daily limits (spend.go).
 	spendToday ports.DailySpend
 	spendErr   error
@@ -722,6 +729,7 @@ func newModel(ctx context.Context, svc ports.Service, opts Options) Model {
 		showThinking: true,
 		follow:       true,
 		frames:       &frameClock{},
+		approvalMemo: &approvalMemo{},
 	}
 }
 

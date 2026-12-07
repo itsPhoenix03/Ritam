@@ -459,7 +459,9 @@ func inputLines(prefix line, value string, width, maxRows int, focused, selected
 func (m Model) inputBoxHeight() int {
 	w, _ := m.screenSize()
 	if m.mode == modeApproval {
-		return maxInt(promptHeight, minInt(len(m.approvalLines(w-2)), m.maxInputRows())+2)
+		// All of the call: chromeBudget decides how much of it the screen holds.
+		_, legend := approvalLegend(w-2, false)
+		return len(m.approvalLines(w-2)) + len(legend) + 2
 	}
 	if m.mode != modeCommand && m.mode != modePrompt && m.mode != modeConfirm {
 		return promptHeight

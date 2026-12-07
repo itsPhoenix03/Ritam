@@ -9,6 +9,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"ritam/internal/domain"
+	"ritam/internal/ports"
 )
 
 // The screen as a whole: every size and state fits exactly, the responsive
@@ -57,6 +58,19 @@ func TestLayoutFitsEverySizeAndState(t *testing.T) {
 		"command":    func(m Model) Model { m.mode = modeCommand; m.cmd.input = ""; return m },
 		"help":       func(m Model) Model { m.mode = modeHelp; return m },
 		"no-helpbar": func(m Model) Model { m.showHelpBar = false; return m },
+		"approval": func(m Model) Model {
+			m.mode, m.approvals = modeApproval, []ports.Approval{longCall("q1", numbered(40)), waiting("q2")}
+			return m
+		},
+		"approval-full": func(m Model) Model {
+			m.mode, m.approvals = modeApproval, []ports.Approval{longCall("q1", numbered(40))}
+			m.approvalAt = approvalPos{id: "q1", full: true}
+			return m
+		},
+		"approval-short": func(m Model) Model {
+			m.mode, m.approvals = modeApproval, []ports.Approval{waiting("q1")}
+			return m
+		},
 	}
 	for name, mutate := range states {
 		for _, s := range sizes {

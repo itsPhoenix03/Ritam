@@ -68,6 +68,8 @@ type glyphSet struct {
 	barFull, barEmpty          string
 	// youBar marks the human's own messages down their left edge.
 	youBar string
+	// down points at lines hidden below a window.
+	down string
 }
 
 var unicodeGlyphs = glyphSet{
@@ -79,6 +81,7 @@ var unicodeGlyphs = glyphSet{
 	sparks:  []string{"▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"},
 	barFull: "█", barEmpty: "░",
 	youBar: "▌",
+	down:   "↓",
 }
 
 var asciiGlyphs = glyphSet{
@@ -90,6 +93,7 @@ var asciiGlyphs = glyphSet{
 	sparks:  []string{".", ".", ":", "-", "=", "+", "*", "#"},
 	barFull: "#", barEmpty: "-",
 	youBar: "|",
+	down:   "v",
 }
 
 // gl returns the active glyph set.
