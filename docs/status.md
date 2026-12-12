@@ -22,11 +22,11 @@ design. P2 and P3 are not in scope for now.
 
 ## Progress
 
-About 46% of the agreed scope is done by effort. Waves 0 to 2 of the
+About 48% of the agreed scope is done by effort. Waves 0 to 2 of the
 review fixes are done, apart from the steps that need a paid live run
 or a manual check by the owner (below). The design, which is most of
-what remains, has started: S-A1 and S-A2 are on `dev`, and the next
-work packages are being built in their own worktrees.
+what remains, has started: S-A1, S-A2, S-B1 and S-B3 are on `dev`, and
+the next work packages are being built in their own worktrees.
 
 | Part | State |
 |---|---|
@@ -35,7 +35,7 @@ work packages are being built in their own worktrees.
 | Wave 2 (P1), lanes A to G | done |
 | Wave 2, lane H (review engine) | done |
 | Wave 2, lane I (TUI) | done; TUI-06 step 2 is P2 and waits on STO-17 |
-| Design, 48 work packages (12 L, 28 M, 7 S) | S-A1 and S-A2 done; S-A3 and S-A4, and S-B1 and S-B3, in progress |
+| Design, 48 work packages (12 L, 28 M, 7 S) | S-A1, S-A2, S-B1 and S-B3 done; S-A3 and S-A4, and M0 and M1, in progress |
 
 ## Done: one commit per item, on `dev`
 
@@ -133,6 +133,8 @@ and a `Verify:` line. The design is in the `design/design/` folder.
 |---|---|---|
 | b7eed57 | S-A1 | Add a content-addressed blob store for change capture |
 | 304732c | S-A2 | Snapshot the workspace and compare snapshots for change capture |
+| ef072ff | S-B1 | Add the sandbox core: profiles, backends, the manager and its settings |
+| 7760ef0 | S-B3 | Add ritam sandbox exec and the tickets that bind commands to sandboxes |
 
 ## Still to do in wave 2
 
@@ -291,6 +293,21 @@ repository or a real project.
 - The Unix-only guard tests were only vetted locally, so CI must run
   them. CI's race step has `continue-on-error`; remove it after the
   first green run.
+- The sandbox so far (S-B1 and S-B3), for S-B4 to finish:
+  - `ritam sandbox exec` prepares a sandbox for every command and never
+    releases it, so its private temp and home folders stay behind until
+    S-B4 releases them at task end;
+  - there is no `sandbox.enabled` kill switch yet. S-B4's step 1 uses
+    one, but the design's §14 lists no such key, so S-B4 adds it;
+  - `sandbox.network.mode: proxy` is accepted, but the egress proxy
+    comes with S-D4;
+  - exit codes 137 (a limit) and 130 (interrupted) are untested, since
+    no backend enforces limits yet;
+  - `internal/proc`'s Linux and macOS code changed with S-B1 and was
+    only vetted here, so CI must run it.
+- The review server finds a hook call's turn by its token with a map
+  lookup, which is not constant time. The new sandbox routes compare
+  tokens in constant time; the hook path is unchanged.
 - Change capture's first scan of a 10,000-file, 200 MB tree took 51 s
   on this machine, against the design's 8 s. About 31 s of that was the
   virus scanner checking each file on first open; with the files read
