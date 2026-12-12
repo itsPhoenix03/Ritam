@@ -1,9 +1,15 @@
 package tui
 
 import (
+	"context"
+	"strings"
 	"testing"
+	"time"
+
+	tea "github.com/charmbracelet/bubbletea"
 
 	"ritam/internal/domain"
+	"ritam/internal/ports"
 )
 
 // TestACapturedChangeIsShownInTheConversation: what an agent changed in the
@@ -14,5 +20,131 @@ func TestACapturedChangeIsShownInTheConversation(t *testing.T) {
 	e := domain.Event{Type: domain.EvtChangeCaptured, Summary: "codex changed 2 files (+3 −1) in CS-001"}
 	if !streamShowsEvent(e) || !convShowsEvent(e) || isFailureEvent(e.Type) {
 		t.Error("a change set is shown in the stream and the conversation, not as a failure")
+	}
+}
+
+// The change set methods of the fake service: one change set, its patch,
+// and a revert that restores its one file.
+
+func (f *fakeService) ListChanges(_ context.Context, id domain.TaskID) ([]*domain.ChangeSet, error) {
+	f.record("ListChanges")
+	return []*domain.ChangeSet{
+		{ID: "CS-001", TaskID: id, AgentID: "codex", State: domain.ChangeCaptured,
+			Files: []domain.FileChange{{Path: "a.go", Op: domain.FileModified, Added: 2, Removed: 1}}},
+		{ID: "CS-002", TaskID: id, State: domain.ChangeCaptured, Note: "the human's revert of CS-001",
+			Files: []domain.FileChange{{Path: "a.go", Op: domain.FileModified, Added: 1, Removed: 2}}},
+	}, nil
+}
+
+func (f *fakeService) ChangePatch(_ context.Context, id domain.ChangeSetID) (string, error) {
+	f.record("ChangePatch")
+	return "ws/.ritam/artifacts/TASK-001/" + string(id) + ".patch", nil
+}
+
+func (f *fakeService) ChangeDiff(_ context.Context, id domain.ChangeSetID) (string, string, error) {
+	f.record("ChangeDiff")
+	return "# codex changed 1 file (+1 −1) in CS-001\n--- a/a.go\n+++ b/a.go\n@@ -1,1 +1,1 @@\n-old\n+new\n",
+		"ws/.ritam/artifacts/TASK-001/" + string(id) + ".patch", nil
+}
+
+func (f *fakeService) RevertChange(_ context.Context, id domain.ChangeSetID, force bool) (ports.RevertReport, error) {
+	f.record("RevertChange")
+	if force {
+		f.record("RevertChange --force")
+	}
+	return ports.RevertReport{Restored: []string{"a.go"}, Skipped: []string{"b.go"},
+		Reason: map[string]string{"b.go": "changed since " + string(id)}}, nil
+}
+
+// run runs a command's tea.Cmd and hands its message back to the model.
+func runResult(t *testing.T, m Model, cmd tea.Cmd) Model {
+	t.Helper()
+	if cmd == nil {
+		t.Fatal("the command does nothing")
+	}
+	next, _ := m.Update(cmd())
+	return next.(Model)
+}
+
+// TestTheChangeCommands: :changes lists the task's change sets and :diff
+// shows one's patch, each as a page in place of the help that any key
+// closes, after which the help is the help again.
+func TestTheChangeCommands(t *testing.T) {
+	svc := newFakeService()
+	m := populatedModel(svc)
+	mm, cmd := m.runCommand("changes")
+	m = runResult(t, mm, cmd)
+	if m.mode != modeHelp || m.page == nil || m.page.title != "changes" {
+		t.Fatalf("the list is a page: mode %v page %+v", m.mode, m.page)
+	}
+	view := m.View()
+	for _, want := range []string{"Change sets of TASK-001", "CS-001", "codex", "captured", "+2 −1", "(between turns)",
+		"the human's revert of CS-001"} {
+		if !strings.Contains(view, want) {
+			t.Errorf("the list shows %q:\n%s", want, view)
+		}
+	}
+	m, _ = key(m, "x")
+	if m.mode != modeNormal || m.page != nil {
+		t.Fatal("any other key closes the page")
+	}
+	mm, cmd = m.runCommand("diff cs-1")
+	m = runResult(t, mm, cmd)
+	view = m.View()
+	if m.page == nil || m.page.title != "diff CS-001" || !strings.Contains(view, "+new") || !strings.Contains(view, "-old") ||
+		!strings.Contains(view, "written to ws/.ritam/artifacts/TASK-001/CS-001.patch") {
+		t.Fatalf("the patch is a page:\n%s", view)
+	}
+	m, _ = key(m, "q")
+	m, _ = key(m, "?")
+	if m.page != nil || !strings.Contains(plainLines(m.helpLines()), "Commands (:)") {
+		t.Error("the help is the help again")
+	}
+	m, _ = key(m, "x")
+	for _, bad := range []string{"diff", "diff CS-x", "revert", "revert CS-1 --fast", "revert CS-1 CS-2 --force"} {
+		mm, cmd := m.runCommand(bad)
+		if cmd != nil || mm.mode != modeNormal || !strings.Contains(mm.statusLine, "usage:") {
+			t.Errorf("%q: says how to use it: %q", bad, mm.statusLine)
+		}
+	}
+}
+
+// TestRevertAsksFirst: :revert asks before it changes any file, and says
+// what forcing loses; once confirmed it reverts, and the status tells what
+// was restored and what was left, and why.
+func TestRevertAsksFirst(t *testing.T) {
+	svc := newFakeService()
+	m := populatedModel(svc)
+	m, clk := clockOn(m)
+	m, cmd := m.runCommand("revert CS-7 --force")
+	if cmd != nil || m.mode != modeConfirm || m.confirm.change != "CS-007" || !m.confirm.force ||
+		!strings.Contains(m.confirm.label, "is lost") {
+		t.Fatalf("a revert asks first: %+v", m.confirm)
+	}
+	if svc.callCount("RevertChange") != 0 {
+		t.Fatal("nothing is reverted before the answer")
+	}
+	clk.step = time.Second
+	m, cmd = key(m, "y")
+	m = runResult(t, m, cmd)
+	if svc.callCount("RevertChange --force") != 1 {
+		t.Error("forced as asked")
+	}
+	if !strings.Contains(m.statusLine, "reverted CS-007 in part: 1 restored, 0 removed; left: b.go (changed since CS-007)") {
+		t.Errorf("status %q", m.statusLine)
+	}
+	m, _ = m.runCommand("revert 7")
+	if m.confirm.force || !strings.Contains(m.confirm.label, "left as it is") {
+		t.Errorf("not forced: %+v", m.confirm)
+	}
+}
+
+// TestRevertEventsAreShown: a revert, and one that stopped part-way, have a
+// line in the conversation; the one that stopped is a failure.
+func TestRevertEventsAreShown(t *testing.T) {
+	rev := domain.Event{Type: domain.EvtChangeReverted, Summary: "the human reverted CS-001 (2 files)"}
+	conf := domain.Event{Type: domain.EvtChangeConflicted, Summary: "the revert of CS-001 stopped"}
+	if !convShowsEvent(rev) || !convShowsEvent(conf) || isFailureEvent(rev.Type) || !isFailureEvent(conf.Type) {
+		t.Error("reverts are shown; a stopped one as a failure")
 	}
 }

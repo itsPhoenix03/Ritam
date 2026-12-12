@@ -310,7 +310,11 @@ func (m Model) bodyRows(width, height int) []string {
 		if len(all) > height-2 {
 			right = "j/k scroll " + dot() + " any other key closes"
 		}
-		return renderBox(boxSpec{title: "help", right: right, active: true},
+		title := "help"
+		if m.page != nil {
+			title = m.page.title
+		}
+		return renderBox(boxSpec{title: title, right: right, active: true},
 			topWindow(all, height-2, m.scrollOf(paneConversation)), width, height)
 	case m.zoom:
 		return m.inspectorBox(width, height)
@@ -509,6 +513,9 @@ func (m Model) createFormLines(inner int) []line {
 
 // helpLines builds the full key and command reference.
 func (m Model) helpLines() []line {
+	if m.page != nil {
+		return m.page.lines
+	}
 	out := []line{{st("Keys", sectionHeaderStyle)}}
 	for _, kb := range keymap {
 		if kb.Help == "" {

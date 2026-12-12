@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -182,4 +183,49 @@ func TestExplainShowsChangeCapture(t *testing.T) {
 			t.Errorf("%s = %q from %q, want %q from %q", key, s.Value, s.Source, want.Value, want.Source)
 		}
 	}
+}
+
+// TestChangesMaxDiffLines: files are diffed up to 20,000 lines, as the
+// example says; zero or less is refused by name; a project may lower the
+// limit but not raise it; and config check shows it.
+func TestChangesMaxDiffLines(t *testing.T) {
+	if got := Default().Changes.MaxDiffLines; got != 20000 {
+		t.Errorf("default %d", got)
+	}
+	example, err := Load(filepath.Join("..", "..", "ritam.example.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if example.Changes.MaxDiffLines != Default().Changes.MaxDiffLines {
+		t.Errorf("ritam.example.yaml shows the default: %d", example.Changes.MaxDiffLines)
+	}
+	for _, bad := range []string{"0", "-5"} {
+		c := Default()
+		c.Changes.MaxDiffLines, _ = strconv.Atoi(bad)
+		err := c.Validate()
+		if err == nil || !strings.Contains(err.Error(), "changes.maxDiffLines must be positive, got "+bad) {
+			t.Errorf("%s: %v", bad, err)
+		}
+	}
+	cfg, held := restrictChangesFrom(t, "changes: {maxDiffLines: 500}\n", "changes: {maxDiffLines: 501}\n")
+	if cfg.Changes.MaxDiffLines != 500 || !slices.Contains(held, "changes.maxDiffLines") {
+		t.Errorf("a project cannot diff more: %d %v", cfg.Changes.MaxDiffLines, held)
+	}
+	cfg, held = restrictChangesFrom(t, "changes: {maxDiffLines: 500}\n", "changes: {maxDiffLines: 499}\n")
+	if cfg.Changes.MaxDiffLines != 499 || len(held) != 0 {
+		t.Errorf("a project may diff less: %d %v", cfg.Changes.MaxDiffLines, held)
+	}
+	settings, err := Explain(cfg, nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range settings {
+		if s.Key == "changes.maxDiffLines" {
+			if s.Value != "499" {
+				t.Errorf("config check shows %q", s.Value)
+			}
+			return
+		}
+	}
+	t.Error("config check lists changes.maxDiffLines")
 }

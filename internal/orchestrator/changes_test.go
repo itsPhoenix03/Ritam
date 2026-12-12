@@ -202,3 +202,100 @@ func TestAChangeSetIsLinkedOnlyToTheTurnItNames(t *testing.T) {
 		t.Fatalf("the change set is still announced once, got %d", n)
 	}
 }
+
+// revertNotes are the orchestrator's notes to agent about reverted changes.
+func revertNotes(t *testing.T, h *harness, task domain.TaskID, agent domain.AgentID) []string {
+	t.Helper()
+	msgs, err := h.store.Messages.ListByTask(context.Background(), task)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, m := range msgs {
+		if m.FromAgent == domain.OrchestratorID && m.ToAgent == agent && m.Metadata[domain.MetaOrchestrator] == "change-reverted" {
+			out = append(out, m.Content)
+		}
+	}
+	return out
+}
+
+// TestARevertTellsItsAuthor: the human's revert of a change set is an event
+// of the human's, and its author is told not to reapply it, naming the
+// files left when some were; nobody is told of an external change set's,
+// nor on a cancelled task.
+func TestARevertTellsItsAuthor(t *testing.T) {
+	ctx := context.Background()
+	h, task, _ := changeTask(t, func(h *harness, task domain.TaskID, turn domain.TurnID) domain.ChangeSetID {
+		return storeChangeSet(t, h, task, "codex", turn)
+	})
+	cs, err := h.store.ChangeSets.Get(ctx, "CS-001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.orch.ChangeReverted(ctx, cs, ports.RevertReport{Restored: []string{"auth/cookie.go"}, Removed: []string{"auth/cookie_test.go"}})
+	if got := revertNotes(t, h, task.ID, "codex"); len(got) != 1 ||
+		got[0] != "The human reverted CS-001 (2 files). Do not reapply it unless asked." {
+		t.Fatalf("notes %q", got)
+	}
+	h.orch.ChangeReverted(ctx, cs, ports.RevertReport{Restored: []string{"auth/cookie.go"},
+		Skipped: []string{"auth/cookie_test.go"}, Reason: map[string]string{"auth/cookie_test.go": "changed since CS-001"}})
+	if got := revertNotes(t, h, task.ID, "codex"); len(got) != 2 ||
+		got[1] != "The human reverted 1 of the 2 files of CS-001. Do not reapply them unless asked." {
+		t.Fatalf("notes %q", got)
+	}
+	// A task may have no authority yet, so an external change set's empty
+	// author must not match it and get a note addressed to nobody.
+	cur, err := h.store.Tasks.Get(ctx, task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	authority := cur.AuthorityAgent
+	cur.AuthorityAgent = ""
+	if err := h.store.Tasks.Update(ctx, cur); err != nil {
+		t.Fatal(err)
+	}
+	ext := cs.Clone()
+	ext.AgentID = ""
+	h.orch.ChangeReverted(ctx, ext, ports.RevertReport{Restored: []string{"a"}})
+	if got := revertNotes(t, h, task.ID, "codex"); len(got) != 2 {
+		t.Fatalf("an external change set has no author to tell: %q", got)
+	}
+	if got := revertNotes(t, h, task.ID, ""); len(got) != 0 {
+		t.Fatalf("an external change set's note went to nobody: %q", got)
+	}
+	if cur, err = h.store.Tasks.Get(ctx, task.ID); err != nil {
+		t.Fatal(err)
+	}
+	cur.AuthorityAgent = authority
+	if err := h.store.Tasks.Update(ctx, cur); err != nil {
+		t.Fatal(err)
+	}
+	evs, _ := h.store.Events.ListByTask(ctx, task.ID)
+	var reverted []domain.Event
+	for _, e := range evs {
+		if e.Type == domain.EvtChangeReverted {
+			reverted = append(reverted, e)
+		}
+		// The bus refuses a note addressed to nobody, so one attempted
+		// shows only as a rejection.
+		if e.Type == domain.EvtValidationRejected || e.Type == domain.EvtAuthorityViolation {
+			t.Errorf("a note was refused: %+v", e)
+		}
+	}
+	if len(reverted) != 3 || reverted[0].AgentID != domain.HumanAgentID ||
+		reverted[0].Summary != "the human reverted CS-001 (2 files)" || reverted[0].Details["author"] != "codex" ||
+		reverted[0].Details["restored"] != "1" || reverted[0].Details["removed"] != "1" || reverted[1].Details["skipped"] != "1" {
+		t.Fatalf("events %+v", reverted)
+	}
+	if cur, err = h.store.Tasks.Get(ctx, task.ID); err != nil {
+		t.Fatal(err)
+	}
+	cur.State = domain.TaskCancelled
+	if err := h.store.Tasks.Update(ctx, cur); err != nil {
+		t.Fatal(err)
+	}
+	h.orch.ChangeReverted(ctx, cs, ports.RevertReport{Restored: []string{"a"}})
+	if got := revertNotes(t, h, task.ID, "codex"); len(got) != 2 {
+		t.Fatalf("a cancelled task never runs again: %q", got)
+	}
+}

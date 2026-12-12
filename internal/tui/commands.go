@@ -83,6 +83,9 @@ const (
 	// ActionRaiseLimits is the result action of the ":raise" command. It is
 	// never bound to a key.
 	ActionRaiseLimits Action = "raise_limits"
+	// ActionRevertChange is ":revert", once confirmed; never bound to a
+	// key, like the other change set commands (changes.go).
+	ActionRevertChange Action = "revert_change"
 	// ActionBack is esc: leave the zoomed inspector or the focused agent, or
 	// hand keyboard focus back to the conversation.
 	ActionBack Action = "back"

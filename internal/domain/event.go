@@ -165,6 +165,15 @@ const (
 	// (no agent) records changes found between turns, which no agent's turn
 	// made. Details: changeSet, files, added, removed, turn, hash.
 	EvtChangeCaptured EventType = "ChangeCaptured"
+	// EvtChangeReverted records that the human reverted a change set: its
+	// files are back as they were before it, but for those skipped.
+	// Details: changeSet, author, restored, removed, skipped, state.
+	EvtChangeReverted EventType = "ChangeReverted"
+	// EvtChangeConflicted records that a revert stopped at a file someone
+	// changed while it ran, or while ritam was stopped part-way through it:
+	// the steps not made are left for the human. Details: changeSet,
+	// journal, path, error.
+	EvtChangeConflicted EventType = "ChangeConflicted"
 )
 
 // Event is one entry in a task's chronological log. Events are append-only.

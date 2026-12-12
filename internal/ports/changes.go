@@ -46,3 +46,34 @@ type ChangeSetRepository interface {
 	// NextSequence returns the next number for a "CS-00N" id.
 	NextSequence(ctx context.Context) (int, error)
 }
+
+// ChangeService is what the human does with change sets: list a task's,
+// read one as a unified diff, and revert one.
+type ChangeService interface {
+	// ListChanges lists a task's change sets in the order they were made.
+	ListChanges(ctx context.Context, id domain.TaskID) ([]*domain.ChangeSet, error)
+	// ChangePatch writes the change set's unified diff as an artifact of
+	// its task, in the workspace's .ritam folder, and returns its path.
+	// The diff is made again from the contents the snapshots kept each
+	// time, never read back from the file, which an agent can write.
+	ChangePatch(ctx context.Context, id domain.ChangeSetID) (path string, err error)
+	// ChangeDiff is ChangePatch that also returns the diff's text, to show.
+	ChangeDiff(ctx context.Context, id domain.ChangeSetID) (text, path string, err error)
+	// RevertChange puts the files of a change set back as they were before
+	// it. A file changed since is left as it is unless force is set; a file
+	// of which no copy was kept is always left. Its author is told.
+	RevertChange(ctx context.Context, id domain.ChangeSetID, force bool) (RevertReport, error)
+}
+
+// RevertReport is what a revert did, file by file.
+type RevertReport struct {
+	// Restored are the files given back their content from before the
+	// change, Removed the files the change had added.
+	Restored, Removed []string
+	// Skipped are the files left as they are, Reason why, by path.
+	Skipped []string
+	Reason  map[string]string
+}
+
+// Reverted counts the files the revert put back as they were.
+func (r RevertReport) Reverted() int { return len(r.Restored) + len(r.Removed) }

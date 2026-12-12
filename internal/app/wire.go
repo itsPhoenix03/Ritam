@@ -379,6 +379,10 @@ func Build(cfg *config.Config, log *logging.Logger) (*System, error) {
 			orch.Events.Publish(context.Background(), domain.Event{Type: domain.EvtChangeCaptured,
 				TaskID: cs.TaskID, AgentID: cs.AgentID, Summary: cs.Summary(), Details: cs.Details()})
 		}
+		capture.reverted = func(cs *domain.ChangeSet, r ports.RevertReport) {
+			orch.ChangeReverted(context.Background(), cs, r)
+		}
+		capture.publish = access.publish
 	}
 	guard.OnChangedBetweenTurns = betweenTurnsReport(orch, log)
 	guard.OnWarning = func(msg string, err error) { log.Warn(msg, "error", err) }
@@ -413,7 +417,7 @@ func Build(cfg *config.Config, log *logging.Logger) (*System, error) {
 		Access:     acc,
 		closeStore: closeStore,
 		Service: &Service{orch: orch, storage: *store, knowledge: know, team: team, access: access,
-			review: reviewCtl, approvals: asks},
+			review: reviewCtl, approvals: asks, changes: capture},
 		Orchestrator: orch,
 		Agents:       agentMgr,
 		Storage:      *store,

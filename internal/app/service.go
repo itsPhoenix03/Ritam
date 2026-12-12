@@ -30,6 +30,8 @@ type Service struct {
 	access    *accessControl
 	review    *reviewControl
 	approvals *approvals
+	// changes is the workspace's change capture; nil when there is none.
+	changes *changeCapture
 
 	runs runSet
 }
@@ -433,6 +435,28 @@ func (s *Service) SpendToday(context.Context) (ports.DailySpend, error) {
 
 func (s *Service) SearchKnowledge(ctx context.Context, q domain.KnowledgeQuery) ([]domain.KnowledgeHit, error) {
 	return s.knowledge.Search(ctx, q)
+}
+
+// ListChanges lists a task's change sets, in the order they were made.
+func (s *Service) ListChanges(ctx context.Context, id domain.TaskID) ([]*domain.ChangeSet, error) {
+	return s.storage.ChangeSets.ListByTask(ctx, id)
+}
+
+// ChangePatch writes a change set's unified diff as an artifact and returns
+// its path.
+func (s *Service) ChangePatch(ctx context.Context, id domain.ChangeSetID) (string, error) {
+	_, path, err := s.changes.patch(ctx, id)
+	return path, err
+}
+
+// ChangeDiff is ChangePatch that also returns the diff, to show.
+func (s *Service) ChangeDiff(ctx context.Context, id domain.ChangeSetID) (string, string, error) {
+	return s.changes.patch(ctx, id)
+}
+
+// RevertChange puts a change set's files back as they were before it.
+func (s *Service) RevertChange(ctx context.Context, id domain.ChangeSetID, force bool) (ports.RevertReport, error) {
+	return s.changes.revert(ctx, id, force)
 }
 
 // Subscribe registers an event handler and returns an unsubscribe function.

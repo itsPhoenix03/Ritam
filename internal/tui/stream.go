@@ -161,7 +161,7 @@ func isFailureEvent(t domain.EventType) bool {
 	case domain.EvtTaskFailed, domain.EvtRunFailed, domain.EvtAgentFailed, domain.EvtAuthorityViolation,
 		domain.EvtValidationRejected, domain.EvtDecisionRejected, domain.EvtProtectedFileRestored,
 		domain.EvtProtectedFileNotRestored, domain.EvtHookMissed, domain.EvtHookFailed, domain.EvtToolBlocked,
-		domain.EvtSandboxUnavailable:
+		domain.EvtSandboxUnavailable, domain.EvtChangeConflicted:
 		return true
 	}
 	return false

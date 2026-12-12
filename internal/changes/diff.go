@@ -2,6 +2,8 @@ package changes
 
 import (
 	"bytes"
+	"fmt"
+	"strings"
 	"unicode/utf8"
 )
 
@@ -246,4 +248,72 @@ func (d *differ) ops(na, nb int) []DiffOp {
 	add(DiffOp{Kind: OpDelete, A0: i, A1: na, B0: j, B1: j})
 	add(DiffOp{Kind: OpInsert, A0: na, A1: na, B0: j, B1: nb})
 	return out
+}
+
+// UnifiedContext is how many unchanged lines a hunk shows around a change.
+const UnifiedContext = 3
+
+// WriteHunks writes the hunks of a unified diff from a to b, without the
+// file headers: "@@ -l,s +l,s @@" and the lines, with UnifiedContext
+// unchanged lines around each change, and two changes closer than twice
+// that in one hunk. Both counts are always written, which git apply and
+// patch read as well as the short form. A line without a line break, the
+// last of a file that does not end in one, is followed by "\ No newline at
+// end of file", so that a patch adding or removing that break applies.
+func WriteHunks(w *bytes.Buffer, a, b []string) {
+	ops := Diff(a, b)
+	// A change is a run of deleted and inserted lines between two equal
+	// runs.
+	type change struct{ a0, a1, b0, b1 int }
+	var chs []change
+	for _, op := range ops {
+		if op.Kind == OpEqual {
+			continue
+		}
+		if k := len(chs) - 1; k >= 0 && chs[k].a1 == op.A0 && chs[k].b1 == op.B0 {
+			chs[k].a1, chs[k].b1 = op.A1, op.B1
+			continue
+		}
+		chs = append(chs, change{op.A0, op.A1, op.B0, op.B1})
+	}
+	for i := 0; i < len(chs); {
+		j := i
+		for j+1 < len(chs) && chs[j+1].a0-chs[j].a1 <= 2*UnifiedContext {
+			j++
+		}
+		first, last := chs[i], chs[j]
+		lead := min(UnifiedContext, first.a0)
+		tail := min(UnifiedContext, len(a)-last.a1)
+		a0, b0 := first.a0-lead, first.b0-lead
+		na, nb := last.a1+tail-a0, last.b1+tail-b0
+		fmt.Fprintf(w, "@@ -%s +%s @@\n", hunkRange(a0, na), hunkRange(b0, nb))
+		at := a0
+		for _, c := range chs[i : j+1] {
+			writeLines(w, ' ', a[at:c.a0])
+			writeLines(w, '-', a[c.a0:c.a1])
+			writeLines(w, '+', b[c.b0:c.b1])
+			at = c.a1
+		}
+		writeLines(w, ' ', a[at:last.a1+tail])
+		i = j + 1
+	}
+}
+
+// hunkRange is one side of a hunk header: the first line and the count. An
+// empty side is named by the line before it, as diff does: 0 at the start.
+func hunkRange(start, n int) string {
+	if n == 0 {
+		return fmt.Sprintf("%d,0", start)
+	}
+	return fmt.Sprintf("%d,%d", start+1, n)
+}
+
+func writeLines(w *bytes.Buffer, mark byte, lines []string) {
+	for _, l := range lines {
+		w.WriteByte(mark)
+		w.WriteString(l)
+		if !strings.HasSuffix(l, "\n") {
+			w.WriteString("\n\\ No newline at end of file\n")
+		}
+	}
 }

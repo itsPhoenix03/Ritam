@@ -76,6 +76,9 @@ type confirmState struct {
 	// reason is passed on to the action (a cancel's reason).
 	reason string
 	label  string
+	// change and force are a revert's (ActionRevertChange).
+	change domain.ChangeSetID
+	force  bool
 }
 
 // centerTab selects what the centre column shows.
@@ -378,6 +381,9 @@ type Model struct {
 	prompt  promptState
 	cmd     commandState
 	confirm confirmState
+	// page is shown in place of the help while set: a change set's patch,
+	// a task's change sets (changes.go).
+	page *textPage
 
 	// The paste defence (input.go). now is the clock it reads, replaced in
 	// tests; keyAt is when the key being handled arrived and lastKeyAt the

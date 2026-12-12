@@ -719,6 +719,9 @@ type Service interface {
 
 	SearchKnowledge(ctx context.Context, q domain.KnowledgeQuery) ([]domain.KnowledgeHit, error)
 
+	// The change sets agents' turns made, shown and reverted.
+	ChangeService
+
 	// Subscribe registers an event handler and returns an unsubscribe func.
 	Subscribe(h domain.EventHandler) (unsubscribe func())
 }

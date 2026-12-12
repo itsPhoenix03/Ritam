@@ -67,6 +67,9 @@ var commands = []command{
 	{name: "access", usage: "access <0-3>", help: "set the access level: 0 files only .. 3 any command (raising asks first)"},
 	{name: "allow", usage: "allow <command>", help: "let agents run a command at access levels 1 and 2 (e.g. allow cmake)"},
 	{name: "disallow", usage: "disallow <command>", help: "take a command off the list"},
+	{name: "changes", usage: "changes", help: "list the task's change sets: what each writing turn changed"},
+	{name: "diff", usage: "diff <CS-7>", help: "show a change set as a patch (also written to .ritam/artifacts)"},
+	{name: "revert", usage: "revert <CS-7> [--force]", help: "put a change set's files back as they were (asks first); --force overwrites files changed since"},
 	{name: "export", usage: "export jsonl [path]", help: "dump the event log seen by this UI"},
 	{name: "help", usage: "help", help: "show the key and command reference"},
 	{name: "quit", usage: "quit", help: "leave ritam: running tasks are stopped (asks first) and resume next time"},
@@ -427,8 +430,11 @@ func (m Model) runCommand(input string) (Model, tea.Cmd) {
 		m.setStatus("exporting to %s...", path)
 		return m, exportEventsCmd(path, m.globalEvents)
 
+	case "changes", "diff", "revert":
+		return m.changeCommand(verb, rest)
+
 	case "help":
-		m.mode = modeHelp
+		m.mode, m.page = modeHelp, nil
 		return m, nil
 
 	case "quit":

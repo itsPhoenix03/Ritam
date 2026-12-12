@@ -31,6 +31,10 @@ type ChangesConfig struct {
 	// MaxFileBytes is the largest file whose content is kept. A larger
 	// file's change is seen, by its hash, but cannot be shown or undone.
 	MaxFileBytes int64 `yaml:"maxFileBytes"`
+	// MaxDiffLines is the most lines a file may have, old and new together,
+	// to be diffed line by line; a longer one is shown as "large file
+	// changed" with its line counts. Diffing costs time with the length.
+	MaxDiffLines int `yaml:"maxDiffLines"`
 	// SerializeWriters lets one turn of an agent that may write run at a
 	// time in the workspace, so each change is told apart from the others.
 	SerializeWriters bool `yaml:"serializeWriters"`
@@ -42,12 +46,13 @@ type ChangesConfig struct {
 // The change-capture settings used when nothing sets them.
 const (
 	DefaultMaxFileBytes = 4 << 20
+	DefaultMaxDiffLines = 20000
 	DefaultKeepBlobs    = 720 * time.Hour
 )
 
 func defaultChanges() ChangesConfig {
 	return ChangesConfig{Enabled: true, RespectGitignore: true, MaxFileBytes: DefaultMaxFileBytes,
-		SerializeWriters: true, KeepBlobs: DefaultKeepBlobs}
+		MaxDiffLines: DefaultMaxDiffLines, SerializeWriters: true, KeepBlobs: DefaultKeepBlobs}
 }
 
 func (c ChangesConfig) validate() []error {
@@ -55,6 +60,9 @@ func (c ChangesConfig) validate() []error {
 	bad := func(format string, a ...any) { errs = append(errs, fmt.Errorf("config: "+format, a...)) }
 	if c.MaxFileBytes <= 0 {
 		bad("changes.maxFileBytes must be positive, got %d", c.MaxFileBytes)
+	}
+	if c.MaxDiffLines <= 0 {
+		bad("changes.maxDiffLines must be positive, got %d", c.MaxDiffLines)
 	}
 	if c.KeepBlobs <= 0 {
 		bad("changes.keepBlobs must be positive, got %s", c.KeepBlobs)
@@ -109,6 +117,12 @@ func (c *Config) restrictChanges(global ChangesConfig, hold func(string)) {
 	if ch.MaxFileBytes > global.MaxFileBytes {
 		hold("changes.maxFileBytes")
 		ch.MaxFileBytes = global.MaxFileBytes
+	}
+	// A longer limit is more time spent diffing whatever a project's files
+	// hold; a project may diff less, not more.
+	if ch.MaxDiffLines > global.MaxDiffLines {
+		hold("changes.maxDiffLines")
+		ch.MaxDiffLines = global.MaxDiffLines
 	}
 	if global.SerializeWriters && !ch.SerializeWriters {
 		hold("changes.serializeWriters")

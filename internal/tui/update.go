@@ -231,6 +231,13 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case taskCreatedMsg:
 		return m.taskCreated(msg)
 
+	case changesMsg:
+		return m.showChanges(msg)
+	case diffMsg:
+		return m.showDiff(msg)
+	case revertMsg:
+		return m.showReverted(msg)
+
 	case actionResultMsg:
 		if msg.err != nil {
 			m.setError(msg.err)
@@ -475,7 +482,7 @@ func (m Model) updateKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if a, _, ok := lookupAction(msg.String()); ok && isScrollAction(a) {
 			return m.dispatch(a, 0)
 		}
-		m.mode = modeNormal
+		m.mode, m.page = modeNormal, nil
 		return m, nil
 	}
 	if m.typing() {
@@ -550,6 +557,9 @@ func (m Model) confirmed(c confirmState) (Model, tea.Cmd) {
 	case ActionCancelTask:
 		m.setStatus("cancelling %s...", c.taskID)
 		return m, cancelCmd(m.ctx, m.svc, c.taskID, c.reason)
+	case ActionRevertChange:
+		m.setStatus("reverting %s...", c.change)
+		return m, revertCmd(m.ctx, m.svc, c.change, c.force)
 	}
 	return m, nil
 }
@@ -834,7 +844,7 @@ func (m Model) dispatch(a Action, arg int) (tea.Model, tea.Cmd) {
 	case ActionApprovals:
 		return m.openApprovals()
 	case ActionHelp:
-		m.mode = modeHelp
+		m.mode, m.page = modeHelp, nil
 		return m, nil
 
 	case ActionCreateTask:

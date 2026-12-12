@@ -59,6 +59,15 @@ type MonitorOptions struct {
 	// turn returns: the external ones, found between turns or left by a
 	// turn a stop interrupted. A turn's own goes back through End.
 	OnCaptured func(*domain.ChangeSet)
+	// JournalDir keeps the journal of a revert while it is made, so a
+	// revert a crash stopped is finished at the next start:
+	// <workspace>/.ritam/journal.
+	JournalDir string
+	// OnReverted is told of each change set a revert put back, wholly or
+	// in part, with what it did; OnConflict of each revert that stopped
+	// at a file someone else changed, or on an error, part-way through.
+	OnReverted func(*domain.ChangeSet, ports.RevertReport)
+	OnConflict func(cs *domain.ChangeSet, journal string, err error)
 	Log        *logging.Logger
 }
 
@@ -82,7 +91,9 @@ const (
 //
 // With SerializeWriters on, one writing turn runs at a time: a second waits
 // in BeginTurn until the first has ended. Off, writing turns overlap, and a
-// change made while two do may be put down to either of them.
+// change made while two do may be put down to either of them. Either way
+// the lock is held while a turn's start snapshot is taken, and by a revert
+// for all of its run, so a revert never runs beside a writing turn.
 type Monitor struct {
 	o    MonitorOptions
 	lock chan struct{}
@@ -187,17 +198,19 @@ func (m *Monitor) BeginTurn(ctx context.Context, scope ports.TurnScope) (ports.C
 	if m == nil || !m.o.Enabled || !scope.Writes {
 		return noTurn{}, nil
 	}
-	if m.o.SerializeWriters {
-		select {
-		case m.lock <- struct{}{}:
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		}
+	select {
+	case m.lock <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
 	}
 	t, err := m.begin(ctx, scope)
 	if err != nil {
-		m.unlock()
+		<-m.lock
 		return nil, err
+	}
+	// Overlapping turns hold the lock only while they start.
+	if !m.o.SerializeWriters {
+		<-m.lock
 	}
 	return t, nil
 }
@@ -209,37 +222,9 @@ func (m *Monitor) unlock() {
 }
 
 func (m *Monitor) begin(ctx context.Context, scope ports.TurnScope) (*changeTurn, error) {
-	opts, err := m.scanOptions()
+	opts, before, err := m.look(ctx, scope.Task)
 	if err != nil {
 		return nil, err
-	}
-	m.mu.Lock()
-	prev, fromDisk, others := m.last, m.fromDisk, len(m.open) > 0
-	m.mu.Unlock()
-	so := opts
-	if !fromDisk {
-		so.Prev = prev
-	}
-	before, err := Scan(ctx, m.o.Root, so)
-	if err != nil {
-		return nil, err
-	}
-	// While another writing turn runs, what differs from the last snapshot
-	// may be that turn's work: it is left for that turn's end to record.
-	if prev != nil && !others {
-		if files := Compare(m.visible(prev, opts, before), before); len(files) > 0 {
-			m.mu.Lock()
-			note := m.note
-			m.mu.Unlock()
-			cs := m.newChangeSet(scope.Task, "", "", files, note)
-			if err := m.store(ctx, cs); err != nil {
-				return nil, fmt.Errorf("changes: record the changes made since the last turn: %w", err)
-			}
-			m.mu.Lock()
-			m.note = ""
-			m.mu.Unlock()
-			m.captured(cs)
-		}
 	}
 	t := &changeTurn{m: m, scope: scope, opts: opts, before: before, began: time.Now()}
 	m.mu.Lock()
@@ -255,6 +240,45 @@ func (m *Monitor) begin(ctx context.Context, scope ports.TurnScope) (*changeTurn
 		return nil, fmt.Errorf("changes: save the snapshot before the turn: %w", err)
 	}
 	return t, nil
+}
+
+// look snapshots the workspace, the lock held, and stores what differs from
+// the last snapshot as an external change set of task: it was changed since
+// by someone else.
+func (m *Monitor) look(ctx context.Context, task domain.TaskID) (ScanOptions, *Manifest, error) {
+	opts, err := m.scanOptions()
+	if err != nil {
+		return ScanOptions{}, nil, err
+	}
+	m.mu.Lock()
+	prev, fromDisk, others := m.last, m.fromDisk, len(m.open) > 0
+	m.mu.Unlock()
+	so := opts
+	if !fromDisk {
+		so.Prev = prev
+	}
+	now, err := Scan(ctx, m.o.Root, so)
+	if err != nil {
+		return ScanOptions{}, nil, err
+	}
+	// While another writing turn runs, what differs from the last snapshot
+	// may be that turn's work: it is left for that turn's end to record.
+	if prev != nil && !others {
+		if files := Compare(m.visible(prev, opts, now), now); len(files) > 0 {
+			m.mu.Lock()
+			note := m.note
+			m.mu.Unlock()
+			cs := m.newChangeSet(task, "", "", files, note)
+			if err := m.store(ctx, cs); err != nil {
+				return ScanOptions{}, nil, fmt.Errorf("changes: record the changes made since the last turn: %w", err)
+			}
+			m.mu.Lock()
+			m.note = ""
+			m.mu.Unlock()
+			m.captured(cs)
+		}
+	}
+	return opts, now, nil
 }
 
 // scanOptions are the snapshot options of a turn: the configured ones, the
@@ -517,6 +541,8 @@ func (m *Monitor) content(hash string, size int64, absent bool) ([]byte, bool) {
 // takes one now and stores what differs from the snapshot before them as an
 // external change set, "interrupted turn of <agent>": what the turn did,
 // and whatever happened while ritam was not running, cannot be told apart.
+// A revert a stop interrupted is finished from its journal first (replay),
+// and what it changed is stored the same way.
 func (m *Monitor) Recover(ctx context.Context) error {
 	if m == nil || !m.o.Enabled {
 		return nil
@@ -536,11 +562,23 @@ func (m *Monitor) Recover(ctx context.Context) error {
 	m.mu.Lock()
 	m.last, m.fromDisk, m.saved = last, last != nil, last
 	m.mu.Unlock()
-	if len(interrupted) == 0 {
+	journals := m.journals()
+	if len(interrupted) == 0 && len(journals) == 0 {
 		return nil
 	}
 	m.lock <- struct{}{}
 	defer func() { <-m.lock }()
+	// A revert a stop interrupted is finished first; what it changed is
+	// then among what differs from the last snapshot, which it saved
+	// before it began.
+	var notes []string
+	var task domain.TaskID
+	for _, file := range journals {
+		if cs := m.replay(ctx, file); cs != nil {
+			notes = append(notes, "the human's revert of "+string(cs.ID)+", finished after a restart")
+			task = cs.TaskID
+		}
+	}
 	opts, err := m.scanOptions()
 	if err != nil {
 		return fmt.Errorf("changes: snapshot after an interrupted turn: %w", err)
@@ -549,16 +587,19 @@ func (m *Monitor) Recover(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("changes: snapshot after an interrupted turn: %w", err)
 	}
-	if last != nil && !m.alreadyRecorded(ctx, interrupted) {
-		if files := Compare(m.visible(last, opts, now), now); len(files) > 0 {
-			var agents []string
-			for _, t := range interrupted {
-				if !slices.Contains(agents, string(t.Agent)) {
-					agents = append(agents, string(t.Agent))
-				}
+	if !m.alreadyRecorded(ctx, interrupted) {
+		var agents []string
+		for _, t := range interrupted {
+			if !slices.Contains(agents, string(t.Agent)) {
+				agents = append(agents, string(t.Agent))
 			}
-			cs := m.newChangeSet(interrupted[0].Task, "", "", files,
-				"interrupted turn of "+strings.Join(agents, " and "))
+		}
+		notes = append([]string{"interrupted turn of " + strings.Join(agents, " and ")}, notes...)
+		task = interrupted[0].Task
+	}
+	if last != nil && len(notes) > 0 {
+		if files := Compare(m.visible(last, opts, now), now); len(files) > 0 {
+			cs := m.newChangeSet(task, "", "", files, strings.Join(notes, "; "))
 			if err := m.store(ctx, cs); err != nil {
 				return fmt.Errorf("changes: record an interrupted turn: %w", err)
 			}

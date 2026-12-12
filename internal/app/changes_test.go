@@ -6,11 +6,13 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"ritam/internal/agents/core"
 	"ritam/internal/brand"
+	"ritam/internal/changes"
 	"ritam/internal/config"
 	"ritam/internal/domain"
 	"ritam/internal/logging"
@@ -19,7 +21,8 @@ import (
 )
 
 // writerHelperEnv makes the test binary play a Claude Code CLI whose turn
-// writes two files in the folder it runs in, then answers the human.
+// writes two files in the folder it runs in, and edits its README.md if
+// there is one, then answers the human.
 const writerHelperEnv = "RITAM_WRITER_HELPER"
 
 func fakeWriterCLI() {
@@ -32,6 +35,10 @@ func fakeWriterCLI() {
 	_ = os.MkdirAll("src", 0o700)
 	_ = os.WriteFile(filepath.Join("src", "cookie.go"), []byte("package src\n\nconst Path = \"/\"\n"), 0o600)
 	_ = os.WriteFile("NOTES.txt", []byte("cleared on logout\n"), 0o600)
+	// A README the workspace already has is edited too.
+	if _, err := os.Stat("README.md"); err == nil {
+		_ = os.WriteFile("README.md", []byte("# cookies\n\nThey are cleared on logout.\n"), 0o600)
+	}
 	_, _ = os.Stdout.WriteString(`{"type":"result","subtype":"success","is_error":false,` +
 		`"total_cost_usd":0.01,"usage":{"input_tokens":10,"output_tokens":5},` +
 		`"result":"@@ORCH type=ANSWER to=human\nDone: the cookie is cleared."}` + "\n")
@@ -190,5 +197,188 @@ func TestTheGuardsRestoresReachTheMonitor(t *testing.T) {
 	off.noteRestored(func(core.Restore) { reported++ })(core.Restore{Path: guarded})
 	if reported != 4 {
 		t.Fatal("without a monitor the guard's report still goes out")
+	}
+}
+
+// TestAChangeIsShownAndRevertedThroughTheService: through the real wiring,
+// a writing turn that edits two files and adds one is shown as a patch,
+// written once as an artifact of the task, and reverted: the three files
+// are back byte for byte, a fresh snapshot is the one before the turn, and
+// the revert is announced and its author told.
+func TestAChangeIsShownAndRevertedThroughTheService(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Skipf("cannot locate the test binary: %v", err)
+	}
+	ws := t.TempDir()
+	cfg := config.Default()
+	cfg.Workspace.Root = ws
+	cfg.Agents = map[string]config.AgentConfig{
+		"opus": {Type: "claude-code", Role: "AUTHORITY", Enabled: true, Executable: exe, AllowWrites: true,
+			ResponseTimeout: time.Minute, WriteResponseTimeout: time.Minute},
+		"sonnet": {Type: "claude-code", Role: "REVIEWER", Enabled: true, Executable: exe,
+			ResponseTimeout: time.Minute},
+	}
+	cfg.Orchestrator.DefaultAuthority = "opus"
+	cfg.Storage.Path = filepath.Join(t.TempDir(), "ritam.db")
+	cfg.Sessions.File = ""
+	cfg.Logging.File = ""
+	cfg.TUI.UseMockAgents = false
+	t.Setenv(writerHelperEnv, "1")
+	before := map[string]string{"README.md": "# readme\r\n", "src/cookie.go": "package src\n\nconst Path = \"/app\"\n"}
+	for rel, content := range before {
+		p := filepath.Join(ws, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pre, err := changes.Scan(context.Background(), ws, changes.ScanOptions{RespectGitignore: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	sys, err := Build(cfg, logging.NewDiscard())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sys.Close() })
+	if !sys.Workspace.Writable {
+		t.Skip("the temp folder is not a writable workspace here")
+	}
+	events := make(chan domain.Event, 32)
+	unsubscribe := sys.Service.Subscribe(func(e domain.Event) {
+		switch e.Type {
+		case domain.EvtChangeCaptured, domain.EvtChangeReverted, domain.EvtArtifactRecorded:
+			events <- e
+		}
+	})
+	defer unsubscribe()
+	ctx := context.Background()
+	task, err := sys.Service.StartTask(ctx, ports.CreateTaskInput{Title: "Clear the cookie on logout",
+		Authority: "opus", Participants: []domain.AgentID{"opus", "sonnet"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wait := func(typ domain.EventType) domain.Event {
+		t.Helper()
+		for {
+			select {
+			case e := <-events:
+				if e.Type == typ {
+					return e
+				}
+			case <-time.After(30 * time.Second):
+				t.Fatalf("no %s event", typ)
+			}
+		}
+	}
+	wait(domain.EvtChangeCaptured)
+	sctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	if err := sys.Service.Shutdown(sctx); err != nil {
+		t.Fatal(err)
+	}
+	sets, err := sys.Service.ListChanges(ctx, task.ID)
+	if err != nil || len(sets) != 1 || len(sets[0].Files) != 3 {
+		t.Fatalf("one change set of three files: %v %+v", err, sets)
+	}
+	cs := sets[0]
+
+	text, path, err := sys.Service.ChangeDiff(ctx, cs.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(text, "--- a/src/cookie.go\n+++ b/src/cookie.go\n") ||
+		!strings.Contains(text, "--- /dev/null\n+++ b/NOTES.txt\n") || !strings.Contains(text, "+They are cleared on logout.\n") {
+		t.Errorf("the patch:\n%s", text)
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != text ||
+		path != filepath.Join(ws, brand.HiddenDir(), "artifacts", string(task.ID), string(cs.ID)+".patch") {
+		t.Errorf("the patch is written to %s: %v", path, err)
+	}
+	if e := wait(domain.EvtArtifactRecorded); e.Details["changeSet"] != string(cs.ID) || e.Details["type"] != "PATCH" {
+		t.Errorf("artifact event %+v", e)
+	}
+	if again, err := sys.Service.ChangePatch(ctx, cs.ID); err != nil || again != path {
+		t.Errorf("the patch again: %s %v", again, err)
+	}
+	arts, _ := sys.Storage.Artifacts.ListByTask(ctx, task.ID)
+	if got, _ := sys.Storage.ChangeSets.Get(ctx, cs.ID); len(arts) != 1 || arts[0].Location != path || got.Patch != path {
+		t.Errorf("one artifact, named on the change set: %+v %+v", arts, got)
+	}
+
+	rep, err := sys.Service.RevertChange(ctx, cs.ID, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(rep.Restored, []string{"README.md", "src/cookie.go"}) || !slices.Equal(rep.Removed, []string{"NOTES.txt"}) {
+		t.Errorf("report %+v", rep)
+	}
+	for rel, content := range before {
+		data, err := os.ReadFile(filepath.Join(ws, filepath.FromSlash(rel)))
+		if err != nil || changes.HashOf(data) != changes.HashOf([]byte(content)) {
+			t.Errorf("%s is back byte for byte: %q %v", rel, data, err)
+		}
+	}
+	now, err := changes.Scan(ctx, ws, changes.ScanOptions{RespectGitignore: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diff := changes.Compare(pre, now); len(diff) != 0 {
+		t.Errorf("a fresh snapshot is the one before the turn: %+v", diff)
+	}
+	if e := wait(domain.EvtChangeReverted); e.Details["changeSet"] != string(cs.ID) || e.AgentID != domain.HumanAgentID {
+		t.Errorf("revert event %+v", e)
+	}
+	if got, _ := sys.Storage.ChangeSets.Get(ctx, cs.ID); got.State != domain.ChangeReverted {
+		t.Errorf("state %s", got.State)
+	}
+	msgs, _ := sys.Storage.Messages.ListByTask(ctx, task.ID)
+	told := false
+	for _, m := range msgs {
+		told = told || m.ToAgent == "opus" && strings.Contains(m.Content, "The human reverted "+string(cs.ID)+" (3 files)")
+	}
+	if !told {
+		t.Error("the author is told")
+	}
+}
+
+// TestChangesWithoutCapture: where nothing is captured, change sets can
+// still be listed, but a patch or a revert is refused, saying why.
+func TestChangesWithoutCapture(t *testing.T) {
+	s := &Service{storage: *storage.NewInMemory()}
+	ctx := context.Background()
+	if sets, err := s.ListChanges(ctx, "TASK-001"); err != nil || len(sets) != 0 {
+		t.Errorf("list: %v %v", sets, err)
+	}
+	if _, err := s.ChangePatch(ctx, "CS-001"); !errors.Is(err, errNoCapture) {
+		t.Errorf("patch: %v", err)
+	}
+	if _, _, err := s.ChangeDiff(ctx, "CS-001"); !errors.Is(err, errNoCapture) {
+		t.Errorf("diff: %v", err)
+	}
+	if _, err := s.RevertChange(ctx, "CS-001", true); !errors.Is(err, errNoCapture) {
+		t.Errorf("revert: %v", err)
+	}
+}
+
+// TestARevertThatStoppedIsAnnounced: a revert that stopped at a file
+// someone changed is an event naming the change set, the journal and the
+// file.
+func TestARevertThatStoppedIsAnnounced(t *testing.T) {
+	c := newChangeCapture(config.Default(), config.Workspace{Root: t.TempDir(), Writable: true}, storage.NewInMemory(),
+		nil, logging.NewDiscard())
+	defer c.close()
+	var got []domain.Event
+	c.publish = func(e domain.Event) { got = append(got, e) }
+	cs := &domain.ChangeSet{ID: "CS-004", TaskID: "TASK-001", AgentID: "codex"}
+	c.conflicted(cs, "REVERT-CS-004", &changes.StepConflict{Step: changes.JournalStep{Path: "a.go"}, Found: "missing"})
+	if len(got) != 1 || got[0].Type != domain.EvtChangeConflicted || got[0].TaskID != "TASK-001" ||
+		got[0].Details["path"] != "a.go" || got[0].Details["journal"] != "REVERT-CS-004" ||
+		!strings.Contains(got[0].Summary, "the revert of CS-004 stopped: a.go is not as expected: it is missing") {
+		t.Fatalf("events %+v", got)
 	}
 }

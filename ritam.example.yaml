@@ -297,8 +297,10 @@ review:
 # what changed between turns as one with no agent. The content of the files
 # changed is kept, compressed and each content once, in .ritam/blobs, so
 # that a change can be shown and undone; the last snapshot is kept in
-# .ritam/changes. Both are made at the first writing turn. keepBlobs is
-# checked but not applied yet: nothing removes kept content so far. A
+# .ritam/changes. Both are made at the first writing turn. :changes lists
+# a task's change sets, :diff CS-7 shows one as a patch (also written to
+# .ritam/artifacts/<task>/CS-007.patch) and :revert CS-7 undoes it. keepBlobs
+# is checked but not applied yet: nothing removes kept content so far. A
 # project's settings may make capture see or keep more, never less.
 changes:
   # Turning it off is for your global settings only.
@@ -317,6 +319,10 @@ changes:
   # is seen, by its hash, but cannot be shown or undone. A project may lower
   # this, not raise it.
   maxFileBytes: 4194304
+  # The most lines a file may have, old and new together, to be shown line
+  # by line in a change's patch; a longer one is shown as "large file
+  # changed" with its line counts. A project may lower this, not raise it.
+  maxDiffLines: 20000
   # One turn of an agent that may write runs at a time in this workspace,
   # so each change is told apart; the next waits for it. Off, writing turns
   # overlap and a change may be put down to either. A project may not turn
