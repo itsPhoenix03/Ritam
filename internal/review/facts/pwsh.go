@@ -782,7 +782,9 @@ func (p *psParser) setAlias(name, val string, dynamic bool) {
 	target := ""
 	if !dynamic {
 		target, _ = programName(val, PowerShell)
-		if a, ok := psAliases[target]; ok {
+		// The value is looked up as written: curl is Invoke-WebRequest,
+		// but curl.exe, or a path to it, runs that program.
+		if a, ok := psAliases[strings.ToLower(val)]; ok {
 			target = a
 		}
 	}

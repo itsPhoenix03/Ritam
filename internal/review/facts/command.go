@@ -277,15 +277,21 @@ func (b *builder) command(rc *rawCmd, st *sh, wrapped []string) []*Command {
 			c.Program, c.Dynamic = "", true
 		}
 	}
-	if st.dialect == PowerShell && !rc.dotnet && c.ProgramPath == "" {
-		if a, ok := st.aliases[c.Program]; ok {
+	// PowerShell looks an alias up by the name as written, case aside, and
+	// no built-in alias has an extension: curl.exe and sc.exe run those
+	// programs, not Invoke-WebRequest and Set-Content, and an alias set as
+	// x.exe is run by x.exe alone. A name only known at run time is looked
+	// up when it runs, so it matches no alias here.
+	if st.dialect == PowerShell && !rc.dotnet && !c.Dynamic && c.ProgramPath == "" {
+		named := strings.ToLower(pw.value)
+		if a, ok := st.aliases[named]; ok {
 			c.Program = a
 			// An alias to a value only known at run time names no program,
 			// as & $x names none.
 			if a == "" {
 				c.Indirect, c.Dynamic = true, true
 			}
-		} else if a, ok := psAliases[c.Program]; ok {
+		} else if a, ok := psAliases[named]; ok {
 			c.Program = a
 		}
 	}

