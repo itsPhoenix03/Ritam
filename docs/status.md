@@ -22,12 +22,12 @@ design. P2 and P3 are not in scope for now.
 
 ## Progress
 
-About 57% of the agreed scope is done by effort. Waves 0 to 2 of the
+About 58% of the agreed scope is done by effort. Waves 0 to 2 of the
 review fixes are done, apart from the steps that need a paid live run
 or a manual check by the owner (below). The design, which is most of
-what remains, has started: S-A1 to S-A4, S-B1 to S-B3, M0, M1, R-A1
-and R-B1 are on `dev`, and the next work packages are being built in
-their own worktrees.
+what remains, has started: S-A1 to S-A4, S-B1 to S-B3, S-B5, M0, M1,
+R-A1 and R-B1 are on `dev`, and the next work packages are being built
+in their own worktrees.
 
 | Part | State |
 |---|---|
@@ -36,7 +36,7 @@ their own worktrees.
 | Wave 2 (P1), lanes A to G | done |
 | Wave 2, lane H (review engine) | done |
 | Wave 2, lane I (TUI) | done; TUI-06 step 2 is P2 and waits on STO-17 |
-| Design, 48 work packages (12 L, 28 M, 7 S) | S-A1 to S-A4, S-B1 to S-B3, M0, M1, R-A1 and R-B1 done; S-B5, R-A2 and R-C1 in progress |
+| Design, 48 work packages (12 L, 28 M, 7 S) | S-A1 to S-A4, S-B1 to S-B3, S-B5, M0, M1, R-A1 and R-B1 done; R-A2, R-C1 and R-D1 in progress |
 
 ## Done: one commit per item, on `dev`
 
@@ -146,6 +146,7 @@ M0 and M1 were written as 5 and 6 and renumbered when merged.
 | 5fa6343 | M1 | Add short message ids and the re=, change= and refs= header keys |
 | dde285f | R-A1 | Check a change set's added lines for secrets through the review rules |
 | d4f97f4 | R-B1 | Limit what reviewers and observers send, and keep them read-only |
+| 01759ae | S-B5 | Finish the sandbox environment and stop agents sending planted secrets |
 
 ## Still to do in wave 2
 
@@ -251,6 +252,11 @@ on STO-17's incremental reads; P2 is not in the agreed scope.
       every type, but stays read-only;
     - there is no switch to turn role enforcement off. Setting an
       agent's role to IMPLEMENTER gives it the old behaviour.
+15. S-B5 chose these for planted secrets (`sandbox.honeytokens`):
+    - they are on by default, and a project may turn them on but not
+      off; the global setting is the switch for a false alarm;
+    - a planting that fails is left to S-B4, since `Plant` returns the
+      error and nothing plants yet.
 
 ## Live checks the owner runs (paid, `RITAM_LIVE=1`)
 
@@ -424,6 +430,28 @@ repository or a real project.
     `AllowWrites`, which no longer has any effect;
   - an agent that has a sandbox but may not write can still be listed
     as a builder (as before R-B1).
+- Planted secrets and the sandbox environment (S-B5):
+  - nothing calls `sandbox.BuildEnv` or plants the secrets until S-B4
+    runs commands in the sandbox. S-B4 must build each command's
+    environment with `sandbox.BuildEnv(os.Environ(), p, passthrough,
+    realHome)` (the `env.passthrough` key is S-B4's to add), plant with
+    `System.honey.Plant(task, p.HomeDir)` after `Prepare` (the pot is
+    nil when the setting is off), and on `ErrHoneytoken` from
+    `Turn.Issue` only refuse the command, since the task is already
+    paused;
+  - only an exact copy of a value is caught, so a value split up or
+    re-encoded (base64, URL escapes) gets through;
+  - with the network on, the npm and AWS tools would send the planted
+    files themselves. S-D4's proxy must search each request through
+    `ports.SecretScanner` and pause the task; `BuildEnv` drops the
+    proxy variables until then;
+  - the values live in memory only, so a task gets new ones after a
+    restart;
+  - the rules `content.honeytoken` and `path.honeytoken-file` stay
+    disabled, and an exact search decides instead: the rules are
+    compiled once for all tasks and would fire on reads. So CC-SECRET
+    finds no planted value, and R-A3 must check added lines through
+    the `ports.SecretScanner` seam.
 - Prompt metrics and short ids (M0 and M1):
   - a turn whose usage report never comes (Codex failing before
     `turn.completed`) keeps waiting for one, so the agent's next
