@@ -22,11 +22,11 @@ design. P2 and P3 are not in scope for now.
 
 ## Progress
 
-About 48% of the agreed scope is done by effort. Waves 0 to 2 of the
+About 51% of the agreed scope is done by effort. Waves 0 to 2 of the
 review fixes are done, apart from the steps that need a paid live run
 or a manual check by the owner (below). The design, which is most of
-what remains, has started: S-A1, S-A2, S-B1 and S-B3 are on `dev`, and
-the next work packages are being built in their own worktrees.
+what remains, has started: S-A1 to S-A4, S-B1 and S-B3 are on `dev`,
+and the next work packages are being built in their own worktrees.
 
 | Part | State |
 |---|---|
@@ -35,7 +35,7 @@ the next work packages are being built in their own worktrees.
 | Wave 2 (P1), lanes A to G | done |
 | Wave 2, lane H (review engine) | done |
 | Wave 2, lane I (TUI) | done; TUI-06 step 2 is P2 and waits on STO-17 |
-| Design, 48 work packages (12 L, 28 M, 7 S) | S-A1, S-A2, S-B1 and S-B3 done; S-A3 and S-A4, and M0 and M1, in progress |
+| Design, 48 work packages (12 L, 28 M, 7 S) | S-A1 to S-A4, S-B1 and S-B3 done; S-B2, and M0 and M1, in progress |
 
 ## Done: one commit per item, on `dev`
 
@@ -128,6 +128,8 @@ mutants, all killed after 1fd92e8 added the tests that were missing.
 
 Each body ends with `Design WP <id> (design/<doc> §x). I1-I17 checked.`
 and a `Verify:` line. The design is in the `design/design/` folder.
+Storage migrations are numbered by their place in the list: S-A3 took
+5, so the next work package that adds one takes 6.
 
 | Commit | WP | Title |
 |---|---|---|
@@ -135,6 +137,8 @@ and a `Verify:` line. The design is in the `design/design/` folder.
 | 304732c | S-A2 | Snapshot the workspace and compare snapshots for change capture |
 | ef072ff | S-B1 | Add the sandbox core: profiles, backends, the manager and its settings |
 | 7760ef0 | S-B3 | Add ritam sandbox exec and the tickets that bind commands to sandboxes |
+| 2434df2 | S-A3 | Record what each agent turn changes in the workspace as a change set |
+| 8142518 | S-A4 | Show a change set as a patch and revert it through a journal |
 
 ## Still to do in wave 2
 
@@ -209,6 +213,17 @@ on STO-17's incremental reads; P2 is not in the agreed scope.
 
     S-B2's low-integrity backend can be built either way. This decides
     what S-B4 runs inside it.
+11. Where the design was silent, S-A3 and S-A4 chose these. Say if any
+    should go the other way:
+    - a project may lower `changes.maxDiffLines` but not raise it;
+    - a revert that stops at a file someone changed since leaves the
+      change set "conflicted", and the steps it did not make stay in
+      `.ritam/journal/` for the human;
+    - changes found between turns are stored as an external change set
+      of the task whose writing turn found them;
+    - if recording what an interrupted turn changed fails at start, the
+      failure is logged and ritam starts anyway; the next writing turn
+      finds those changes as external.
 
 ## Live checks the owner runs (paid, `RITAM_LIVE=1`)
 
@@ -274,7 +289,12 @@ repository or a real project.
     close it);
   - a paused turn's late usage report can lose its message, in about
     2% of runs under stress, which needs its own fix;
-  - a reply can be counted twice in one refusal case (ORC-14).
+  - a reply can be counted twice in one refusal case (ORC-14);
+  - `TestAFollowUpIsNotCompletedWhileARetryIsDue` fails in 3 to 9 of
+    60 runs with one CPU (`-cpu 1`), on the same scale before and after
+    S-A3, and failed once in a full run while other builds ran. Its
+    follow-up completes without codex's reply to the retried turn,
+    which looks like the first gap above.
 - A put-back restores the guard's last-seen version, so another
   ritam's write under an agent's change is lost.
 - In a git worktree `.git` is a file, so the file guard watches nothing
@@ -313,6 +333,27 @@ repository or a real project.
   virus scanner checking each file on first open; with the files read
   once already it took 16 s. A rescan with nothing changed took 0.1 s,
   under the 1.5 s target.
+- Change capture (S-A3 and S-A4):
+  - `changes.keepBlobs` is checked but nothing removes old contents
+    yet, so the blob store only grows;
+  - an edit that keeps a file's size and modification time is not
+    recorded, because the scan reuses the last hash of such a file. An
+    agent that sets the time back could hide an edit from a gate that
+    reads change sets, so R-A1 and R-C3 must decide whether to hash
+    such files again;
+  - its state (`.ritam/changes`, `.ritam/journal`, `.ritam/blobs`) is
+    in the workspace, where agents can reach it. Each path is checked
+    before use, so a link cannot redirect it, but an agent can still
+    delete it;
+  - a revert journal that failed is kept for the human, but nothing
+    lists or clears such journals yet;
+  - the journal is saved every 50 steps (`journalEvery`), and no test
+    reverts more than 50 files;
+  - a file recorded with no permission bits (000) is restored as 0644;
+  - the mock agents never write files, so the offline team does not
+    exercise capture; its tests drive it directly;
+  - if an adapter stops just after a change set is stored, its
+    ChangeCaptured event can be lost; the change set itself is kept.
 
 ## Doc follow-ups
 
