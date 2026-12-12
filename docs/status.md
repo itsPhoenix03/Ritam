@@ -22,11 +22,12 @@ design. P2 and P3 are not in scope for now.
 
 ## Progress
 
-About 51% of the agreed scope is done by effort. Waves 0 to 2 of the
+About 55% of the agreed scope is done by effort. Waves 0 to 2 of the
 review fixes are done, apart from the steps that need a paid live run
 or a manual check by the owner (below). The design, which is most of
-what remains, has started: S-A1 to S-A4, S-B1 and S-B3 are on `dev`,
-and the next work packages are being built in their own worktrees.
+what remains, has started: S-A1 to S-A4, S-B1 to S-B3, M0 and M1 are
+on `dev`, and the next work packages are being built in their own
+worktrees.
 
 | Part | State |
 |---|---|
@@ -35,7 +36,7 @@ and the next work packages are being built in their own worktrees.
 | Wave 2 (P1), lanes A to G | done |
 | Wave 2, lane H (review engine) | done |
 | Wave 2, lane I (TUI) | done; TUI-06 step 2 is P2 and waits on STO-17 |
-| Design, 48 work packages (12 L, 28 M, 7 S) | S-A1 to S-A4, S-B1 and S-B3 done; S-B2, and M0 and M1, in progress |
+| Design, 48 work packages (12 L, 28 M, 7 S) | S-A1 to S-A4, S-B1 to S-B3, M0 and M1 done; R-A1 in progress |
 
 ## Done: one commit per item, on `dev`
 
@@ -129,7 +130,8 @@ mutants, all killed after 1fd92e8 added the tests that were missing.
 Each body ends with `Design WP <id> (design/<doc> §x). I1-I17 checked.`
 and a `Verify:` line. The design is in the `design/design/` folder.
 Storage migrations are numbered by their place in the list: S-A3 took
-5, so the next work package that adds one takes 6.
+5, M0 6 and M1 7, so the next work package that adds one takes 8.
+M0 and M1 were written as 5 and 6 and renumbered when merged.
 
 | Commit | WP | Title |
 |---|---|---|
@@ -139,6 +141,9 @@ Storage migrations are numbered by their place in the list: S-A3 took
 | 7760ef0 | S-B3 | Add ritam sandbox exec and the tickets that bind commands to sandboxes |
 | 2434df2 | S-A3 | Record what each agent turn changes in the workspace as a change set |
 | 8142518 | S-A4 | Show a change set as a patch and revert it through a journal |
+| af1db76 | S-B2 | Add the Windows low-integrity sandbox backend |
+| c5e8375 | M0 | Measure every turn's prompt, add ritam stats and a replay benchmark |
+| 5fa6343 | M1 | Add short message ids and the re=, change= and refs= header keys |
 
 ## Still to do in wave 2
 
@@ -211,8 +216,9 @@ on STO-17's incremental reads; P2 is not in the agreed scope.
     - the AppContainer backend (S-D1), likely to meet the same rule;
     - no Bash sandbox for Claude agents on native Windows, as today.
 
-    S-B2's low-integrity backend can be built either way. This decides
-    what S-B4 runs inside it.
+    S-B2's low-integrity backend is built (af1db76) and refuses any
+    MSYS2 program with "sandbox: bash cannot run at low integrity".
+    This decides what S-B4 runs inside it.
 11. Where the design was silent, S-A3 and S-A4 chose these. Say if any
     should go the other way:
     - a project may lower `changes.maxDiffLines` but not raise it;
@@ -224,6 +230,12 @@ on STO-17's incremental reads; P2 is not in the agreed scope.
     - if recording what an interrupted turn changed fails at start, the
       failure is logged and ritam starts anyway; the next writing turn
       finds those changes as external.
+12. S-B2 leaves `sandbox.windows.labelWorkspace` off by default. With
+    it off, a sandboxed command on Windows writes only its own folders,
+    not the workspace, until lanes (S-C) exist. With it on, the
+    workspace is labelled low integrity for the task: any other
+    low-integrity process on the machine could write it until the task
+    ends, and nothing new can be made at the workspace's top level.
 
 ## Live checks the owner runs (paid, `RITAM_LIVE=1`)
 
@@ -313,7 +325,7 @@ repository or a real project.
 - The Unix-only guard tests were only vetted locally, so CI must run
   them. CI's race step has `continue-on-error`; remove it after the
   first green run.
-- The sandbox so far (S-B1 and S-B3), for S-B4 to finish:
+- The sandbox so far (S-B1 to S-B3), for S-B4 to finish:
   - `ritam sandbox exec` prepares a sandbox for every command and never
     releases it, so its private temp and home folders stay behind until
     S-B4 releases them at task end;
@@ -321,10 +333,25 @@ repository or a real project.
     one, but the design's §14 lists no such key, so S-B4 adds it;
   - `sandbox.network.mode: proxy` is accepted, but the egress proxy
     comes with S-D4;
-  - exit codes 137 (a limit) and 130 (interrupted) are untested, since
-    no backend enforces limits yet;
+  - exit code 130 (interrupted) is untested; 137 (a limit) is tested
+    with `windows-lowil`'s memory limit;
   - `internal/proc`'s Linux and macOS code changed with S-B1 and was
-    only vetted here, so CI must run it.
+    only vetted here, so CI must run it;
+  - S-B4 must set `Profile.Workspace` and `LabelWorkspace`, prepare
+    the sandbox in ritam before it issues tickets or call
+    `sandbox.Cleanup(ws, task, isOver)` at task end, and call
+    `sandbox.Cleanup(ws, "", isOver)` at start-up once the database is
+    held;
+  - with `requireVerified` on (the default), `auto` does not choose
+    `windows-lowil` until its capabilities are verified on the
+    machine, which is S-B6's canary;
+  - two label sets for the same path from different tasks are refused,
+    so a task whose access level changes mid-run may fail to prepare;
+  - `ritam sandbox cleanup` keeps the folders of tasks the database
+    does not know. Run from a global launch, the shared workspace
+    folder could hold another project's records;
+  - Windows refuses a low-integrity process a junction to a folder it
+    cannot write.
 - The review server finds a hook call's turn by its token with a map
   lookup, which is not constant time. The new sandbox routes compare
   tokens in constant time; the hook path is unchanged.
@@ -354,6 +381,22 @@ repository or a real project.
     exercise capture; its tests drive it directly;
   - if an adapter stops just after a change set is stored, its
     ChangeCaptured event can be lost; the change set itself is kept.
+- Prompt metrics and short ids (M0 and M1):
+  - a turn whose usage report never comes (Codex failing before
+    `turn.completed`) keeps waiting for one, so the agent's next
+    report, prompt figures included, is billed to it;
+  - a turn that ends before the previous turn's usage report is read
+    is closed as idle and takes that report. `TestTurnMetricsStored`
+    gives its fake turns 30 ms because of it;
+  - for agents that report no usage, a message read after its turn was
+    closed as idle can leave the reply kind `no_reply` (as before M0);
+  - Codex reports no cache writes and no context figures;
+  - `change=` is checked for its form only. Change sets exist now, so
+    it could also be checked against them;
+  - M0's acceptance check against real prompts was not run: P-17 step 1
+    needs a machine with real task history, and P-09 has not run. The
+    context window is read from `modelUsage[*].contextWindow`, 0 when
+    the CLI does not report it.
 
 ## Doc follow-ups
 
