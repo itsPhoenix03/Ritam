@@ -558,11 +558,16 @@ internal/changes/         change capture: file contents kept once by hash (blob 
                           snapshots of the workspace and what changed between two,
                           the per-turn change monitor, a Myers line diff and unified
                           patches, and reverts through a journal
+internal/review/          the review of every tool call: the hook server, the facts of a call
+                          (review/facts), the rules that judge it (review/rules), and the
+                          tickets that bind a reviewed command to its sandbox
 internal/review/changecheck/  automated checks on a change set: the lines it added and
                           removed, and ritam's review rules run on them (not run yet)
 internal/backup/          database snapshots, restore and archives
 internal/layout/          app home, project folders, project registry, former-name migration
 internal/fsutil/          file locking and durable writes
+internal/proc/            the one launcher for every program ritam starts: arguments passed
+                          unchanged, and the whole process tree ended at its time limit or exit
 internal/brand/           the app's name and the names derived from it
 internal/proxy/           seam for the future local LLM proxy (not implemented)
 internal/app/             application service (ports.Service), team, wiring (wire.go)
