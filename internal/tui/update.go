@@ -218,32 +218,15 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(cmds...)
 
 	case taskDetailMsg:
-		if msg.taskID != m.currentTaskID {
-			// Stale response for a task we've since navigated away from.
+		m, again := m.detailDone(msg.seq)
+		return m.applyTaskDetail(msg), again
+
+	case detailDueMsg:
+		m.detailBusy = false
+		if m.currentTaskID == "" {
 			return m, nil
 		}
-		if msg.seq != 0 {
-			if msg.seq < m.detailShown {
-				// Overtaken by a newer reload already on screen.
-				return m, nil
-			}
-			m.detailShown = msg.seq
-		}
-		if msg.err != nil {
-			m.setError(msg.err)
-			return m, nil
-		}
-		_, wasPending := m.pendingDecision()
-		m.messages = msg.messages
-		m.events = msg.events
-		m.decisions = msg.decisions
-		m.backlog = msg.backlog
-		// A decision that starts waiting on the human is put in front of
-		// them: the run holds until they answer it.
-		if _, pending := m.pendingDecision(); pending && !wasPending {
-			m = m.inspectNow(inspectDecision)
-		}
-		return m, nil
+		return m.reloadDetail()
 
 	case taskCreatedMsg:
 		return m.taskCreated(msg)
@@ -284,7 +267,7 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		var cmds []tea.Cmd
 		if ev.TaskID == m.currentTaskID && m.currentTaskID != "" {
 			var detail tea.Cmd
-			m, detail = m.reloadDetail()
+			m, detail = m.reloadDetailSoon()
 			cmds = append(cmds, detail)
 		}
 		switch ev.Type {
@@ -324,6 +307,37 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 
 	return m, nil
+}
+
+// applyTaskDetail takes a loaded task in: its messages, events, decisions
+// and backlog.
+func (m Model) applyTaskDetail(msg taskDetailMsg) Model {
+	if msg.taskID != m.currentTaskID {
+		// Stale response for a task we've since navigated away from.
+		return m
+	}
+	if msg.seq != 0 {
+		if msg.seq < m.detailShown {
+			// Overtaken by a newer reload already on screen.
+			return m
+		}
+		m.detailShown = msg.seq
+	}
+	if msg.err != nil {
+		m.setError(msg.err)
+		return m
+	}
+	_, wasPending := m.pendingDecision()
+	m.messages = msg.messages
+	m.events = msg.events
+	m.decisions = msg.decisions
+	m.backlog = msg.backlog
+	// A decision that starts waiting on the human is put in front of
+	// them: the run holds until they answer it.
+	if _, pending := m.pendingDecision(); pending && !wasPending {
+		m = m.inspectNow(inspectDecision)
+	}
+	return m
 }
 
 // handleKey handles a key that noteKey has stamped. A question that the key

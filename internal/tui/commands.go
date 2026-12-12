@@ -227,6 +227,10 @@ type taskDetailMsg struct {
 	err     error
 }
 
+// detailDueMsg starts the load that events asked for while one was running
+// (Model.detailDone).
+type detailDueMsg struct{}
+
 // taskCreatedMsg carries the result of creating (and starting) a new task.
 // seq is the creation it answers (Model.createSeq), so the handler can tell
 // whether the human is still where that creation left them.

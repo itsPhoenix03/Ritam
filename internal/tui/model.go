@@ -239,6 +239,15 @@ type Model struct {
 	detailSeq   int
 	detailShown int
 
+	// Events load the task at most once at a time, since each load reads
+	// its whole history over the store's only connection (reloadDetailSoon).
+	// detailBusy is set while a load runs or one is due; detailStale notes
+	// that events came in since the running load started; detailInFlight is
+	// the number of the load those events wait for, 0 once it is back.
+	detailBusy     bool
+	detailStale    bool
+	detailInFlight int
+
 	messages  []*domain.Message
 	events    []domain.Event // events for the current task (task detail)
 	decisions []*domain.Decision

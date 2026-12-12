@@ -1,6 +1,8 @@
 package tui
 
 import (
+	"time"
+
 	tea "github.com/charmbracelet/bubbletea"
 
 	"ritam/internal/domain"
@@ -149,9 +151,46 @@ func (m Model) selectTaskID(id domain.TaskID) (Model, tea.Cmd) {
 
 // reloadDetail asks for the current task's messages, events and decisions,
 // numbering the request so an older answer cannot overwrite a newer one.
+// It loads at once: navigation and the results of the human's actions call
+// it. Events that come while this load runs wait for it (reloadDetailSoon).
 func (m Model) reloadDetail() (Model, tea.Cmd) {
 	m.detailSeq++
+	m.detailInFlight, m.detailBusy, m.detailStale = m.detailSeq, true, false
 	return m, loadTaskDetailCmd(m.ctx, m.svc, m.currentTaskID, m.detailSeq)
+}
+
+// reloadGap is the least time between a task load that events asked for and
+// the next one. A load reads the whole history over the store's only
+// connection, so loads back to back would keep the orchestrator's writes
+// waiting.
+const reloadGap = 100 * time.Millisecond
+
+// reloadDetailSoon is reloadDetail for events. While a load runs it only
+// notes that one more is needed, so a burst of events costs two loads, not
+// one per event.
+func (m Model) reloadDetailSoon() (Model, tea.Cmd) {
+	if m.detailBusy {
+		m.detailStale = true
+		return m, nil
+	}
+	return m.reloadDetail()
+}
+
+// detailDone runs for every taskDetailMsg, before it is applied. When the
+// load that events waited for is back and more events came meanwhile, it
+// schedules one more load, reloadGap later. Only the newest load ends the
+// wait: one asked for earlier may have read the store before the events
+// that came since.
+func (m Model) detailDone(seq int) (Model, tea.Cmd) {
+	if seq == 0 || seq != m.detailInFlight {
+		return m, nil
+	}
+	m.detailInFlight = 0
+	if !m.detailStale {
+		m.detailBusy = false
+		return m, nil
+	}
+	return m, tea.Tick(reloadGap, func(time.Time) tea.Msg { return detailDueMsg{} })
 }
 
 // moveAgentCursor moves the roster selection, clamped.
