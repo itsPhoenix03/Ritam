@@ -87,6 +87,11 @@ type ChangeSet struct {
 	// Version is the stored revision this copy was read at (see
 	// Task.Version); an update written from an older one is refused.
 	Version int64 `json:"-"`
+	// Findings are what the automated checks found in the change, in the
+	// order they are numbered. They are not part of Hash: they say what
+	// was found in the change, not what changed, so finding something
+	// never makes it a different change to whoever reviewed it.
+	Findings []ChangeFinding `json:"findings,omitempty"`
 }
 
 // Clone returns a deep copy of the change set.
@@ -96,6 +101,7 @@ func (c *ChangeSet) Clone() *ChangeSet {
 	}
 	cp := *c
 	cp.Files = slices.Clone(c.Files)
+	cp.Findings = slices.Clone(c.Findings)
 	return &cp
 }
 
@@ -200,4 +206,59 @@ type FileChange struct {
 	// Ignored is a file .gitignore ignores, on either side: its hash was
 	// taken but no content kept, so there is no diff.
 	Ignored bool `json:"ignored,omitempty"`
+}
+
+// Severity is how bad a finding is. The names are the review rules' own,
+// from least to most: none, info, suspicious, harmful, critical. The rules
+// keep theirs as numbers in their own package, which this one, at the
+// bottom of the layers, cannot import; and whoever acts on a finding (the
+// orchestrator) must be able to tell which is worse without it.
+type Severity string
+
+const (
+	SeverityNone Severity = "none"
+	// SeverityInfo is recorded and shown, nothing more.
+	SeverityInfo Severity = "info"
+	// SeveritySuspicious needs someone to look: a reviewer or the human.
+	SeveritySuspicious Severity = "suspicious"
+	// SeverityHarmful holds the change until the human waives it.
+	SeverityHarmful Severity = "harmful"
+	// SeverityCritical rejects the change and stops the task.
+	SeverityCritical Severity = "critical"
+)
+
+var severityRanks = map[Severity]int{SeverityNone: 0, SeverityInfo: 1, SeveritySuspicious: 2,
+	SeverityHarmful: 3, SeverityCritical: 4}
+
+// Rank orders severities, none lowest and critical highest. A severity this
+// build does not know ranks as critical: a damaged record, or one a newer
+// build wrote, must never pass for a finding of no weight.
+func (s Severity) Rank() int {
+	if r, ok := severityRanks[s]; ok {
+		return r
+	}
+	return severityRanks[SeverityCritical]
+}
+
+// ChangeFinding is one thing an automated check found in a change set.
+type ChangeFinding struct {
+	// ID is "F1", "F2" and so on, unique within the change set. The
+	// findings are numbered in order of path, line and check, so the same
+	// change always gives the same ids.
+	ID string `json:"id"`
+	// Check is the check that found it: "CC-SECRET".
+	Check    string   `json:"check"`
+	Severity Severity `json:"severity"`
+	// Path is the file, as the change set names it; "" for a finding about
+	// the change set as a whole.
+	Path string `json:"path"`
+	// Line is the line, counted from 1, of the new content the finding is
+	// about; 0 for one about the whole file.
+	Line    int    `json:"line,omitempty"`
+	Message string `json:"message"`
+	// Rule is the review rule that matched, when one did.
+	Rule string `json:"rule,omitempty"`
+	// Waived is the human's reason for letting the finding pass, once they
+	// have.
+	Waived string `json:"waived,omitempty"`
 }

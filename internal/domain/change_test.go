@@ -1,6 +1,8 @@
 package domain
 
 import (
+	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -91,5 +93,57 @@ func TestAChangeSetIsSummarisedByWhoChangedHowMuch(t *testing.T) {
 	cp.Files[0].Path = "changed"
 	if cs.Files[0].Path != "a" {
 		t.Error("a clone shares its files")
+	}
+}
+
+// TestAChangeSetsFindingsAreItsOwnAndApartFromItsHash: a clone has findings
+// of its own; the findings survive the JSON the change set is stored as;
+// and finding something does not change the hash, which names only what
+// changed.
+func TestAChangeSetsFindingsAreItsOwnAndApartFromItsHash(t *testing.T) {
+	files := []FileChange{{Path: "a.cfg", Op: FileAdded, NewHash: "sha256:1", NewMode: 0o644, Added: 1}}
+	cs := &ChangeSet{ID: "CS-001", Files: files, Hash: ChangeSetHash(files), State: ChangeChecked,
+		Findings: []ChangeFinding{
+			{ID: "F1", Check: "CC-SECRET", Severity: SeverityHarmful, Path: "a.cfg", Line: 1, Message: "m",
+				Rule: "content.api-tokens"},
+			{ID: "F2", Check: "CC-READ", Severity: SeverityHarmful, Path: "b.cfg", Message: "n", Waived: "known"},
+		}}
+	cp := cs.Clone()
+	cp.Findings[0].Waived = "by the clone"
+	if cs.Findings[0].Waived != "" {
+		t.Error("a clone shares its findings")
+	}
+	data, err := json.Marshal(cs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var back ChangeSet
+	if err := json.Unmarshal(data, &back); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(back.Findings, cs.Findings) {
+		t.Errorf("the findings did not survive JSON:\n got %+v\nwant %+v", back.Findings, cs.Findings)
+	}
+	if back.Hash != cs.Hash || ChangeSetHash(back.Files) != ChangeSetHash(files) {
+		t.Error("findings changed the hash")
+	}
+	if none, _ := json.Marshal(&ChangeSet{ID: "CS-002"}); strings.Contains(string(none), "findings") {
+		t.Errorf("a change set with no findings stores none: %s", none)
+	}
+}
+
+// TestSeveritiesRankLeastToMost: none, info, suspicious, harmful, critical,
+// and a severity this build does not know ranks as critical.
+func TestSeveritiesRankLeastToMost(t *testing.T) {
+	order := []Severity{SeverityNone, SeverityInfo, SeveritySuspicious, SeverityHarmful, SeverityCritical}
+	for i, s := range order {
+		if s.Rank() != i {
+			t.Errorf("%s ranks %d, want %d", s, s.Rank(), i)
+		}
+	}
+	for _, s := range []Severity{"", "bogus", "Critical"} {
+		if s.Rank() != SeverityCritical.Rank() {
+			t.Errorf("%q ranks %d, below critical", s, s.Rank())
+		}
 	}
 }

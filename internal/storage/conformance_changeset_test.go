@@ -2,6 +2,7 @@ package storage
 
 import (
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -171,6 +172,42 @@ func TestConformance_ATurnKeepsItsChangeSet(t *testing.T) {
 		list, _ := s.Turns.ListByTask(c, "T")
 		if len(list) != 1 || list[0].ChangeSet != "CS-007" {
 			t.Fatalf("the turn lost its change set: %+v", list)
+		}
+	})
+}
+
+// TestConformance_AChangeSetKeepsItsFindings: the findings of the checks,
+// stored with a versioned update, come back as they were, waived ones
+// included, with the hash unchanged; a copy read back does not share them
+// with the store.
+func TestConformance_AChangeSetKeepsItsFindings(t *testing.T) {
+	backends(t, func(t *testing.T, s *ports.Storage) {
+		c := ctx()
+		if err := s.ChangeSets.Create(c, sampleChangeSet("CS-001", "T", "codex")); err != nil {
+			t.Fatal(err)
+		}
+		cs, _ := s.ChangeSets.Get(c, "CS-001")
+		findings := []domain.ChangeFinding{
+			{ID: "F1", Check: "CC-SECRET", Severity: domain.SeverityHarmful, Path: "a.go", Line: 2,
+				Message: "Contains what looks like a live API token.", Rule: "content.api-tokens", Waived: "a test key"},
+			{ID: "F2", Check: "CC-READ", Severity: domain.SeverityHarmful, Path: "b/c.txt", Message: "Could not read it."},
+		}
+		cs.State, cs.Findings = domain.ChangeChecked, slices.Clone(findings)
+		if err := s.ChangeSets.Update(c, cs); err != nil {
+			t.Fatal(err)
+		}
+		cs.Findings[0].Waived = "changed after the write"
+		got, err := s.ChangeSets.Get(c, "CS-001")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(got.Findings, findings) || got.State != domain.ChangeChecked ||
+			got.Hash != sampleChangeSet("CS-001", "T", "codex").Hash {
+			t.Fatalf("the findings did not come back as stored: %+v", got)
+		}
+		got.Findings[1].Message = "mutated"
+		if again, _ := s.ChangeSets.Get(c, "CS-001"); again.Findings[1].Message != "Could not read it." {
+			t.Fatal("a returned change set shares its findings with the store")
 		}
 	})
 }
