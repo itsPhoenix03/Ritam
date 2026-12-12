@@ -167,13 +167,39 @@ line (tests, race, vet on Windows, Linux and macOS, mutants killed).
    `preferred` the way `off` is held in a project's verify commands, or
    to refuse to approve one whose sandbox is not `required`.
 
-## Needs approval: paid live CLI checks (`RITAM_LIVE=1`)
+## Live checks the owner runs (paid, `RITAM_LIVE=1`)
+
+The owner runs these by hand; agents never set `RITAM_LIVE=1`. Run them
+in Git Bash from the repository root, and send the output back so it can
+be recorded.
+
+```bash
+# Claude Code: every tool call goes through the hook, and a harmful call
+# is refused (haiku model, a few cents). On Windows this also shows
+# which shell Claude Code uses (APP-05).
+RITAM_LIVE=1 go test -count=1 -v -run TestLive ./internal/agents/claude/
+
+# Codex: the hook config is accepted (no account needed), and a real
+# turn goes through the hook (needs a Codex account). This is the Codex
+# hook check from APP-04.
+RITAM_LIVE=1 go test -count=1 -v -run TestLive ./internal/agents/codex/
+
+# Both CLIs stream activity before a task ends.
+RITAM_LIVE=1 go test -count=1 -v -run TestLiveStreamingActivity ./internal/app/
+```
+
+Still open:
 
 - AGT-04 step 5: pass Codex's `-c` values as TOML literal strings. It
-  needs a live Codex turn and resume. Until then a Codex behind an npm
-  shim fails closed.
-- APP-04: the Codex hook check.
-- APP-05: which shell Claude Code itself uses on Windows.
+  needs a live Codex turn and resume to confirm, so it is not built yet.
+  Until then a Codex behind an npm shim fails closed.
+
+The design's paid probes are P-01 to P-03 and P-06 to P-14. Their steps
+are in the design folder's `00-phase0-probes.md`, and each one says which
+work package it unblocks. Write each result into
+`docs/design/probe-results.md` using the template there, or send the
+output back to be recorded. Run them in a scratch folder, never in the
+repository or a real project.
 
 ## Known gaps that are not review items
 
