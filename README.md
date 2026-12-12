@@ -536,6 +536,7 @@ internal/agents/fake/     scripted fake agent that fails like the real CLIs (tes
 internal/knowledge/       shared-knowledge store
 internal/decisions/       decision lifecycle (propose, accept, reject, supersede)
 internal/storage/         SQLite (sqlite*.go) and in-memory (memory*.go) repositories
+internal/changes/         change capture: file contents kept once by hash (blob store)
 internal/backup/          database snapshots, restore and archives
 internal/layout/          app home, project folders, project registry, former-name migration
 internal/fsutil/          file locking and durable writes
