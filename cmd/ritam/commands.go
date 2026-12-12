@@ -45,6 +45,7 @@ func commandUsage() string {
 		"",
 		"Run by the agent CLIs, not by people:",
 		"  " + n + " hook pretool               check a tool call before it runs (the call on stdin)",
+		"  " + n + " sandbox exec --ticket <id> run a reviewed command in its sandbox, once",
 	}, "\n")
 }
 

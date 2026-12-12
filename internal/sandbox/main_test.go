@@ -31,6 +31,10 @@ func fakeShell(command string) int {
 		fmt.Println(rest)
 	case "printf":
 		fmt.Print(rest)
+	case "repeat":
+		count, text, _ := strings.Cut(rest, " ")
+		n, _ := strconv.Atoi(count)
+		fmt.Print(strings.Repeat(text, n))
 	case "stderr":
 		fmt.Fprint(os.Stderr, rest)
 	case "env":

@@ -25,6 +25,7 @@ import (
 	"ritam/internal/logging"
 	"ritam/internal/ports"
 	"ritam/internal/review"
+	"ritam/internal/sandbox"
 	"ritam/internal/tui"
 )
 
@@ -35,6 +36,12 @@ func main() {
 	// own exit code, 2 being what blocks a call.
 	if len(os.Args) > 1 && os.Args[1] == "hook" {
 		os.Exit(review.RunHook(os.Args[2:], os.Stdin, os.Stdout, os.Stderr, os.Getenv))
+	}
+	// A rewritten shell call runs `ritam sandbox exec` in place of the
+	// agent's command, once per command, so it too reads no settings and
+	// opens no log, and its exit code is the command's.
+	if len(os.Args) > 2 && os.Args[1] == "sandbox" && os.Args[2] == "exec" {
+		os.Exit(sandbox.ExecMain(os.Args[3:], os.Stdin, os.Stdout, os.Stderr, os.Getenv))
 	}
 	if ok, err := runCommand(os.Args[1:], os.Stdout); ok {
 		if err != nil {

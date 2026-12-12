@@ -152,6 +152,13 @@ const (
 	// says why. Details: agent, backend, need (the capabilities missing,
 	// joined by ", "), ticket (when a command was refused).
 	EvtSandboxUnavailable EventType = "SandboxUnavailable"
+	// EvtSandboxCommand records how a command an agent ran in ritam's
+	// sandbox ended, as its wrapper reported it. The summary says who ran
+	// what, the exit code, how long it took and the backend. Details:
+	// ticket, toolUseId, exit, killed (why ritam ended it: timeout, cancel,
+	// limit:<what>; absent when it ended by itself), durationMs, backend,
+	// stdoutBytes, stderrBytes.
+	EvtSandboxCommand EventType = "SandboxCommand"
 )
 
 // Event is one entry in a task's chronological log. Events are append-only.

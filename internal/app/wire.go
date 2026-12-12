@@ -773,8 +773,8 @@ func startReview(log *logging.Logger) (*review.Server, error) {
 
 // recordToolCalls puts what the review server sees into the tasks' events:
 // every tool call an agent's CLI was about to make, the first failure of
-// each of the human's hooks in a task, and every turn whose calls did not
-// all go through the hook.
+// each of the human's hooks in a task, every turn whose calls did not all
+// go through the hook, and how each sandboxed command ended.
 func recordToolCalls(r *review.Server, orch *orchestrator.Orchestrator, log *logging.Logger) {
 	var mu sync.Mutex
 	told := map[string]bool{} // task|hook
@@ -792,6 +792,11 @@ func recordToolCalls(r *review.Server, orch *orchestrator.Orchestrator, log *log
 			log.ForAgent(c.Agent).Warn("a hook of the human's failed on a tool call", "task", string(c.Task),
 				"hook", f.Hook, "reason", f.Reason, "refused", f.Refused)
 			orch.Events.Publish(context.Background(), hookFailedEvent(c, f))
+		}
+	}
+	r.OnSandboxReport = func(scope ports.TurnScope, t review.Ticket) {
+		for _, e := range sandboxEvents(scope, t) {
+			orch.Events.Publish(context.Background(), e)
 		}
 	}
 	r.OnTurnEnd = func(rep review.Report) {

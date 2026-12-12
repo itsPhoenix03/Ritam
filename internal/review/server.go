@@ -40,6 +40,9 @@ type Server struct {
 
 	mu    sync.Mutex
 	turns map[string]*Turn // by token
+	// ended are the latest turns that ended with tickets issued, so a
+	// ticket redeemed late is told its turn is over.
+	ended []*Turn
 
 	// OnCall is told about every call the hook reports, as it is answered.
 	// It runs while the CLI waits, so it must be quick. Set it before the
@@ -54,6 +57,10 @@ type Server struct {
 	// Native are the human's own hooks to run natively in each CLI, beside
 	// ritam's (review.cliHooks). Set it before the first turn begins.
 	Native map[domain.AgentKind]map[string][]any
+	// OnSandboxReport is told how each sandboxed command ended, as its
+	// wrapper reported it, with the ticket and the turn it belongs to. Set
+	// it before the first turn begins.
+	OnSandboxReport func(scope ports.TurnScope, t Ticket)
 }
 
 // Start listens on a free port of 127.0.0.1 and serves the hook. program is
@@ -75,6 +82,7 @@ func Start(program string, log *logging.Logger) (*Server, error) {
 	s.base = "http://" + s.host
 	mux := http.NewServeMux()
 	mux.HandleFunc(hookPath, s.handleHook)
+	mux.HandleFunc(sandboxPath, s.handleSandbox)
 	s.srv = &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
 	go func() {
 		if err := s.srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -252,6 +260,8 @@ type Turn struct {
 	seen  map[string]bool // tool_use ids the hook reported
 	calls int
 	ended bool
+	// tickets are the turn's rewritten calls, by ticket id.
+	tickets map[string]*Ticket
 }
 
 // Env implements ports.HookTurn.
@@ -312,6 +322,7 @@ func (t *Turn) End(reported ports.ToolCalls) {
 		}
 	}
 	t.mu.Unlock()
+	t.s.rememberEnded(t)
 
 	if t.s.OnTurnEnd != nil {
 		t.s.OnTurnEnd(rep)

@@ -140,12 +140,16 @@ func (m Model) streamTail(limit int) (rows []streamRow, total int) {
 // already merged in above; showing both would double-report every exchange and
 // make a two-turn conversation look like four. Tool calls are dropped for the
 // same reason: the agent's activity already shows each tool as it starts, and
-// the events tab keeps the record of every call with what it ran.
+// the events tab keeps the record of every call with what it ran. A
+// sandboxed command's end is left there too, unless ritam stopped it: a
+// timeout or a limit is news, an ordinary exit is not.
 func streamShowsEvent(e domain.Event) bool {
 	switch e.Type {
 	case domain.EvtAgentActivity, domain.EvtAgentMessageSent, domain.EvtAgentMessageReceived,
 		domain.EvtToolCall:
 		return false
+	case domain.EvtSandboxCommand:
+		return e.Details["killed"] != ""
 	}
 	return true
 }
