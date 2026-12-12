@@ -191,6 +191,22 @@ on STO-17's incremental reads; P2 is not in the agreed scope.
    `maxFileBytes`, turn `respectGitignore` on, add exclude globs, turn
    `serializeWriters` off or shorten `keepBlobs`. It may lengthen
    `keepBlobs`. Say if any of these should go the other way.
+10. P-04 (in `docs/design/probe-results.md`) found that no MSYS2
+    program runs at low integrity: Git Bash, and `ls`, `grep` and `cat`
+    from Git for Windows, are refused a named object as they start.
+    Native programs (Go, Node, npm, Python, `git.exe`) run fine. Claude
+    Code's Bash tool on native Windows uses Git Bash, so S-B2 and S-B4
+    need another way to run a rewritten Bash call's command inside the
+    sandbox. Options:
+    - native builds of the shell and tools, such as busybox-w32, which
+      is a new download;
+    - ritam interpreting the command with `mvdan.cc/sh`, which still
+      needs native `ls`, `grep` and so on;
+    - the AppContainer backend (S-D1), likely to meet the same rule;
+    - no Bash sandbox for Claude agents on native Windows, as today.
+
+    S-B2's low-integrity backend can be built either way. This decides
+    what S-B4 runs inside it.
 
 ## Live checks the owner runs (paid, `RITAM_LIVE=1`)
 
