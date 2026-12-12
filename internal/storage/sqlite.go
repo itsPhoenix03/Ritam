@@ -361,6 +361,23 @@ var migrations = []string{
 	CREATE INDEX changesets_task ON changesets(task_id, seq);
 	ALTER TABLE turns ADD COLUMN change_set TEXT NOT NULL DEFAULT '';
 	`,
+
+	// 6: what each turn's prompt was made of and how full the session was,
+	// so the prompt and delivery optimisations can be measured. The prompt's
+	// mode (new, resumed or rebuilt session) is kept because the measures
+	// that matter are per resumed turn.
+	`
+	ALTER TABLE turns ADD COLUMN cache_write_tokens INTEGER NOT NULL DEFAULT 0;
+	ALTER TABLE turns ADD COLUMN prompt_mode        TEXT    NOT NULL DEFAULT '';
+	ALTER TABLE turns ADD COLUMN prompt_bytes       INTEGER NOT NULL DEFAULT 0;
+	ALTER TABLE turns ADD COLUMN prompt_system      INTEGER NOT NULL DEFAULT 0;
+	ALTER TABLE turns ADD COLUMN prompt_sections    TEXT    NOT NULL DEFAULT '{}';
+	ALTER TABLE turns ADD COLUMN brief_version      TEXT    NOT NULL DEFAULT '';
+	ALTER TABLE turns ADD COLUMN context_tokens     INTEGER NOT NULL DEFAULT 0;
+	ALTER TABLE turns ADD COLUMN context_window     INTEGER NOT NULL DEFAULT 0;
+	ALTER TABLE turns ADD COLUMN wake               INTEGER NOT NULL DEFAULT 1;  -- 0 = started only for passive deliveries
+	ALTER TABLE turns ADD COLUMN reply_kind         TEXT    NOT NULL DEFAULT ''; -- message, no_reply, malformed, failed
+	`,
 }
 
 func (s *SQLite) migrate(ctx context.Context) error {

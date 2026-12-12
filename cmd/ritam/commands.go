@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -15,8 +16,10 @@ import (
 
 	"ritam/internal/app"
 	"ritam/internal/backup"
+	"ritam/internal/bench"
 	"ritam/internal/brand"
 	"ritam/internal/config"
+	"ritam/internal/domain"
 	"ritam/internal/layout"
 	"ritam/internal/sandbox"
 	"ritam/internal/storage"
@@ -45,6 +48,8 @@ func commandUsage() string {
 		"  " + n + " config check               show the settings in force and where each came from",
 		"  " + n + " sandbox status             show each sandbox backend: available, its claims, what was verified",
 		"  " + n + " sandbox cleanup [-task id] undo what sandboxes left behind: their labels, the folders of finished tasks",
+		"  " + n + " stats [-task <id>] [-since <date>] [-json]",
+		"                                  what the agents' turns carried and cost, and the KPIs",
 		"",
 		"Run by the agent CLIs, not by people:",
 		"  " + n + " hook pretool               check a tool call before it runs (the call on stdin)",
@@ -72,6 +77,8 @@ func runCommand(args []string, out io.Writer) (bool, error) {
 		return true, cmdConfig(args[1:], out)
 	case "sandbox":
 		return true, cmdSandbox(args[1:], out)
+	case "stats":
+		return true, cmdStats(args[1:], out)
 	}
 	return false, nil
 }
@@ -533,6 +540,65 @@ func sandboxNotes(goos string, s config.SandboxConfig) []string {
 			sandbox.BackendLowIL, sandbox.BackendAppContainer)}
 	}
 	return nil
+}
+
+// cmdStats prints what the agents' turns were made of and what they cost,
+// per agent and per task, then the communication KPIs. It reads the
+// database, so like the other data commands it needs ritam closed.
+func cmdStats(args []string, out io.Writer) error {
+	var task, since string
+	var asJSON bool
+	_, cfgPath, err := commandFlags("stats", args, func(fs *flag.FlagSet) {
+		fs.StringVar(&task, "task", "", "only this task")
+		fs.StringVar(&since, "since", "", "only turns started on or after this date (2006-01-02) or time (RFC 3339)")
+		fs.BoolVar(&asJSON, "json", false, "print the report as JSON")
+	})
+	if err != nil {
+		return err
+	}
+	f := bench.Filter{Task: domain.TaskID(task)}
+	if since != "" {
+		if f.Since, err = parseSince(since); err != nil {
+			return err
+		}
+	}
+	cfg, pl, err := prepare(cfgPath)
+	if err != nil {
+		return err
+	}
+	printNotices(out, pl.notices)
+	// Opening a database that is not there would create an empty one.
+	if !fileExists(cfg.Storage.Path) {
+		fmt.Fprintln(out, "no tasks recorded in this project yet")
+		return nil
+	}
+	db, err := openDatabase(cfg)
+	if err != nil {
+		return closeOrchFirst(err)
+	}
+	defer db.Close()
+	records, err := bench.Load(context.Background(), *db.Storage(), f)
+	if err != nil {
+		return err
+	}
+	report := bench.Summarize(records)
+	if asJSON {
+		enc := json.NewEncoder(out)
+		enc.SetIndent("", "  ")
+		return enc.Encode(report)
+	}
+	return report.WriteText(out)
+}
+
+// parseSince reads -since: a date, taken as local midnight, or a time.
+func parseSince(s string) (time.Time, error) {
+	if t, err := time.ParseInLocation(time.DateOnly, s, time.Local); err == nil {
+		return t, nil
+	}
+	if t, err := time.Parse(time.RFC3339, s); err == nil {
+		return t, nil
+	}
+	return time.Time{}, fmt.Errorf("-since %q: give a date (2006-01-02) or a time (RFC 3339)", s)
 }
 
 // openDatabase opens the project's database the way ritam itself does,

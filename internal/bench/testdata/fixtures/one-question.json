@@ -1,0 +1,28 @@
+{
+  "name": "one-question",
+  "about": "Made up for the benchmark. The authority asks one question of a read-only agent and decides on the answer: three turns.",
+  "title": "Find where logout clears the session cookie",
+  "description": "Logged-out users keep an authenticated session cookie.\nFind where logout clears it and why the browser keeps it. Do not change any file.",
+  "authority": "opus",
+  "agents": [
+    {
+      "id": "opus",
+      "kind": "claude-code",
+      "model": "opus",
+      "writes": true,
+      "replies": [
+        "@@ORCH type=QUESTION to=sonnet\nWhere does logout clear the session cookie? Give the file and line, and the path the cookie is cleared with.",
+        "@@ORCH type=FINAL_DECISION to=*\nLogout clears the session cookie in auth/logout.go:41 with Path=/api, but login sets it with Path=/ (auth/login.go:58), so the browser keeps the cookie. The fix is to clear it with Path=/."
+      ]
+    },
+    {
+      "id": "sonnet",
+      "kind": "claude-code",
+      "model": "sonnet",
+      "writes": false,
+      "replies": [
+        "@@ORCH type=ANSWER to=opus\nauth/logout.go:41 clears the cookie with Path=/api. Login sets it in auth/login.go:58 with Path=/, so the clearing cookie never matches the one the browser holds."
+      ]
+    }
+  ]
+}

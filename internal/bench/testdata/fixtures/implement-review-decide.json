@@ -1,0 +1,40 @@
+{
+  "name": "implement-review-decide",
+  "about": "Made up for the benchmark. The authority has a change implemented, reviewed and touched up, then decides: seven turns over three agents.",
+  "title": "Fix the logout cookie bug",
+  "description": "Logged-out users keep an authenticated session cookie.\nReproduce it, find the cause, fix it and add a regression test.\nThe fix must not change the login flow.",
+  "authority": "opus",
+  "agents": [
+    {
+      "id": "opus",
+      "kind": "claude-code",
+      "model": "opus",
+      "writes": true,
+      "replies": [
+        "@@ORCH type=IMPLEMENT to=codex\nIn auth/logout.go, clear the session cookie with Path=/ instead of Path=/api, and add a regression test in auth/logout_test.go that logs in, logs out and checks the cookie is expired.",
+        "@@ORCH type=DELEGATE to=sonnet\nReview the change in auth/logout.go and auth/logout_test.go. Check that the login flow is unchanged and that the test fails without the fix.",
+        "@@ORCH type=REQUEST_CHANGE to=codex\nRename the test to TestLogoutExpiresTheSessionCookie, as sonnet suggests, and run the auth tests again.",
+        "@@ORCH type=FINAL_DECISION to=*\nAccepted: logout now clears the session cookie with Path=/, matching login, and TestLogoutExpiresTheSessionCookie guards it. The login flow is unchanged."
+      ]
+    },
+    {
+      "id": "codex",
+      "kind": "codex",
+      "model": "gpt-5-codex",
+      "writes": true,
+      "replies": [
+        "@@ORCH type=IMPLEMENTATION_RESULT to=opus\nChanged auth/logout.go:41 to clear the cookie with Path=/. Added TestLogoutExpiresSessionCookie in auth/logout_test.go. go test ./auth passes, 14 tests.",
+        "@@ORCH type=IMPLEMENTATION_RESULT to=opus\nRenamed the test to TestLogoutExpiresTheSessionCookie. go test ./auth passes, 14 tests."
+      ]
+    },
+    {
+      "id": "sonnet",
+      "kind": "claude-code",
+      "model": "sonnet",
+      "writes": false,
+      "replies": [
+        "@@ORCH type=REVIEW to=opus verdict=approve\nThe fix is right: the clearing cookie now matches the one set at login, with the same name and Path=/. The login flow is untouched. The new test asserts MaxAge<0 on the Path=/ cookie, so it fails on the old code. One nit: the test name could say which cookie."
+      ]
+    }
+  ]
+}

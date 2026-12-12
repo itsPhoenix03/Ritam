@@ -48,6 +48,87 @@ func (d Dialect) key(k string) string {
 	return k
 }
 
+// The sections a prompt is made of, as ports.PromptStats counts its bytes.
+// They are what the prompt optimisations are judged by: which parts each
+// turn repeats, and which it needs.
+const (
+	SectionOpening     = "opening"      // the line the prompt opens with
+	SectionIdentity    = "identity"     // the agent's id and role
+	SectionTask        = "task"         // the task statement
+	SectionAddress     = "address"      // the ids the agent may address
+	SectionFraming     = "framing"      // how the lines framing a message are read
+	SectionKnowledge   = "knowledge"    // project knowledge the orchestrator found
+	SectionRecap       = "recap"        // the task so far, for a new session
+	SectionIncoming    = "incoming"     // what arrived this turn, and its notes
+	SectionBoard       = "board"        // the team status and its rule
+	SectionRules       = "rules"        // how the agent works with the others
+	SectionWriteRules  = "write_rules"  // what a write-enabled agent may do
+	SectionReplyFormat = "reply_format" // how to write the reply
+	SectionTypeGuide   = "type_guide"   // the types the agent may send
+	SectionExample     = "example"      // a reply the agent could send as it is
+
+	// Sections the later prompt changes add; nothing renders them yet.
+	SectionBriefUpdate  = "brief_update"
+	SectionStateRefresh = "state_refresh"
+	SectionFYI          = "fyi"
+)
+
+// promptBuilder writes a prompt and records where each section starts, so
+// the prompt's bytes can be counted by section.
+type promptBuilder struct {
+	b     strings.Builder
+	marks []promptMark
+}
+
+type promptMark struct {
+	name string
+	at   int
+}
+
+// section records that the section name starts at what is written next. A
+// name may come back later in the prompt; its parts are counted together.
+func (p *promptBuilder) section(name string) {
+	p.marks = append(p.marks, promptMark{name: name, at: p.b.Len()})
+}
+
+// promptPiece is the text of one section, as it is sent.
+type promptPiece struct{ name, text string }
+
+// pieces are the prompt's text, split where its sections start, each piece
+// sanitized on its own (SanitizePrompt). Text written before the first mark
+// is the opening's; an empty section has no piece.
+func (p *promptBuilder) pieces() []promptPiece {
+	s := p.b.String()
+	var out []promptPiece
+	add := func(name string, from, to int) {
+		if to > from {
+			out = append(out, promptPiece{name: name, text: SanitizePrompt(s[from:to])})
+		}
+	}
+	from, name := 0, SectionOpening
+	for _, m := range p.marks {
+		add(name, from, m.at)
+		from, name = m.at, m.name
+	}
+	add(name, from, len(s))
+	return out
+}
+
+// finish returns the prompt and what it is made of. The prompt is its
+// sections, each sanitized, put together, so the sections add up to what is
+// sent whatever the sanitizing removed.
+func (p *promptBuilder) finish(mode string) (string, ports.PromptStats) {
+	var out strings.Builder
+	stats := ports.PromptStats{Mode: mode, Sections: map[string]int{}}
+	for _, pc := range p.pieces() {
+		out.WriteString(pc.text)
+		stats.Sections[pc.name] += len(pc.text)
+	}
+	s := out.String()
+	stats.Total = len(s)
+	return s, stats
+}
+
 // RecapKey is the message metadata key carrying a transcript of the task so
 // far. The orchestrator attaches it to every delivery; adapters use it only
 // when an agent is starting (or restarting) a session and has no memory of
@@ -99,13 +180,27 @@ func WriteFollowUpNote(b *strings.Builder, t *domain.Task, m domain.Message) {
 // session, or rebuilding one it lost. rules is the agent's WriteRules,
 // "" for a read-only agent.
 func RenderBrief(t *domain.Task, m domain.Message, d Dialect, rules string) string {
-	var b strings.Builder
+	s, _ := RenderBriefStats(t, m, d, rules)
+	return s
+}
+
+// RenderBriefStats is RenderBrief, with what the prompt is made of.
+func RenderBriefStats(t *domain.Task, m domain.Message, d Dialect, rules string) (string, ports.PromptStats) {
+	return briefBuilder(t, m, d, rules).finish(ports.PromptBrief)
+}
+
+// briefBuilder writes the full brief, its sections marked.
+func briefBuilder(t *domain.Task, m domain.Message, d Dialect, rules string) *promptBuilder {
+	p := &promptBuilder{}
+	b := &p.b
 	self := m.ToAgent
 	authority := isAuthority(t, self)
 
+	p.section(SectionOpening)
 	b.WriteString("You are a coding agent in a multi-agent deliberation. An orchestrator routes every\n")
 	b.WriteString("message; you never talk to another agent directly.\n\n")
-	fmt.Fprintf(&b, "YOUR AGENT ID: %s\n", self)
+	p.section(SectionIdentity)
+	fmt.Fprintf(b, "YOUR AGENT ID: %s\n", self)
 	if authority {
 		b.WriteString("YOUR ROLE: AUTHORITY. You hold final decision-making responsibility for this task.\n")
 		b.WriteString("Decide what investigation is needed, delegate it, weigh the answers, challenge\n")
@@ -113,84 +208,106 @@ func RenderBrief(t *domain.Task, m domain.Message, d Dialect, rules string) stri
 		b.WriteString("supports one. Authority is responsibility, not correctness: change your position\n")
 		b.WriteString("when the evidence warrants it.\n")
 	} else {
-		fmt.Fprintf(&b, "YOUR ROLE: SUPPORTING AGENT. The authority for this task is %s.\n", authorityOf(t))
+		fmt.Fprintf(b, "YOUR ROLE: SUPPORTING AGENT. The authority for this task is %s.\n", authorityOf(t))
 		b.WriteString("You may investigate, propose, implement, review and CHALLENGE the authority.\n")
 		b.WriteString("Disagreement is recorded, not suppressed, but back it with evidence.\n")
 		b.WriteString("You may NOT issue FINAL_DECISION; the orchestrator rejects it.\n")
 	}
 
 	if t != nil {
-		fmt.Fprintf(&b, "\nTASK %s: %s\n", t.ID, t.Title)
+		p.section(SectionTask)
+		fmt.Fprintf(b, "\nTASK %s: %s\n", t.ID, t.Title)
 		if desc := strings.TrimSpace(t.Description); desc != "" {
 			b.WriteString(desc)
 			b.WriteString("\n")
 		}
+		p.section(SectionAddress)
 		b.WriteString("\nAGENTS YOU MAY ADDRESS (use these exact ids):\n")
-		for _, p := range addressable(t, self) {
+		for _, a := range addressable(t, self) {
 			note := ""
-			if p == t.AuthorityAgent {
+			if a == t.AuthorityAgent {
 				note = "  (authority)"
 			}
-			fmt.Fprintf(&b, "  - %s%s\n", p, note)
+			fmt.Fprintf(b, "  - %s%s\n", a, note)
 		}
 		b.WriteString("  - human  (the operator)\n")
 		b.WriteString("  - *  (everyone: " + broadcastRule + ")\n")
 	}
 
-	writeKnowledge(&b, m)
+	p.section(SectionKnowledge)
+	writeKnowledge(b, m)
 	// An agent starting (or restarting) its session has no memory of the task
 	// so far; the orchestrator's transcript fills that gap.
-	WriteRecap(&b, m)
-	WriteIncoming(&b, t, m)
-	writeRuleSection(&b, authority, d, rules)
-	writeReplyFormat(&b, t, self, d)
+	p.section(SectionRecap)
+	WriteRecap(b, m)
+	writeIncoming(p, t, m)
+	writeRuleSection(p, authority, d, rules)
+	writeReplyFormat(p, t, self, d)
 
-	// Task titles and agent-supplied content are free text; see SanitizePrompt.
-	return SanitizePrompt(b.String())
+	// Task titles and agent-supplied content are free text; finish sanitizes
+	// them (SanitizePrompt).
+	return p
 }
 
 // RenderTurn builds the prompt for a resumed session: the standing brief
 // around the incoming message. rules is the agent's WriteRules, "" for a
 // read-only agent.
 func RenderTurn(t *domain.Task, m domain.Message, d Dialect, rules string) string {
-	var b strings.Builder
+	s, _ := RenderTurnStats(t, m, d, rules)
+	return s
+}
+
+// RenderTurnStats is RenderTurn, with what the prompt is made of.
+func RenderTurnStats(t *domain.Task, m domain.Message, d Dialect, rules string) (string, ports.PromptStats) {
+	return turnBuilder(t, m, d, rules).finish(ports.PromptTurn)
+}
+
+// turnBuilder writes the standing brief of a resumed turn, its sections
+// marked.
+func turnBuilder(t *domain.Task, m domain.Message, d Dialect, rules string) *promptBuilder {
+	p := &promptBuilder{}
+	b := &p.b
 	self := m.ToAgent
 	authority := isAuthority(t, self)
 
+	p.section(SectionOpening)
 	b.WriteString("[orchestrator] This continues your session in the multi-agent deliberation.\n")
+	p.section(SectionIdentity)
 	if authority {
-		fmt.Fprintf(&b, "You are %s, the AUTHORITY: you issue the FINAL_DECISION.\n", self)
+		fmt.Fprintf(b, "You are %s, the AUTHORITY: you issue the FINAL_DECISION.\n", self)
 	} else {
-		fmt.Fprintf(&b, "You are %s, a SUPPORTING AGENT: the authority is %s, and you may not issue FINAL_DECISION.\n",
+		fmt.Fprintf(b, "You are %s, a SUPPORTING AGENT: the authority is %s, and you may not issue FINAL_DECISION.\n",
 			self, authorityOf(t))
 	}
 
 	if t != nil {
 		// The task statement, every turn: after compaction it may be all the
 		// agent has left of what the work is for.
-		fmt.Fprintf(&b, "Task %s: %s\n", t.ID, t.Title)
+		p.section(SectionTask)
+		fmt.Fprintf(b, "Task %s: %s\n", t.ID, t.Title)
 		if s := taskSummary(t.Description); s != "" {
 			b.WriteString(s)
 			b.WriteString("\n")
 		}
+		p.section(SectionAddress)
 		ids := []string{}
-		for _, p := range addressable(t, self) {
-			id := string(p)
-			if p == t.AuthorityAgent {
+		for _, a := range addressable(t, self) {
+			id := string(a)
+			if a == t.AuthorityAgent {
 				id += " (authority)"
 			}
 			ids = append(ids, id)
 		}
 		ids = append(ids, "human", "* (everyone: "+broadcastRule+")")
-		fmt.Fprintf(&b, "You may address: %s\n", strings.Join(ids, ", "))
+		fmt.Fprintf(b, "You may address: %s\n", strings.Join(ids, ", "))
 	}
 
-	writeKnowledge(&b, m)
-	WriteIncoming(&b, t, m)
-	writeRuleSection(&b, authority, d, rules)
-	writeReplyFormat(&b, t, self, d)
-
-	return SanitizePrompt(b.String())
+	p.section(SectionKnowledge)
+	writeKnowledge(b, m)
+	writeIncoming(p, t, m)
+	writeRuleSection(p, authority, d, rules)
+	writeReplyFormat(p, t, self, d)
+	return p
 }
 
 // broadcastRule goes with every offer of `*`: a broadcast wakes every agent,
@@ -266,7 +383,9 @@ func writeKnowledge(b *strings.Builder, m domain.Message) {
 
 // writeRuleSection writes how the agent works with the others, then what it may do
 // to the project: read-only, or the write rules it was granted.
-func writeRuleSection(b *strings.Builder, authority bool, d Dialect, rules string) {
+func writeRuleSection(p *promptBuilder, authority bool, d Dialect, rules string) {
+	b := &p.b
+	p.section(SectionRules)
 	b.WriteString("\nRULES:\n")
 	WriteRoleGuide(b, authority, d)
 	if rules == "" {
@@ -276,6 +395,7 @@ func writeRuleSection(b *strings.Builder, authority bool, d Dialect, rules strin
 		b.WriteString("  A write-enabled agent will make it.\n")
 		return
 	}
+	p.section(SectionWriteRules)
 	b.WriteString("- You have write access to the project folder, under these WRITE RULES:\n")
 	b.WriteString(rules)
 }
@@ -317,8 +437,10 @@ func WriteRoleGuide(b *strings.Builder, authority bool, d Dialect) {
 // block, Codex's reply file its last message. Claude was told its reply "MUST
 // begin with" the header, so a header written before a tool call was lost
 // with everything after it; both now say the same thing.
-func writeReplyFormat(b *strings.Builder, t *domain.Task, self domain.AgentID, d Dialect) {
+func writeReplyFormat(p *promptBuilder, t *domain.Task, self domain.AgentID, d Dialect) {
+	b := &p.b
 	authority := isAuthority(t, self)
+	p.section(SectionReplyFormat)
 	b.WriteString("\nREPLY FORMAT (mandatory):\n")
 	b.WriteString("Do all your work first. Then write one final message that starts with the header line\n")
 	fmt.Fprintf(b, "  %s\n", d.Header("<TYPE>", "<agent id>"))
@@ -327,7 +449,9 @@ func writeReplyFormat(b *strings.Builder, t *domain.Task, self domain.AgentID, d
 	fmt.Fprintf(b, "If nothing is asked of you and you have nothing new, reply with exactly %s.\n", NoReply)
 	b.WriteString("Do not send thanks or acknowledgements.\n")
 	b.WriteString("Types you may send:\n")
+	p.section(SectionTypeGuide)
 	WriteTypeGuide(b, authority)
+	p.section(SectionExample)
 	typ, to, body := example(t, self)
 	b.WriteString("Example for this task:\n")
 	fmt.Fprintf(b, "  %s\n  %s\n", d.Header(string(typ), string(to)), body)

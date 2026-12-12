@@ -2,14 +2,21 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"ritam/internal/backup"
+	"ritam/internal/bench"
 	"ritam/internal/brand"
 	"ritam/internal/config"
+	"ritam/internal/domain"
+	"ritam/internal/ports"
+	"ritam/internal/storage"
 )
 
 // writeGlobal writes the global settings file in the app home.
@@ -129,5 +136,88 @@ func TestRealAgentsFromTheSettingsGetTheIdleFloorWithoutTheFlag(t *testing.T) {
 	}
 	if chooseAgents(cfg, true, true) == nil {
 		t.Error("-real and -mock together are an error")
+	}
+}
+
+// TestStatsCommandOutput: `stats` reads the project's database and prints
+// each agent's turns and prompt sizes by section, each task, and the KPIs;
+// -json prints the same report as JSON, and -task and -since narrow it.
+func TestStatsCommandOutput(t *testing.T) {
+	inProject(t)
+	var out bytes.Buffer
+	if ok, err := runCommand([]string{"stats"}, &out); !ok || err != nil || !strings.Contains(out.String(), "no tasks recorded") {
+		t.Fatalf("stats with no database: %v %v %q", ok, err, out.String())
+	}
+
+	cfg, _, err := prepare("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(cfg.Storage.Path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	db, err := storage.OpenSQLite(cfg.Storage.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := db.Storage()
+	ctx := context.Background()
+	start := time.Date(2026, 12, 1, 10, 0, 0, 0, time.Local)
+	for i, id := range []domain.TaskID{"TASK-001", "TASK-002"} {
+		if err := st.Tasks.Create(ctx, &domain.Task{ID: id, Title: "Made-up task " + string(id),
+			AuthorityAgent: "opus", Participants: []domain.AgentID{"opus"}}); err != nil {
+			t.Fatal(err)
+		}
+		at := start.AddDate(0, 0, i)
+		end := at.Add(90 * time.Second)
+		if err := st.Turns.Create(ctx, &domain.Turn{ID: domain.TurnID("TURN-" + string(id)), TaskID: id, AgentID: "opus",
+			StartedAt: at, EndedAt: &end, Outcome: domain.TurnCompleted, ReplyKind: domain.ReplyMessage,
+			CostUSD: 0.25, CacheReadTokens: 1000, PromptMode: ports.PromptTurn, PromptBytes: 1200 + 100*i,
+			PromptSections: map[string]int{"rules": 900, "incoming": 300 + 100*i}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	out.Reset()
+	if _, err := runCommand([]string{"stats"}, &out); err != nil {
+		t.Fatalf("stats: %v", err)
+	}
+	t.Logf("\n%s", out.String())
+	for _, want := range []string{"AGENTS", "MEAN PROMPT BYTES PER TURN, BY SECTION", "rules", "incoming",
+		"TASK-001", "TASK-002", "1m30s", "KPIS (2 tasks, 2 turns)", "K1", "K6"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("stats must print %q:\n%s", want, out.String())
+		}
+	}
+
+	out.Reset()
+	if _, err := runCommand([]string{"stats", "-json", "-task", "TASK-002"}, &out); err != nil {
+		t.Fatalf("stats -json: %v", err)
+	}
+	var report bench.Report
+	if err := json.Unmarshal(out.Bytes(), &report); err != nil {
+		t.Fatalf("stats -json is not JSON: %v\n%s", err, out.String())
+	}
+	if len(report.Tasks) != 1 || report.Tasks[0].Task != "TASK-002" || report.KPIs.MedianResumedPromptBytes != 1300 ||
+		len(report.Agents) != 1 || report.Agents[0].MeanSectionBytes["incoming"] != 400 {
+		t.Errorf("stats -json -task TASK-002 = %s", out.String())
+	}
+
+	out.Reset()
+	if _, err := runCommand([]string{"stats", "-json", "-since", "2026-12-02"}, &out); err != nil {
+		t.Fatalf("stats -since: %v", err)
+	}
+	report = bench.Report{}
+	if err := json.Unmarshal(out.Bytes(), &report); err != nil || len(report.Tasks) != 1 || report.Tasks[0].Task != "TASK-002" {
+		t.Errorf("stats -since 2026-12-02 keeps only the second day: %v %s", err, out.String())
+	}
+
+	for _, bad := range [][]string{{"stats", "-since", "yesterday"}, {"stats", "-task", "TASK-404"}} {
+		if _, err := runCommand(bad, &out); err == nil {
+			t.Errorf("%v is an error", bad)
+		}
 	}
 }

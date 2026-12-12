@@ -13,6 +13,16 @@ import (
 // status. Every prompt renderer uses it, so a combined delivery and the
 // team board read the same whether the agent's session is new or resumed.
 func WriteIncoming(b *strings.Builder, t *domain.Task, m domain.Message) {
+	var p promptBuilder
+	writeIncoming(&p, t, m)
+	b.WriteString(p.b.String())
+}
+
+// writeIncoming is WriteIncoming, marking its sections: the incoming
+// messages, the framing rule within them, and the team board after them.
+func writeIncoming(p *promptBuilder, t *domain.Task, m domain.Message) {
+	b := &p.b
+	p.section(SectionIncoming)
 	if n := m.Metadata[ports.BatchMetadataKey]; n != "" {
 		WriteFollowUpNote(b, t, m)
 		fmt.Fprintf(b, "\n--- %s NEW MESSAGES SINCE YOUR LAST TURN (oldest first) ---\n", n)
@@ -21,14 +31,19 @@ func WriteIncoming(b *strings.Builder, t *domain.Task, m domain.Message) {
 		if m.Metadata[ports.BatchHumanMetadataKey] != "" {
 			b.WriteString("Messages marked [HUMAN] are from the human operator: answer those first (to=human).\n")
 		}
+		p.section(SectionFraming)
 		b.WriteString(framingRule)
+		p.section(SectionIncoming)
 		b.WriteString("\n")
 		b.WriteString(m.Content) // combined by the orchestrator, each message quoted
 		b.WriteString("\n--- END ---\n")
 	} else {
 		WriteThreadNote(b, m)
 		WriteFollowUpNote(b, t, m)
-		b.WriteString("\n" + framingRule)
+		b.WriteString("\n")
+		p.section(SectionFraming)
+		b.WriteString(framingRule)
+		p.section(SectionIncoming)
 		if domain.FromOrchestrator(&m) {
 			// Shown as "INCOMING ERROR FROM human", a notice about an agent's
 			// own unreadable reply had it apologising to the human.
@@ -39,6 +54,7 @@ func WriteIncoming(b *strings.Builder, t *domain.Task, m domain.Message) {
 		b.WriteString(ports.QuoteFraming(m.Content))
 		b.WriteString("\n--- END ---\n")
 	}
+	p.section(SectionBoard)
 	WriteTeamStatus(b, t, m)
 }
 

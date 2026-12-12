@@ -367,7 +367,7 @@ func (a *ClaudeCodeAdapter) invoke(ctx context.Context, t *domain.Task, m domain
 	}
 
 	sess, resuming := a.openSession(t)
-	res, streamed, streamErr, err := a.runTurn(ctx, t, m, sess, resuming)
+	res, streamed, prompt, streamErr, err := a.runTurn(ctx, t, m, sess, resuming)
 	failure := turnFailure(res, err)
 
 	if resuming && failure != nil && failure.Kind == domain.FailureSessionMissing {
@@ -379,7 +379,7 @@ func (a *ClaudeCodeAdapter) invoke(ctx context.Context, t *domain.Task, m domain
 		a.activity.Emit(ports.ActivityStatus, "previous session lost; re-briefing in a new one")
 		sess.Replace(core.NewSessionUUID(), core.SessionRebuilt)
 		a.saveSession(sess)
-		res, streamed, streamErr, err = a.runTurn(ctx, t, m, sess, false)
+		res, streamed, prompt, streamErr, err = a.runTurn(ctx, t, m, sess, false)
 		failure = turnFailure(res, err)
 	}
 	// The runner has waited for the CLI's processes and the file guard has
@@ -400,13 +400,16 @@ func (a *ClaudeCodeAdapter) invoke(ctx context.Context, t *domain.Task, m domain
 	if res != nil {
 		if u := parseUsage(res.Stdout); u != nil {
 			u.CostUSD = sess.CostSince(u.CostUSD)
+			u.Prompt = &prompt
 			a.saveSession(sess)
 			usage = u
 		} else {
 			// Killed before the result: its tokens, cost unknown. The
 			// session's running cost is left as it was, so the next turn's
 			// result is not charged twice.
-			usage = partialUsage(res.Stdout)
+			if usage = partialUsage(res.Stdout); usage != nil {
+				usage.Prompt = &prompt
+			}
 		}
 	}
 	if usage == nil && changeSet != "" {
@@ -524,7 +527,7 @@ func (a *ClaudeCodeAdapter) openSession(t *domain.Task) (core.Session, bool) {
 
 // runTurn sends one message in sess: the full brief when the session is new,
 // the short standing brief when it is being resumed.
-func (a *ClaudeCodeAdapter) runTurn(ctx context.Context, t *domain.Task, m domain.Message, sess core.Session, resuming bool) (*core.OneShotResult, string, error, error) {
+func (a *ClaudeCodeAdapter) runTurn(ctx context.Context, t *domain.Task, m domain.Message, sess core.Session, resuming bool) (*core.OneShotResult, string, ports.PromptStats, error, error) {
 	// The turn's start for the review is taken before the grant is read, so
 	// a narrowing of the access between the two still reaches this turn.
 	began := time.Now()
@@ -535,10 +538,7 @@ func (a *ClaudeCodeAdapter) runTurn(ctx context.Context, t *domain.Task, m domai
 	if a.cfg.AllowWrites {
 		rules = core.WriteRules(core.ResolveWorkingDir(a.cfg.WorkingDir), g)
 	}
-	prompt := renderPrompt(t, m, rules)
-	if resuming {
-		prompt = renderTurn(t, m, rules)
-	}
+	prompt, stats := renderFor(t, m, rules, resuming, sess.State == core.SessionRebuilt)
 	args := append(a.buildArgsFor(g), a.sessionArgs(t, sess, resuming)...)
 	args = append(args, budgetArgs(t, m)...)
 
@@ -595,7 +595,7 @@ func (a *ClaudeCodeAdapter) runTurn(ctx context.Context, t *domain.Task, m domai
 		}
 		hook.End(reported)
 	}
-	return res, streamed, streamErr, err
+	return res, streamed, stats, streamErr, err
 }
 
 // sessionArgs selects the session: --session-id to create it on the first

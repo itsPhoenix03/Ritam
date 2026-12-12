@@ -3,6 +3,7 @@ package claude
 import (
 	"ritam/internal/agents/core"
 	"ritam/internal/domain"
+	"ritam/internal/ports"
 )
 
 // The reply header the orchestrator asks Claude Code to emit. It is our
@@ -17,6 +18,10 @@ var dialect = core.Dialect{
 	ReadOnly: "You are READ-ONLY: you can read, grep and glob files, but you cannot edit anything or run shell commands.",
 }
 
+// PromptDialect is the dialect Claude's prompts are written in, for what renders
+// them outside the adapter: the replay benchmark measures them.
+func PromptDialect() core.Dialect { return dialect }
+
 // renderPrompt is the full brief passed to `claude -p` for a new session: the
 // agent's role and authority, the task, exactly which ids it may address, any
 // shared knowledge the orchestrator retrieved, the rules and the reply
@@ -28,6 +33,20 @@ func renderPrompt(t *domain.Task, m domain.Message, writeRules string) string {
 // renderTurn is the standing brief for a resumed session.
 func renderTurn(t *domain.Task, m domain.Message, writeRules string) string {
 	return core.RenderTurn(t, m, dialect, writeRules)
+}
+
+// renderFor is the prompt a turn sends, with what it is made of: the
+// standing brief when the session is resumed, else the full brief, for a new
+// session or one rebuilt after the CLI lost it.
+func renderFor(t *domain.Task, m domain.Message, writeRules string, resuming, rebuilt bool) (string, ports.PromptStats) {
+	if resuming {
+		return core.RenderTurnStats(t, m, dialect, writeRules)
+	}
+	s, st := core.RenderBriefStats(t, m, dialect, writeRules)
+	if rebuilt {
+		st.Mode = ports.PromptRebuilt
+	}
+	return s, st
 }
 
 // parseOutput parses the reply header format described in renderPrompt back

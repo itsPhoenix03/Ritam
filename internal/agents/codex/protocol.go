@@ -3,6 +3,7 @@ package codex
 import (
 	"ritam/internal/agents/core"
 	"ritam/internal/domain"
+	"ritam/internal/ports"
 )
 
 // headerMarker is the reply header the orchestrator asks Codex to emit.
@@ -22,6 +23,10 @@ var dialect = core.Dialect{
 		"anything or make network calls.",
 }
 
+// PromptDialect is the dialect Codex's prompts are written in, for what renders
+// them outside the adapter: the replay benchmark measures them.
+func PromptDialect() core.Dialect { return dialect }
+
 // renderPrompt is the full brief passed to `codex exec` for a new thread: the
 // agent's role and authority, the task, the exact ids it may address, any
 // shared knowledge the orchestrator retrieved, the rules and the reply
@@ -33,6 +38,21 @@ func renderPrompt(t *domain.Task, m domain.Message, writeRules string) string {
 // renderTurn is the standing brief for a resumed thread.
 func renderTurn(t *domain.Task, m domain.Message, writeRules string) string {
 	return core.RenderTurn(t, m, dialect, writeRules)
+}
+
+// renderFor is the prompt a turn sends, with what it is made of: the
+// standing brief when the thread is resumed, else the full brief, for a new
+// thread or one that replaces a thread Codex lost or that was made outside
+// the workspace.
+func renderFor(t *domain.Task, m domain.Message, writeRules string, resuming, rebuilt bool) (string, ports.PromptStats) {
+	if resuming {
+		return core.RenderTurnStats(t, m, dialect, writeRules)
+	}
+	s, st := core.RenderBriefStats(t, m, dialect, writeRules)
+	if rebuilt {
+		st.Mode = ports.PromptRebuilt
+	}
+	return s, st
 }
 
 // parseOutput parses the `##CODEX` reply header format back into protocol

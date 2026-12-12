@@ -1,6 +1,7 @@
 package domain
 
 import (
+	"maps"
 	"slices"
 	"time"
 )
@@ -32,6 +33,31 @@ type Turn struct {
 	// ChangeSet is what the turn changed in the workspace, "" when it
 	// changed nothing or could not (a read-only turn).
 	ChangeSet ChangeSetID
+	// CacheWriteTokens is the part of InputTokens written to the prompt
+	// cache.
+	CacheWriteTokens int64
+
+	// What the turn's prompt was made of, as its adapter reported it with
+	// its usage: how it was rendered (a ports.Prompt* mode), its bytes on
+	// stdin, its bytes as a system prompt, its bytes by section, and the
+	// version of the standing instructions it carried. They are recorded so
+	// that changes to the prompts and the deliveries are measured, not
+	// guessed; all are empty when no prompt was reported.
+	PromptMode     string
+	PromptBytes    int
+	PromptSystem   int
+	PromptSections map[string]int
+	BriefVersion   string
+	// ContextTokens is how full the session's context was at the turn's
+	// last model call, and ContextWindow the model's context size, 0 when
+	// the CLI did not report it.
+	ContextTokens int64
+	ContextWindow int64
+	// Passive marks a turn started only for messages that asked nothing of
+	// the agent. Every turn wakes its agent for now, so it is never set yet.
+	Passive bool
+	// ReplyKind is what the turn's reply amounted to, once it has ended.
+	ReplyKind ReplyKind
 }
 
 // Clone returns a deep copy of the turn.
@@ -45,8 +71,31 @@ func (t *Turn) Clone() *Turn {
 		at := *t.EndedAt
 		cp.EndedAt = &at
 	}
+	cp.PromptSections = maps.Clone(t.PromptSections)
 	return &cp
 }
+
+// ReplyKind is what an agent turn's reply amounted to. It is what tells a
+// turn that moved the work on from one the agent was woken for and had
+// nothing to say in, or one whose reply could not be used.
+type ReplyKind string
+
+const (
+	// ReplyUnknown is a turn still running, or a record that no turn handed
+	// over could take (a usage report with no turn to bill).
+	ReplyUnknown ReplyKind = ""
+	// ReplyMessage is a turn at least one of whose messages was routed.
+	ReplyMessage ReplyKind = "message"
+	// ReplyNone is a turn that ended without saying anything: NO_REPLY, or
+	// an empty reply.
+	ReplyNone ReplyKind = "no_reply"
+	// ReplyMalformed is a turn whose reply could not be read, or every one
+	// of whose messages was refused. The orchestrator counts both against
+	// the same limit before it gives up on an agent, so they are one kind.
+	ReplyMalformed ReplyKind = "malformed"
+	// ReplyFailed is a turn that failed, or was killed, before it replied.
+	ReplyFailed ReplyKind = "failed"
+)
 
 // TurnOutcome is how an agent turn ended.
 type TurnOutcome string

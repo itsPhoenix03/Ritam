@@ -271,7 +271,53 @@ type Usage struct {
 	// ChangeSet is what the turn changed in the workspace, as the change
 	// monitor stored it; "" when it changed nothing.
 	ChangeSet domain.ChangeSetID
+	// CacheWriteTokens is the part of InputTokens that was written to the
+	// prompt cache, broken out so what a turn adds to the session's history
+	// can be told from what it reads afresh.
+	CacheWriteTokens int64
+	// ContextTokens is how full the session's context was at the turn's
+	// last model call: that call's input, cache writes and cache reads. The
+	// turn's totals cannot say it, since every call of a turn re-reads the
+	// history.
+	ContextTokens int64
+	// ContextWindow is the context size the CLI reported for the model, 0
+	// when it reported none.
+	ContextWindow int64
+	// Prompt is what the turn's prompt was made of, nil when the adapter
+	// rendered none.
+	Prompt *PromptStats
 }
+
+// PromptStats is what one turn's prompt was made of: how many bytes went to
+// the CLI and which part of the prompt each came from. It is recorded with
+// the turn so that changes to the prompts and the deliveries can be measured
+// rather than guessed.
+type PromptStats struct {
+	// Mode is how the prompt was rendered: PromptBrief, PromptTurn or
+	// PromptRebuilt.
+	Mode string `json:"mode"`
+	// Total is the bytes sent on stdin.
+	Total int `json:"total"`
+	// Sections are the bytes of each part of the prompt, by section name
+	// (core's Section* names); they add up to Total.
+	Sections map[string]int `json:"sections"`
+	// System is the bytes passed as a system prompt, 0 when none was.
+	System int `json:"system"`
+	// BriefVersion names the standing instructions the prompt was rendered
+	// with, "" while they are sent in full every turn.
+	BriefVersion string `json:"briefVersion"`
+}
+
+// The ways a prompt is rendered.
+const (
+	// PromptBrief opens a new session with the full brief.
+	PromptBrief = "brief"
+	// PromptTurn continues a session the CLI resumed.
+	PromptTurn = "turn"
+	// PromptRebuilt opens a session that replaces one the CLI lost, with the
+	// full brief.
+	PromptRebuilt = "rebuilt"
+)
 
 // ActivityKind classifies a chunk of live agent output.
 type ActivityKind string

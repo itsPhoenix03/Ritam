@@ -3,6 +3,7 @@ package orchestrator
 import (
 	"context"
 	"fmt"
+	"maps"
 	"sort"
 	"strings"
 	"sync"
@@ -701,6 +702,9 @@ type turnRec struct {
 	// replied is set once a message of the agent's was taken from this
 	// turn: it was answered, whatever happens to the rest of it.
 	replied bool
+	// routed is set once a message of this turn's was routed: one refused
+	// does not set it.
+	routed bool
 	// refused is set once a refused message of this turn's has been counted
 	// against the agent: a reply is one reply however many of its messages
 	// were refused.
@@ -728,6 +732,7 @@ func (o *Orchestrator) turnReplied(id domain.TaskID, agent domain.AgentID) *turn
 	ib.tmu.Lock()
 	defer ib.tmu.Unlock()
 	if last := ib.last[agent]; last != nil && last.pending {
+		last.replied = true
 		return last // a late message of the turn already seen to end
 	}
 	if q := ib.open[agent]; len(q) > 0 {
@@ -735,6 +740,46 @@ func (o *Orchestrator) turnReplied(id domain.TaskID, agent domain.AgentID) *turn
 		return q[0]
 	}
 	return nil
+}
+
+// turnRouted notes that a message of rec's was routed. A turn already
+// recorded as ended, with no usage report to come that would record it
+// again, is recorded again now: its reply kind changed.
+func (o *Orchestrator) turnRouted(ctx context.Context, id domain.TaskID, rec *turnRec) {
+	ib := o.inbox(id)
+	if ib == nil || rec == nil {
+		return
+	}
+	ib.tmu.Lock()
+	defer ib.tmu.Unlock()
+	if rec.routed {
+		return
+	}
+	rec.routed = true
+	if rec.EndedAt != nil && !rec.pending {
+		o.saveTurn(ctx, rec, false)
+	}
+}
+
+// replyKind is what rec's reply amounted to, from what is known of it so
+// far. A refused reply is counted as malformed: the agent replied, nothing it
+// said could be used, and the orchestrator gives up on an agent after the
+// same number of either in a row.
+func replyKind(rec *turnRec) domain.ReplyKind {
+	switch {
+	case rec.delivered == nil || rec.Outcome == domain.TurnRunning:
+		// A record no hand-over made, or a turn not yet ended.
+		return domain.ReplyUnknown
+	case rec.routed:
+		return domain.ReplyMessage
+	case rec.replied:
+		return domain.ReplyMalformed
+	case rec.Outcome == domain.TurnFailed && rec.FailureKind == domain.FailureMalformed:
+		return domain.ReplyMalformed
+	case rec.Outcome == domain.TurnCompleted:
+		return domain.ReplyNone
+	}
+	return domain.ReplyFailed
 }
 
 // firstRefusal reports whether rec, the turn a refused message came from,
@@ -751,6 +796,7 @@ func (o *Orchestrator) saveTurn(ctx context.Context, rec *turnRec, create bool) 
 	if o.storage.Turns == nil {
 		return
 	}
+	rec.ReplyKind = replyKind(rec)
 	var err error
 	if create {
 		err = o.storage.Turns.Create(ctx, &rec.Turn)
@@ -973,12 +1019,26 @@ func (ib *taskInbox) popOpenUnlessPending(agent domain.AgentID) *turnRec {
 	return ib.popOpen(agent)
 }
 
+// addTurnUsage bills u to rec. Tokens and cost add up; how full the context
+// was, and what the prompt was made of, are each one reading, so a report
+// that has one replaces what an earlier report said.
 func addTurnUsage(rec *turnRec, u ports.Usage) {
 	rec.billed = true
 	rec.InputTokens += u.InputTokens
 	rec.OutputTokens += u.OutputTokens
 	rec.CacheReadTokens += u.CacheReadTokens
+	rec.CacheWriteTokens += u.CacheWriteTokens
 	rec.CostUSD += u.CostUSD
+	if u.ContextTokens > 0 {
+		rec.ContextTokens = u.ContextTokens
+	}
+	if u.ContextWindow > 0 {
+		rec.ContextWindow = u.ContextWindow
+	}
+	if p := u.Prompt; p != nil {
+		rec.PromptMode, rec.PromptBytes, rec.PromptSystem = p.Mode, p.Total, p.System
+		rec.PromptSections, rec.BriefVersion = maps.Clone(p.Sections), p.BriefVersion
+	}
 }
 
 // turnFailure takes a failed turn of agent's: the one already taken as done

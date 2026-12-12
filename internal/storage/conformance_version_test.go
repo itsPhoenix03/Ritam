@@ -154,3 +154,43 @@ func TestSQLiteKeepsTaskVersionsAcrossARestart(t *testing.T) {
 		t.Fatalf("version after reopen = %d, want 2", got.Version)
 	}
 }
+
+// TestSQLiteUpgradesTurnsRecordedBeforePromptMetrics: a turn recorded by a
+// build that kept no prompt metrics reads back with none, as a turn that
+// woke its agent, its reply kind unknown.
+func TestSQLiteUpgradesTurnsRecordedBeforePromptMetrics(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "ritam.db")
+	raw, err := sql.Open("sqlite", "file:"+filepath.ToSlash(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range migrations[:4] {
+		if _, err := raw.Exec(m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := raw.Exec(`PRAGMA user_version = 4`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`INSERT INTO turns(id, task_id, agent_id, messages, started_at, ended_at, outcome, failure_kind,
+		cost_usd, input_tokens, output_tokens, cache_read_tokens) VALUES
+		('TURN-1', 'T', 'codex', '["M1"]', '2026-12-01T10:00:00Z', '2026-12-01T10:01:00Z', 'completed', '', 0.1, 10, 2, 300)`); err != nil {
+		t.Fatal(err)
+	}
+	_ = raw.Close()
+
+	db, err := OpenSQLite(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	list, err := db.Storage().Turns.ListByTask(ctx(), "T")
+	if err != nil || len(list) != 1 {
+		t.Fatalf("%v %+v", err, list)
+	}
+	got := list[0]
+	if got.InputTokens != 10 || got.CacheReadTokens != 300 || got.PromptBytes != 0 || got.PromptMode != "" ||
+		got.PromptSections != nil || got.Passive || got.ReplyKind != domain.ReplyUnknown || got.ContextWindow != 0 {
+		t.Fatalf("an old turn after the upgrade: %+v", got)
+	}
+}

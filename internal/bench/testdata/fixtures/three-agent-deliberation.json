@@ -1,0 +1,40 @@
+{
+  "name": "three-agent-deliberation",
+  "about": "Made up for the benchmark. A design question argued by three agents with broadcasts: a proposal to everyone, an answer to everyone, a challenge held while the authority waits on a question, a turn woken for nothing, and two messages delivered in one turn.",
+  "title": "Choose how to store order-book price levels",
+  "description": "The order book in test/ keeps its price levels in a sorted vector.\nDecide whether to keep it, move to std::map, or use a flat array indexed by tick.\nNo code yet: a decision with reasons.",
+  "authority": "opus",
+  "agents": [
+    {
+      "id": "opus",
+      "kind": "claude-code",
+      "model": "opus",
+      "writes": false,
+      "replies": [
+        "@@ORCH type=PROPOSAL to=*\nProposal: keep the sorted vector but reserve its capacity, since most activity is near the top of the book. Each of you: argue for the structure you prefer, with evidence from the code.",
+        "@@ORCH type=QUESTION to=codex\nHow wide is the price band in practice? Check the instrument configs in test/config.",
+        "@@ORCH type=FINAL_DECISION to=*\nDecision: use a flat array indexed by tick for instruments whose band is at most 4,096 ticks, and keep the sorted vector, with the insert allocation fixed, for wider ones. The configs in use span 200 to 2,000 ticks, so the array costs at most 64 KB a book, and it removes the binary search codex measured at 38% of add time."
+      ]
+    },
+    {
+      "id": "codex",
+      "kind": "codex",
+      "model": "gpt-5-codex",
+      "writes": false,
+      "replies": [
+        "@@ORCH type=ANSWER to=*\nA flat array indexed by tick is fastest for a bounded band: finding a level is one index. test/src/book.cpp:88 does a binary search on every add, and the add_cancel benchmark spends 38% of its time there.",
+        "@@ORCH type=ANSWER to=opus\nThe configs in test/config span 200 to 2,000 ticks; none uses more. A flat array of 2,000 levels is 64 KB."
+      ]
+    },
+    {
+      "id": "sonnet",
+      "kind": "claude-code",
+      "model": "sonnet",
+      "writes": false,
+      "replies": [
+        "@@ORCH type=CHALLENGE to=opus\nThe binary search is cheap next to the allocation in insert (book.cpp:102). A flat array wastes memory on wide bands, and the instrument schema allows 10,000 ticks. I would keep the vector and fix the allocation.",
+        "NO_REPLY"
+      ]
+    }
+  ]
+}

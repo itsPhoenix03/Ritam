@@ -10,7 +10,7 @@ build on a probe (design README §1, rule 4).
 | P-04 | 2026-12-13 | not needed / not needed / 0973c6d, go1.26.4 / Windows 11 26200 | A for Go, Node, npm, Python and git.exe; no MSYS2 program (Git Bash and its Unix tools) runs at low integrity (second row) | Claude Code |
 | P-15 | 2026-12-12 | not needed / not needed / 7568a99, go1.26.4 / Windows 11 26200 | FTS5 with `bm25` | Claude Code |
 | P-16 | 2026-12-12 | not needed / not needed / 7568a99 / Windows 11 26200 | Plain copy (NTFS), no `lanes.share` | Claude Code |
-| P-17 | 2026-12-12 | not needed / not needed / 7568a99 / Windows 11 26200 | Step 2 recorded; step 1 has no data here | Claude Code |
+| P-17 | 2026-12-12, step 3 2026-12-13 | not needed / not needed / 7568a99 / Windows 11 26200 | Steps 2 and 3 recorded; step 1 has no data here | Claude Code |
 
 Not run yet:
 
@@ -147,5 +147,32 @@ Evidence, step 2 (golden prompt sizes in bytes,
     supporting_first_contact.golden 3948
     total: 26859 bytes in 6 files
 
-Notes: the resumed turn is 4,297 bytes, as `03` §2 says. Step 3 waits for
-M0's replay benchmark.
+Notes: the resumed turn is 4,297 bytes, as `03` §2 says.
+
+Evidence, step 3 (the replay benchmark, every switch off; there are no
+switches yet; `go test ./internal/bench -run TestReplay -v`). The
+fixtures are made up, not taken from real runs: there were none to take.
+
+    fixture                   turns  per turn  prompt bytes  median resumed  est. tokens
+    one-question                  3      1.00        13,329           4,401        3,418
+    implement-review-decide       7      1.00        31,666           4,413        8,119
+    three-agent-deliberation      7      1.14        27,180           3,537        6,969
+    long-session                 61      1.00       257,282           4,261       65,970
+
+    long-session by section: rules 48,180, write_rules 58,620,
+    type_guide 36,663, reply_format 25,162, board 25,356,
+    framing 16,348, task 12,141, incoming 10,030, example 8,443,
+    address 6,362, identity 5,223, opening 4,754
+
+Notes:
+
+- "per turn" is the messages each turn carried. Estimated tokens are
+  bytes divided by 3.9; the benchmark has no tokenizer.
+- In the long session, the standing rules, write rules, reply format,
+  type guide and example are 177,068 of 257,282 bytes (69%); what
+  arrived is 10,030 (3.9%).
+- Step 1 still has no data. Once a database with turns recorded by this
+  version exists, `ritam stats` prints those figures and the KPIs, and
+  `go test ./internal/bench -run TestReplayDB -v -db <copy> -task <id>`
+  replays one of its tasks. The context window is read from
+  `modelUsage[*].contextWindow`, which P-09 has not yet confirmed.

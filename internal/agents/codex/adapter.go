@@ -299,7 +299,7 @@ func (a *CodexAdapter) invoke(ctx context.Context, t *domain.Task, m domain.Mess
 		resuming = false
 	}
 
-	res, reply, readErr, runErr, thread, rep := a.runTurn(ctx, t, m, sess, resuming)
+	res, reply, readErr, runErr, thread, rep, prompt := a.runTurn(ctx, t, m, sess, resuming)
 	failure := turnFailure(res, runErr, rep)
 
 	if resuming && failure != nil && failure.Kind == domain.FailureSessionMissing {
@@ -308,7 +308,7 @@ func (a *CodexAdapter) invoke(ctx context.Context, t *domain.Task, m domain.Mess
 		a.log.ForAgent(a.id).Warn("codex thread not found; starting a new one", "thread", sess.ID)
 		a.activity.Emit(ports.ActivityStatus, "previous session lost; re-briefing in a new one")
 		resuming = false
-		res, reply, readErr, runErr, thread, rep = a.runTurn(ctx, t, m, sess, false)
+		res, reply, readErr, runErr, thread, rep, prompt = a.runTurn(ctx, t, m, sess, false)
 		failure = turnFailure(res, runErr, rep)
 		if thread != "" {
 			sess.Replace(thread, core.SessionRebuilt)
@@ -336,6 +336,7 @@ func (a *CodexAdapter) invoke(ctx context.Context, t *domain.Task, m domain.Mess
 	if res != nil {
 		if tot := parseUsage(res.Stdout); tot != nil {
 			usage = turnUsage(&sess, *tot)
+			usage.Prompt = &prompt
 		}
 	}
 	if usage == nil && changeSet != "" {
@@ -426,10 +427,10 @@ func readReply(agent domain.AgentID, reply string) ([]domain.Message, *domain.Ag
 // limit on a command line's length, and for a batch file that is not an npm
 // shim, proc refuses an argument holding a line break, a quote or a %, which
 // cmd.exe would act on.
-func (a *CodexAdapter) runTurn(ctx context.Context, t *domain.Task, m domain.Message, sess core.Session, resuming bool) (res *core.OneShotResult, reply string, readErr, runErr error, thread string, rep turnReport) {
+func (a *CodexAdapter) runTurn(ctx context.Context, t *domain.Task, m domain.Message, sess core.Session, resuming bool) (res *core.OneShotResult, reply string, readErr, runErr error, thread string, rep turnReport, prompt ports.PromptStats) {
 	lastMessage, cleanup, err := newLastMessageFile(a.cfg.ScratchDir, a.id)
 	if err != nil {
-		return nil, "", nil, fmt.Errorf("codex adapter: %w", err), "", rep
+		return nil, "", nil, fmt.Errorf("codex adapter: %w", err), "", rep, prompt
 	}
 	defer cleanup()
 
@@ -446,10 +447,11 @@ func (a *CodexAdapter) runTurn(ctx context.Context, t *domain.Task, m domain.Mes
 		g = a.access.GrantFor(t, a.id, a.cfg.AllowedCommands)
 		rules = core.WriteRules(core.ResolveWorkingDir(a.cfg.WorkingDir), g)
 	}
-	prompt := renderPrompt(t, m, rules)
+	// A turn that resumes nothing while a thread of Codex's is on record
+	// replaces it: the thread was lost, or made outside the workspace.
+	text, prompt := renderFor(t, m, rules, resuming, sess.Kind == domain.AgentKindCodex && sess.ID != "")
 	args := a.buildArgs(lastMessage)
 	if resuming {
-		prompt = renderTurn(t, m, rules)
 		args = a.buildResumeArgs(sess.ID, lastMessage)
 		// `exec resume` has no --cd, so the turn runs where the thread lives.
 		if sess.WorkingDir != "" {
@@ -477,7 +479,7 @@ func (a *CodexAdapter) runTurn(ctx context.Context, t *domain.Task, m domain.Mes
 	}
 
 	var tools toolItems
-	res, runErr = runner.RunStreaming(ctx, args, prompt, func(line string) {
+	res, runErr = runner.RunStreaming(ctx, args, text, func(line string) {
 		if id, ok := threadStarted(line); ok {
 			thread = id
 		}
@@ -499,8 +501,8 @@ func (a *CodexAdapter) runTurn(ctx context.Context, t *domain.Task, m domain.Mes
 		hook.End(reported)
 	}
 
-	text, readErr := os.ReadFile(lastMessage)
-	return res, strings.TrimSpace(string(text)), readErr, runErr, thread, rep
+	out, readErr := os.ReadFile(lastMessage)
+	return res, strings.TrimSpace(string(out)), readErr, runErr, thread, rep, prompt
 }
 
 // allowedFlags are the only flags configured args may pass to Codex. The

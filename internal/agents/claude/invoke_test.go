@@ -123,6 +123,11 @@ func runFakeCLI(mode string) {
 	case "noreply":
 		_ = readAll(os.Stdin)
 		_, _ = os.Stdout.WriteString(`{"type":"result","subtype":"success","is_error":false,"result":"NO_REPLY\n"}` + "\n")
+	case "metered":
+		// A turn that says how many bytes it read, then streams two model
+		// calls before its result.
+		fakeLog(fmt.Sprintf("stdin:%d", len(readAll(os.Stdin))))
+		_, _ = os.Stdout.WriteString(meteredStream)
 	case "warnthenoverloaded":
 		// A harmless warning on stderr, the real cause in the result event.
 		_ = readAll(os.Stdin)

@@ -1,7 +1,11 @@
 package codex
 
 import (
+	"context"
+	"fmt"
+	"strings"
 	"testing"
+	"time"
 
 	"ritam/internal/agents/core"
 	"ritam/internal/ports"
@@ -69,5 +73,43 @@ func TestOnlyTheLastTotalInARunCounts(t *testing.T) {
 func TestATurnKilledBeforeItCompletedReportsNoUsage(t *testing.T) {
 	if tot := parseUsage(`{"type":"item.completed"}` + "\n"); tot != nil {
 		t.Errorf("no turn.completed means no usage, got %+v", tot)
+	}
+}
+
+// TestTheUsageReportCarriesThePromptItsTurnSent: each turn's usage report
+// says what its prompt was made of, and its total is what the CLI read on
+// stdin: the full brief for a new thread, the standing brief once it is
+// resumed.
+func TestTheUsageReportCarriesThePromptItsTurnSent(t *testing.T) {
+	a, cliLog, _ := fakeAdapter(t, "metered")
+	var modes []string
+	for _, content := range []string{"Go on.", "And then?"} {
+		if err := a.SendMessage(context.Background(), testTask(), msg(content)); err != nil {
+			t.Fatal(err)
+		}
+		var u *ports.Usage
+		deadline := time.After(10 * time.Second)
+		for u == nil {
+			select {
+			case o := <-a.Outbound():
+				u = o.Usage
+			case <-deadline:
+				t.Fatal("no usage report")
+			}
+		}
+		if u.Prompt == nil {
+			t.Fatal("the usage report has no prompt stats")
+		}
+		sum := 0
+		for _, n := range u.Prompt.Sections {
+			sum += n
+		}
+		if sum != u.Prompt.Total || !strings.Contains(readFile(cliLog), fmt.Sprintf("stdin:%d\n", u.Prompt.Total)) {
+			t.Errorf("sections %d, total %d, and what the CLI read:\n%s", sum, u.Prompt.Total, readFile(cliLog))
+		}
+		modes = append(modes, u.Prompt.Mode)
+	}
+	if modes[0] != ports.PromptBrief || modes[1] != ports.PromptTurn {
+		t.Errorf("modes = %v, want a brief then a resumed turn", modes)
 	}
 }

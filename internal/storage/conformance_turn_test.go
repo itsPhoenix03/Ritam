@@ -72,3 +72,50 @@ func TestConformance_TurnsTakePartInTransactions(t *testing.T) {
 		}
 	})
 }
+
+// TestConformance_ATurnKeepsWhatItsPromptWasMadeOf: the prompt's mode,
+// bytes, system bytes, bytes by section and brief version, the cache writes,
+// how full the context was, whether the turn woke its agent and what its
+// reply amounted to come back as written, on both backends.
+func TestConformance_ATurnKeepsWhatItsPromptWasMadeOf(t *testing.T) {
+	backends(t, func(t *testing.T, s *ports.Storage) {
+		c := ctx()
+		start := time.Now()
+		turn := &domain.Turn{ID: "TURN-1", TaskID: "T", AgentID: "codex", StartedAt: start,
+			PromptMode: "turn", PromptBytes: 4297, PromptSystem: 12, BriefVersion: "a1b2c3",
+			PromptSections:   map[string]int{"incoming": 126, "rules": 903, "reply_format": 3268},
+			CacheWriteTokens: 52, ContextTokens: 30515, ContextWindow: 200000, Passive: true,
+			ReplyKind: domain.ReplyNone}
+		if err := s.Turns.Create(c, turn); err != nil {
+			t.Fatal(err)
+		}
+		turn.PromptSections["incoming"] = 1 // the store keeps its own copy
+		_ = s.Turns.Create(c, &domain.Turn{ID: "TURN-2", TaskID: "T", AgentID: "opus", StartedAt: start})
+
+		list, err := s.Turns.ListByTask(c, "T")
+		if err != nil || len(list) != 2 {
+			t.Fatalf("%v %+v", err, list)
+		}
+		got := list[0]
+		if got.PromptMode != "turn" || got.PromptBytes != 4297 || got.PromptSystem != 12 || got.BriefVersion != "a1b2c3" ||
+			len(got.PromptSections) != 3 || got.PromptSections["incoming"] != 126 || got.PromptSections["rules"] != 903 ||
+			got.PromptSections["reply_format"] != 3268 || got.CacheWriteTokens != 52 || got.ContextTokens != 30515 ||
+			got.ContextWindow != 200000 || !got.Passive || got.ReplyKind != domain.ReplyNone {
+			t.Fatalf("round trip lost data: %+v", got)
+		}
+		if plain := list[1]; plain.PromptMode != "" || plain.PromptBytes != 0 || len(plain.PromptSections) != 0 ||
+			plain.Passive || plain.ReplyKind != domain.ReplyUnknown || plain.ContextTokens != 0 {
+			t.Fatalf("a turn with no prompt reported: %+v", plain)
+		}
+
+		got.ReplyKind, got.Passive, got.PromptSections = domain.ReplyMessage, false, map[string]int{"board": 631}
+		if err := s.Turns.Update(c, got); err != nil {
+			t.Fatal(err)
+		}
+		list, _ = s.Turns.ListByTask(c, "T")
+		if u := list[0]; u.ReplyKind != domain.ReplyMessage || u.Passive || len(u.PromptSections) != 1 ||
+			u.PromptSections["board"] != 631 {
+			t.Fatalf("update lost data: %+v", u)
+		}
+	})
+}

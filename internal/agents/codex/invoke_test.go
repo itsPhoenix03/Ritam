@@ -84,6 +84,12 @@ func runFakeCLI(mode string) {
 		writeReply()
 	case "costly":
 		runFakeCostlyCLI()
+	case "metered":
+		// A turn that says how many bytes it read.
+		fakeLog(fmt.Sprintf("stdin:%d", len(readAll(os.Stdin))))
+		_, _ = os.Stdout.WriteString(`{"type":"thread.started","thread_id":"thread-metered"}` + "\n")
+		_, _ = os.Stdout.WriteString(`{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":0,"output_tokens":5}}` + "\n")
+		writeReply()
 	case "silent":
 		_ = readAll(os.Stdin)
 		for i, a := range os.Args {

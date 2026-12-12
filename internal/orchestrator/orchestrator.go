@@ -779,6 +779,7 @@ func (o *Orchestrator) handleOutbound(ctx context.Context, id domain.TaskID, out
 		}
 		return true, err
 	}
+	o.turnRouted(ctx, id, rec)
 
 	// A readable message ends the sender's run of failed turns -- unless it
 	// is the agent reporting an ERROR itself, which is no sign it works.

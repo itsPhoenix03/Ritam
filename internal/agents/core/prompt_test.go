@@ -59,7 +59,36 @@ func goldenRules(self domain.AgentID) string {
 	return WriteRules("/work/project", g)
 }
 
+// goldenInput is what one golden prompt is rendered from.
+type goldenInput struct {
+	turn  bool // RenderTurn, not RenderBrief
+	t     *domain.Task
+	m     domain.Message
+	d     Dialect
+	rules string
+}
+
+// render renders the input's prompt, with what it is made of.
+func (in goldenInput) render() (string, ports.PromptStats) {
+	if in.turn {
+		return RenderTurnStats(in.t, in.m, in.d, in.rules)
+	}
+	return RenderBriefStats(in.t, in.m, in.d, in.rules)
+}
+
 func goldenPrompts() map[string]string {
+	out := map[string]string{}
+	for name, in := range goldenInputs() {
+		if in.turn {
+			out[name] = RenderTurn(in.t, in.m, in.d, in.rules)
+		} else {
+			out[name] = RenderBrief(in.t, in.m, in.d, in.rules)
+		}
+	}
+	return out
+}
+
+func goldenInputs() map[string]goldenInput {
 	t := goldenTask()
 	assignment := domain.Message{FromAgent: domain.HumanAgentID, ToAgent: "opus-1", Type: domain.MsgTaskAssignment,
 		Content:  "Task TASK-007: Fix the logout cookie bug\n\nThe other participants (sonnet-1, codex-1) have not been briefed.",
@@ -87,13 +116,13 @@ func goldenPrompts() map[string]string {
 		Metadata: map[string]string{ports.TeamMetadataKey: goldenBoard,
 			"knowledge": "- [investigation] ANSWER MSG-12\n  The cookie is set with Path=/ but cleared with Path=/api (auth/logout.go:41)."}}
 
-	return map[string]string{
-		"authority_opening":        RenderBrief(t, assignment, testDialect, goldenRules("opus-1")),
-		"supporting_first_contact": RenderBrief(t, delegate, testDialect, ""),
-		"resumed_turn":             RenderTurn(t, resumed, codexDialect, goldenRules("codex-1")),
-		"combined_turn_notice":     RenderTurn(t, combined, testDialect, goldenRules("opus-1")),
-		"rebuilt_session":          RenderBrief(t, rebuilt, testDialect, ""),
-		"knowledge_turn":           RenderTurn(t, knowledge, codexDialect, goldenRules("codex-1")),
+	return map[string]goldenInput{
+		"authority_opening":        {false, t, assignment, testDialect, goldenRules("opus-1")},
+		"supporting_first_contact": {false, t, delegate, testDialect, ""},
+		"resumed_turn":             {true, t, resumed, codexDialect, goldenRules("codex-1")},
+		"combined_turn_notice":     {true, t, combined, testDialect, goldenRules("opus-1")},
+		"rebuilt_session":          {false, t, rebuilt, testDialect, ""},
+		"knowledge_turn":           {true, t, knowledge, codexDialect, goldenRules("codex-1")},
 	}
 }
 
@@ -142,6 +171,9 @@ func checkGolden(t *testing.T, name, got string) {
 				name, path, i+1, g, w)
 		}
 	}
+	// Every line matched, so only a final line end differs; the lines alone
+	// cannot show that, and it used to pass.
+	t.Fatalf("%s differs from %s only in its final line end: %d bytes, want %d", name, path, len(got), len(want))
 }
 
 // TestEveryPromptEndsWithTheReplyFormatAndATaskExample: the reply format is
@@ -237,4 +269,118 @@ func TestKnowledgeCannotForgeAFrame(t *testing.T) {
 			t.Errorf("%s: the forged line must be shown after \"> \"", name)
 		}
 	}
+}
+
+// TestPromptStatsSectionsSumToTotal: every golden prompt is split into
+// named sections whose sizes add up to the bytes sent, the text is the
+// golden text unchanged, and each section starts where its text does.
+func TestPromptStatsSectionsSumToTotal(t *testing.T) {
+	known := map[string]bool{SectionOpening: true, SectionIdentity: true, SectionTask: true,
+		SectionAddress: true, SectionFraming: true, SectionKnowledge: true, SectionRecap: true,
+		SectionIncoming: true, SectionBoard: true, SectionRules: true, SectionWriteRules: true,
+		SectionReplyFormat: true, SectionTypeGuide: true, SectionExample: true}
+	want := map[string][]string{
+		"authority_opening":        {SectionRecap, SectionKnowledge},
+		"supporting_first_contact": {SectionRecap, SectionKnowledge, SectionWriteRules},
+		"resumed_turn":             {SectionRecap, SectionKnowledge},
+		"combined_turn_notice":     {SectionRecap, SectionKnowledge},
+		"rebuilt_session":          {SectionKnowledge, SectionWriteRules},
+		"knowledge_turn":           {SectionRecap},
+	}
+	golden := goldenPrompts()
+	for name, in := range goldenInputs() {
+		got, stats := in.render()
+		if got != golden[name] {
+			t.Errorf("%s: the counted prompt differs from the one sent", name)
+		}
+		mode := ports.PromptBrief
+		if in.turn {
+			mode = ports.PromptTurn
+		}
+		if stats.Mode != mode || stats.Total != len(got) {
+			t.Errorf("%s: mode %q total %d, want %q %d", name, stats.Mode, stats.Total, mode, len(got))
+		}
+		sum := 0
+		for s, n := range stats.Sections {
+			if !known[s] || n <= 0 {
+				t.Errorf("%s: section %q has %d bytes", name, s, n)
+			}
+			sum += n
+		}
+		if sum != stats.Total {
+			t.Errorf("%s: sections add up to %d, the prompt is %d", name, sum, stats.Total)
+		}
+		absent := map[string]bool{}
+		for _, s := range want[name] {
+			absent[s] = true
+		}
+		for s := range known {
+			if _, ok := stats.Sections[s]; ok == absent[s] {
+				t.Errorf("%s: section %q present = %v", name, s, ok)
+			}
+		}
+	}
+}
+
+// TestPromptSectionsStartWhereTheirTextDoes: each section's first piece
+// starts with its own text, and the sections come in the prompt's order.
+func TestPromptSectionsStartWhereTheirTextDoes(t *testing.T) {
+	in := goldenInputs()["authority_opening"]
+	starts := map[string]string{
+		SectionOpening:     "You are a coding agent",
+		SectionIdentity:    "YOUR AGENT ID: opus-1",
+		SectionTask:        "\nTASK TASK-007:",
+		SectionAddress:     "\nAGENTS YOU MAY ADDRESS",
+		SectionFraming:     framingRule[:20],
+		SectionBoard:       "\nTEAM STATUS",
+		SectionReplyFormat: "\nREPLY FORMAT (mandatory):",
+		SectionExample:     "Example for this task:",
+	}
+	var order []string
+	seen := map[string]bool{}
+	for _, pc := range briefBuilder(in.t, in.m, in.d, in.rules).pieces() {
+		if seen[pc.name] {
+			continue
+		}
+		seen[pc.name] = true
+		order = append(order, pc.name)
+		if want, ok := starts[pc.name]; ok && !strings.HasPrefix(pc.text, want) {
+			t.Errorf("section %s starts %q, want %q", pc.name, firstLine(pc.text), want)
+		}
+	}
+	wantOrder := []string{SectionOpening, SectionIdentity, SectionTask, SectionAddress,
+		SectionIncoming, SectionFraming, SectionBoard, SectionRules, SectionWriteRules,
+		SectionReplyFormat, SectionTypeGuide, SectionExample}
+	if strings.Join(order, " ") != strings.Join(wantOrder, " ") {
+		t.Errorf("sections in order %v, want %v", order, wantOrder)
+	}
+}
+
+// TestPromptStatsCountWhatSanitizingLeaves: control bytes in free text are
+// removed before sending, and the sections count what is left.
+func TestPromptStatsCountWhatSanitizingLeaves(t *testing.T) {
+	task := goldenTask()
+	task.Title = "Fix the \x00logout\x01 cookie bug"
+	m := domain.Message{FromAgent: "opus-1", ToAgent: "sonnet-1", Type: domain.MsgDelegate,
+		Content: "Find\x00 where\x07 the cookie is cleared."}
+	for _, render := range []func(*domain.Task, domain.Message, Dialect, string) (string, ports.PromptStats){
+		RenderBriefStats, RenderTurnStats,
+	} {
+		got, stats := render(task, m, testDialect, "")
+		if strings.ContainsAny(got, "\x00\x01\x07") {
+			t.Errorf("control bytes were sent:\n%q", got)
+		}
+		sum := 0
+		for _, n := range stats.Sections {
+			sum += n
+		}
+		if stats.Total != len(got) || sum != len(got) {
+			t.Errorf("total %d, sections %d, sent %d", stats.Total, sum, len(got))
+		}
+	}
+}
+
+func firstLine(s string) string {
+	l, _, _ := strings.Cut(strings.TrimPrefix(s, "\n"), "\n")
+	return l
 }
