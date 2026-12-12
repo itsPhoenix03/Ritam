@@ -22,9 +22,10 @@ design. P2 and P3 are not in scope for now.
 
 ## Progress
 
-About 43% of the agreed scope is done by effort. The review fixes are
+About 45% of the agreed scope is done by effort. The review fixes are
 about 97% done. The design, which is most of what remains, has started:
-its first work packages are being built and are not on `dev` yet.
+S-A1 and S-A2 are on `dev`, and the next work packages are being built
+in their own worktrees.
 
 | Part | State |
 |---|---|
@@ -33,7 +34,7 @@ its first work packages are being built and are not on `dev` yet.
 | Wave 2 (P1), lanes A to G | done |
 | Wave 2, lane H (review engine) | done |
 | Wave 2, lane I (TUI) | TUI-03 and TUI-02 with TUI-11 step 4 done; TUI-03 steps 3 to 6 owe their mutation check; TUI-06 step 1 and TUI-05 in progress |
-| Design, 48 work packages (12 L, 28 M, 7 S) | S-A1 and S-A2 in progress |
+| Design, 48 work packages (12 L, 28 M, 7 S) | S-A1 and S-A2 done; S-A3 and S-A4, and S-B1 and S-B3, in progress |
 
 ## Done: one commit per item, on `dev`
 
@@ -118,6 +119,16 @@ line (tests, race, vet on Windows, Linux and macOS, mutants killed).
 REV-12's mutation check ran all 92 mutants: 89 were killed and 3 are
 argued equivalent in 6df0eac's body.
 
+## Design work packages on `dev`
+
+Each body ends with `Design WP <id> (design/<doc> §x). I1-I17 checked.`
+and a `Verify:` line. The design is in the `design/design/` folder.
+
+| Commit | WP | Title |
+|---|---|---|
+| b7eed57 | S-A1 | Add a content-addressed blob store for change capture |
+| 304732c | S-A2 | Snapshot the workspace and compare snapshots for change capture |
+
 ## Still to do in wave 2
 
 - TUI-06 step 1, then TUI-05 (lane I). In progress.
@@ -172,6 +183,11 @@ argued equivalent in 6df0eac's body.
    colon, is still read as the delete, though PowerShell only previews
    it. 53f0bcb kept REV-16's choice because it fails closed. Making it
    a preview is a one-line change in `whatIf`.
+9. S-A2 took the design's rule that a project may only tighten the
+   `changes:` keys to mean: a project cannot turn capture off, raise
+   `maxFileBytes`, turn `respectGitignore` on, add exclude globs, turn
+   `serializeWriters` off or shorten `keepBlobs`. It may lengthen
+   `keepBlobs`. Say if any of these should go the other way.
 
 ## Live checks the owner runs (paid, `RITAM_LIVE=1`)
 
@@ -253,6 +269,11 @@ repository or a real project.
 - The Unix-only guard tests were only vetted locally, so CI must run
   them. CI's race step has `continue-on-error`; remove it after the
   first green run.
+- Change capture's first scan of a 10,000-file, 200 MB tree took 51 s
+  on this machine, against the design's 8 s. About 31 s of that was the
+  virus scanner checking each file on first open; with the files read
+  once already it took 16 s. A rescan with nothing changed took 0.1 s,
+  under the 1.5 s target.
 
 ## Doc follow-ups
 
@@ -264,6 +285,10 @@ repository or a real project.
   §11.4 step 2 says.
 - STO-10b (P2): route the claude adapter's settings file through
   `fsutil.WriteAtomic`.
+- The design README's §5.1 table should list `review/facts`, `brand`
+  and `fsutil` among the imports of `internal/changes`. It uses
+  `facts.MatchGlob` for `changes.exclude`, as `01-sandboxing.md` §10.2
+  says.
 
 ## How each item is done, so the work continues the same way
 
