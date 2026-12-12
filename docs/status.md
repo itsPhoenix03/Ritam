@@ -22,11 +22,11 @@ design. P2 and P3 are not in scope for now.
 
 ## Progress
 
-About 55% of the agreed scope is done by effort. Waves 0 to 2 of the
+About 56% of the agreed scope is done by effort. Waves 0 to 2 of the
 review fixes are done, apart from the steps that need a paid live run
 or a manual check by the owner (below). The design, which is most of
-what remains, has started: S-A1 to S-A4, S-B1 to S-B3, M0 and M1 are
-on `dev`, and the next work packages are being built in their own
+what remains, has started: S-A1 to S-A4, S-B1 to S-B3, M0, M1 and R-A1
+are on `dev`, and the next work packages are being built in their own
 worktrees.
 
 | Part | State |
@@ -36,7 +36,7 @@ worktrees.
 | Wave 2 (P1), lanes A to G | done |
 | Wave 2, lane H (review engine) | done |
 | Wave 2, lane I (TUI) | done; TUI-06 step 2 is P2 and waits on STO-17 |
-| Design, 48 work packages (12 L, 28 M, 7 S) | S-A1 to S-A4, S-B1 to S-B3, M0 and M1 done; R-A1 in progress |
+| Design, 48 work packages (12 L, 28 M, 7 S) | S-A1 to S-A4, S-B1 to S-B3, M0, M1 and R-A1 done; S-B5, R-B1 and R-A2 in progress |
 
 ## Done: one commit per item, on `dev`
 
@@ -144,6 +144,7 @@ M0 and M1 were written as 5 and 6 and renumbered when merged.
 | af1db76 | S-B2 | Add the Windows low-integrity sandbox backend |
 | c5e8375 | M0 | Measure every turn's prompt, add ritam stats and a replay benchmark |
 | 5fa6343 | M1 | Add short message ids and the re=, change= and refs= header keys |
+| dde285f | R-A1 | Check a change set's added lines for secrets through the review rules |
 
 ## Still to do in wave 2
 
@@ -236,6 +237,14 @@ on STO-17's incremental reads; P2 is not in the agreed scope.
     workspace is labelled low integrity for the task: any other
     low-integrity process on the machine could write it until the task
     ends, and nothing new can be made at the workspace's top level.
+13. R-A1 chose these for a change set's secret check (CC-SECRET):
+    - a rule that fires keeps its own severity, and only private keys
+      and the honeytoken are raised to critical. The design said
+      "harmful otherwise", which would make every JWT (suspicious) or
+      build-script edit (info) wait for the human to waive it;
+    - a rule is reported on at most 10 lines of one file;
+    - content that cannot be read back, or whose hash does not match,
+      is a harmful finding (`CC-READ`), not a pass.
 
 ## Live checks the owner runs (paid, `RITAM_LIVE=1`)
 
@@ -381,6 +390,17 @@ repository or a real project.
     exercise capture; its tests drive it directly;
   - if an adapter stops just after a change set is stored, its
     ChangeCaptured event can be lost; the change set itself is kept.
+- Change checks (R-A1):
+  - nothing runs the checks on a captured change set until R-A3, which
+    must run them off the run loop: they take about 1.5 s per MB of
+    added text, mostly regular expressions;
+  - CC-SECRET also reports the review's path rules, so a lockfile
+    change gets a harmful `supply.lockfile-edit` finding, and a
+    protected file a harmful one where CC-PROTECTED will say critical.
+    R-A2 decides which check owns them;
+  - secrets in binary files are not looked for;
+  - a match over several lines is not placed on its own line when
+    another line of the same piece matches that rule alone.
 - Prompt metrics and short ids (M0 and M1):
   - a turn whose usage report never comes (Codex failing before
     `turn.completed`) keeps waiting for one, so the agent's next
