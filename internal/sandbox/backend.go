@@ -60,9 +60,9 @@ var platformOf = map[string]string{
 	BackendLowIL:        "windows",
 }
 
-// Builtin are the backends built into this ritam for this platform. The
-// OS backends join the list as they are built; until then it holds none.
-func Builtin() []Backend { return []Backend{None()} }
+// Builtin are the backends built into this ritam for this platform: the
+// operating system's own (windows-lowil on Windows) and none.
+func Builtin() []Backend { return append(osBackends(), None()) }
 
 // Stdio is a sandboxed command's standard streams. A nil writer discards.
 type Stdio struct {

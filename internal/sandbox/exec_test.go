@@ -225,7 +225,7 @@ func TestExecMainExitCodes(t *testing.T) {
 			return []string{"--ticket", f.issue(t, "echo hi", "cmd", profile(func(p *Profile) { p.Shell = "cmd" }))}
 		}, ExitSetup, "no shell this wrapper runs", "no shell"},
 		{"a backend not built", good, func() []string {
-			return []string{"--ticket", f.issue(t, "echo hi", "bash", profile(func(p *Profile) { p.Backend = BackendLowIL }))}
+			return []string{"--ticket", f.issue(t, "echo hi", "bash", profile(func(p *Profile) { p.Backend = BackendAppContainer }))}
 		}, ExitSetup, "not built into", "not built into"},
 		{"no shell there", good, func() []string {
 			return []string{"--ticket", f.issue(t, "echo hi", "bash", profile(func(p *Profile) { p.ShellPath = filepath.Join(pl.base, "none.exe") }))}

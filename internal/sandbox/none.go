@@ -125,34 +125,49 @@ func (l *launched) Wait() (ExitStatus, error) {
 // another run's. Something there that is not a folder, a link included, is
 // refused: a link would take the command's temp files wherever it points.
 func makePrivateFolders(p *Profile) (func(context.Context) error, error) {
-	var made []string
-	undo := func(context.Context) error {
-		var errs []error
-		for i := len(made) - 1; i >= 0; i-- {
-			dir := made[i]
-			if err := fsutil.RetryInUse(func() error { return os.RemoveAll(dir) }); err != nil {
-				errs = append(errs, fmt.Errorf("sandbox: remove %s: %w", dir, err))
-			}
-		}
-		return errors.Join(errs...)
+	made, err := makeFolders([]string{p.TempDir, p.HomeDir})
+	if err != nil {
+		return nil, err
 	}
-	for _, dir := range []string{p.TempDir, p.HomeDir} {
+	return func(context.Context) error { return removeFolders(made) }, nil
+}
+
+// makeFolders makes each of dirs that is not there yet, in order, and
+// returns the ones it made. One that was already there is kept and not
+// returned; something in its place that is not a folder, a link included,
+// is refused, and what was made so far is removed again.
+func makeFolders(dirs []string) ([]string, error) {
+	var made []string
+	for _, dir := range dirs {
 		info, err := os.Lstat(dir)
 		switch {
 		case err == nil && info.IsDir():
 			continue
 		case err == nil:
-			_ = undo(context.Background())
+			_ = removeFolders(made)
 			return nil, fmt.Errorf("sandbox: %s is there but is not a folder", dir)
 		case !errors.Is(err, os.ErrNotExist):
-			_ = undo(context.Background())
+			_ = removeFolders(made)
 			return nil, fmt.Errorf("sandbox: check %s: %w", dir, err)
 		}
 		if err := os.MkdirAll(dir, 0o700); err != nil {
-			_ = undo(context.Background())
+			_ = removeFolders(made)
 			return nil, fmt.Errorf("sandbox: make %s: %w", dir, err)
 		}
 		made = append(made, dir)
 	}
-	return undo, nil
+	return made, nil
+}
+
+// removeFolders removes the folders makeFolders made, with what is in
+// them, the last made first.
+func removeFolders(made []string) error {
+	var errs []error
+	for i := len(made) - 1; i >= 0; i-- {
+		dir := made[i]
+		if err := fsutil.RetryInUse(func() error { return os.RemoveAll(dir) }); err != nil {
+			errs = append(errs, fmt.Errorf("sandbox: remove %s: %w", dir, err))
+		}
+	}
+	return errors.Join(errs...)
 }

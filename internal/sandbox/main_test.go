@@ -56,6 +56,9 @@ func fakeShell(command string) int {
 		n, _ := strconv.Atoi(rest)
 		return n
 	default:
+		if code, ok := platformVerb(verb, rest); ok {
+			return code
+		}
 		fmt.Fprintf(os.Stderr, "fake shell: unknown command %q\n", command)
 		return 99
 	}

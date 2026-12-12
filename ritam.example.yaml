@@ -332,10 +332,14 @@ changes:
   # before it is removed. A project may lengthen this, not shorten it.
   keepBlobs: 720h
 
-# Ritam's own sandbox for the commands agents run. It is being built: only
-# the "none" backend exists, which confines nothing, and no agent's
-# commands run in it yet. `ritam sandbox status` shows each backend, what it
-# claims to enforce and what was verified on this machine.
+# Ritam's own sandbox for the commands agents run. It is being built: the
+# "none" backend confines nothing, and on Windows "windows-lowil" runs a
+# command at low integrity, so it writes only its own folders, not the
+# registry or the Startup folder, but may still read what you can and use
+# the network; MSYS2 programs, Git Bash's bash among them, cannot run that
+# way. No agent's commands run in it yet. `ritam sandbox status` shows each
+# backend, what it claims to enforce and what was verified on this machine;
+# `ritam sandbox cleanup` puts back the labels a crash left behind.
 sandbox:
   # auto chooses the strongest backend available here whose capabilities
   # were verified on this machine. Or name one: none, windows-lowil,
@@ -370,5 +374,8 @@ sandbox:
   windows:
     # Label the whole workspace low integrity, which agents at level 3 need
     # to write it without lanes. Any other low-integrity process on this
-    # machine could then write it too. Only your global settings decide this.
+    # machine could then write it too, until the task ends. Ritam's own
+    # folder and the protected files stay read-only, and so the workspace's
+    # top folder takes no new entries: a command writes inside its folders,
+    # not beside them. Only your global settings decide this.
     labelWorkspace: false

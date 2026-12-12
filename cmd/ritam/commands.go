@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -17,6 +18,7 @@ import (
 	"ritam/internal/brand"
 	"ritam/internal/config"
 	"ritam/internal/layout"
+	"ritam/internal/sandbox"
 	"ritam/internal/storage"
 )
 
@@ -42,6 +44,7 @@ func commandUsage() string {
 		"  " + n + " rename -from <old name>    rename folders made by a version with another name",
 		"  " + n + " config check               show the settings in force and where each came from",
 		"  " + n + " sandbox status             show each sandbox backend: available, its claims, what was verified",
+		"  " + n + " sandbox cleanup [-task id] undo what sandboxes left behind: their labels, the folders of finished tasks",
 		"",
 		"Run by the agent CLIs, not by people:",
 		"  " + n + " hook pretool               check a tool call before it runs (the call on stdin)",
@@ -515,6 +518,19 @@ func cmdConfig(args []string, out io.Writer) error {
 		for _, h := range held {
 			fmt.Fprintln(out, "  "+h)
 		}
+	}
+	for _, n := range sandboxNotes(runtime.GOOS, cfg.Sandbox) {
+		fmt.Fprintf(out, "\nnote: %s\n", n)
+	}
+	return nil
+}
+
+// sandboxNotes say what the sandbox the settings choose on goos cannot
+// confine, so nobody takes it for more than it is.
+func sandboxNotes(goos string, s config.SandboxConfig) []string {
+	if goos == "windows" && (s.Backend == sandbox.Auto || s.Backend == sandbox.BackendLowIL) {
+		return []string{fmt.Sprintf("%s cannot stop network access or reads; use %s for those once it is built",
+			sandbox.BackendLowIL, sandbox.BackendAppContainer)}
 	}
 	return nil
 }

@@ -73,6 +73,18 @@ type Profile struct {
 	AgentID string `json:"agent"`
 	TurnID  string `json:"turn,omitempty"`
 
+	// Workspace is the root of the workspace the agents work in. A backend
+	// that labels folders (windows-lowil) labels nothing outside it, and
+	// keeps the record of what it labelled in its hidden folder. It labels
+	// only paths written under this one as it is written here, so that
+	// undoing a label can check no folder on the way became a link.
+	Workspace string `json:"workspace,omitempty"`
+	// LabelWorkspace lets such a backend make the workspace root itself a
+	// write root of an agent's command (sandbox.windows.labelWorkspace,
+	// which only the global settings decide). Without it that is refused:
+	// any other low-integrity process could write the workspace too.
+	LabelWorkspace bool `json:"labelWorkspace,omitempty"`
+
 	// WorkDir is where the command starts: absolute, inside WriteRoots or
 	// ReadRoots.
 	WorkDir string `json:"workDir"`
@@ -201,6 +213,13 @@ func (p *Profile) Validate(g Guarded) error {
 		{"workDir", p.WorkDir}, {"tempDir", p.TempDir}, {"homeDir", p.HomeDir},
 	} {
 		if err := checkPath(f.name, f.path); err != nil {
+			return err
+		}
+	}
+	// The workspace is optional, as only a backend that labels needs it,
+	// but when given it must be a path like the others.
+	if p.Workspace != "" {
+		if err := checkPath("workspace", p.Workspace); err != nil {
 			return err
 		}
 	}

@@ -70,7 +70,7 @@ func TestTheSandboxManagerFollowsTheSettings(t *testing.T) {
 		t.Errorf("none confines no writes, so no builder: %v", err)
 	}
 
-	cfg.Sandbox.Backend = "windows-lowil"
+	cfg.Sandbox.Backend = "windows-appcontainer"
 	m, err = app.NewSandboxManager(cfg, getenv, nil)
 	if err != nil {
 		t.Fatal(err)

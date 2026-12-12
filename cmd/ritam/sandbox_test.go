@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -13,15 +14,17 @@ import (
 	"testing"
 
 	"ritam/internal/brand"
+	"ritam/internal/config"
 	"ritam/internal/domain"
 	"ritam/internal/ports"
 	"ritam/internal/review"
 	"ritam/internal/sandbox"
 )
 
-// TestSandboxStatusListsEveryBackend: none is available everywhere, the
-// backends of other systems say which system they are for, the ones not
-// built yet say so, and the line for builders says why nothing serves them.
+// TestSandboxStatusListsEveryBackend: none is available everywhere, and
+// windows-lowil on Windows with what it claims; the backends of other
+// systems say which system they are for, the ones not built yet say so,
+// and the line for builders says why nothing serves them.
 func TestSandboxStatusListsEveryBackend(t *testing.T) {
 	home, _ := inProject(t)
 	writeGlobal(t, home, "sandbox:\n  requireNetworkIsolation: true\n")
@@ -40,7 +43,9 @@ func TestSandboxStatusListsEveryBackend(t *testing.T) {
 	}
 	switch runtime.GOOS {
 	case "windows":
-		want = append(want, "windows-lowil          not available: not built yet",
+		want = append(want, "windows-lowil          available\n",
+			"claims:   write-confine, registry-confine, persistence-confine, process-tree, limits, ui-confine, env-scrub\n",
+			"windows-lowil does not enforce network-off",
 			"windows-appcontainer   not available: not built yet",
 			"linux-bwrap            not available: only for linux")
 	case "linux":
@@ -62,7 +67,8 @@ func TestSandboxStatusListsEveryBackend(t *testing.T) {
 func TestSandboxStatusRefusesWhatItDoesNotKnow(t *testing.T) {
 	home, _ := inProject(t)
 	var out bytes.Buffer
-	for _, args := range [][]string{{"sandbox"}, {"sandbox", "bogus"}, {"sandbox", "status", "extra"}} {
+	for _, args := range [][]string{{"sandbox"}, {"sandbox", "bogus"}, {"sandbox", "status", "extra"},
+		{"sandbox", "cleanup", "extra"}} {
 		if ok, err := runCommand(args, &out); !ok || err == nil {
 			t.Errorf("%v: want an error, got %v %v", args, ok, err)
 		}
@@ -164,5 +170,142 @@ func TestSandboxExecRunsAHandIssuedTicket(t *testing.T) {
 	code, out, errOut = run()
 	if code != sandbox.ExitTicket || out != "" || !strings.Contains(errOut, "ticket refused") {
 		t.Errorf("a second run: exit %d, stdout %q, stderr %q", code, out, errOut)
+	}
+}
+
+// sandboxRecord writes a record of the folders a sandbox of task made in
+// ws, each of which it makes, as a sandbox that was never released leaves
+// it.
+func sandboxRecord(t *testing.T, ws, task string) []string {
+	t.Helper()
+	dir := filepath.Join(ws, brand.HiddenDir(), "sbx", task, "opus")
+	made := []string{filepath.Join(dir, "tmp"), filepath.Join(dir, "home")}
+	var entries []map[string]string
+	for _, m := range made {
+		if err := os.MkdirAll(m, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		entries = append(entries, map[string]string{"path": m, "by": "a1"})
+	}
+	rec, err := json.Marshal(map[string]any{"v": 1, "task": task, "agent": "opus", "workspace": ws, "made": entries})
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := filepath.Join(ws, brand.HiddenDir(), "sandbox", "labels-"+task+"-opus.json")
+	if err := os.MkdirAll(filepath.Dir(name), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(name, rec, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return made
+}
+
+// TestSandboxCleanup: what sandboxes left is undone: the folders of a
+// task that is over are removed, those of a task that is not, or that the
+// project does not know, are kept, and the output says why. A record that
+// cannot be read is left alone and makes the command fail. While ritam
+// runs, nothing is done.
+func TestSandboxCleanup(t *testing.T) {
+	inProject(t)
+	cfg, _, err := prepare("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws, err := config.ResolveWorkspace(cfg.Workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if _, err := runCommand([]string{"sandbox", "cleanup"}, &out); err != nil ||
+		!strings.Contains(out.String(), "nothing to clean up in "+ws.Root) {
+		t.Errorf("nothing left: %v\n%s", err, out.String())
+	}
+
+	db, err := openDatabase(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	for id, state := range map[domain.TaskID]domain.TaskState{"TASK-001": domain.TaskCompleted, "TASK-002": domain.TaskImplementing} {
+		if err := db.Storage().Tasks.Create(ctx, &domain.Task{ID: id, Title: string(id), State: state}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	over := sandboxRecord(t, ws.Root, "TASK-001")
+	running := sandboxRecord(t, ws.Root, "TASK-002")
+	unknown := sandboxRecord(t, ws.Root, "TASK-009")
+	if _, err := runCommand([]string{"sandbox", "cleanup"}, &out); err == nil || !strings.Contains(err.Error(), "quit it first") {
+		t.Errorf("while ritam runs: %v", err)
+	}
+	_ = db.Close()
+	for _, d := range append(append(over, running...), unknown...) {
+		if _, err := os.Stat(d); err != nil {
+			t.Fatalf("nothing is done while ritam runs: %v", err)
+		}
+	}
+
+	out.Reset()
+	if _, err := runCommand([]string{"sandbox", "cleanup", "-task", "TASK-001"}, &out); err != nil {
+		t.Fatalf("cleanup of one task: %v\n%s", err, out.String())
+	}
+	got := out.String()
+	if !strings.Contains(got, "TASK-001/opus: 0 labels put back, 2 folders removed") || strings.Contains(got, "TASK-002") {
+		t.Errorf("one task:\n%s", got)
+	}
+	for _, d := range over {
+		if _, err := os.Stat(d); !os.IsNotExist(err) {
+			t.Errorf("%s is removed: %v", d, err)
+		}
+	}
+
+	bad := filepath.Join(ws.Root, brand.HiddenDir(), "sandbox", "labels-TASK-003-opus.json")
+	if err := os.WriteFile(bad, []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	if _, err := runCommand([]string{"sandbox", "cleanup"}, &out); err == nil || !strings.Contains(out.String(), "cannot be read") {
+		t.Errorf("a record that cannot be read: %v\n%s", err, out.String())
+	}
+	got = out.String()
+	for _, want := range []string{
+		"kept " + running[0] + " (the task is not over)",
+		"kept " + unknown[1] + " (the task is not in this project's database)",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("the output must hold %q:\n%s", want, got)
+		}
+	}
+	for _, d := range append(append(running, unknown...), bad) {
+		if _, err := os.Stat(d); err != nil {
+			t.Errorf("%s is kept: %v", d, err)
+		}
+	}
+}
+
+// TestConfigCheckSaysWhatTheSandboxCannotDo: on Windows, where the
+// low-integrity backend is the one there is, config check says it leaves
+// reads and the network open; elsewhere, or with another backend named,
+// it says nothing.
+func TestConfigCheckSaysWhatTheSandboxCannotDo(t *testing.T) {
+	for _, tc := range []struct {
+		goos, backend string
+		note          bool
+	}{
+		{"windows", "auto", true}, {"windows", "windows-lowil", true}, {"windows", "none", false},
+		{"windows", "windows-appcontainer", false}, {"linux", "auto", false}, {"darwin", "auto", false},
+	} {
+		notes := sandboxNotes(tc.goos, config.SandboxConfig{Backend: tc.backend})
+		if got := len(notes) == 1 && strings.Contains(notes[0], "windows-lowil cannot stop network access or reads"); got != tc.note {
+			t.Errorf("%s with %s: %q", tc.goos, tc.backend, notes)
+		}
+	}
+	inProject(t)
+	var out bytes.Buffer
+	if _, err := runCommand([]string{"config", "check"}, &out); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Contains(out.String(), "note: windows-lowil cannot"); got != (runtime.GOOS == "windows") {
+		t.Errorf("config check on %s:\n%s", runtime.GOOS, out.String())
 	}
 }
