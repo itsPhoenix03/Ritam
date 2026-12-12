@@ -2,6 +2,7 @@ package orchestrator
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"ritam/internal/domain"
@@ -22,6 +23,11 @@ const (
 	ViolationIdentity ViolationKind = "IDENTITY_VIOLATION"
 	// ViolationState is an action that is not legal in the task's current state.
 	ViolationState ViolationKind = "STATE_VIOLATION"
+	// ViolationRole is a message the sender's role on the task does not let
+	// it send: a reviewer's IMPLEMENTATION_RESULT, say, or an observer's
+	// QUESTION to an agent. Like an authority violation it is reported as
+	// an AuthorityViolation event.
+	ViolationRole ViolationKind = "ROLE_VIOLATION"
 )
 
 // Violation is a rejected action. Rejections are recorded rather than silently
@@ -48,6 +54,17 @@ type AuthorityManager struct {
 	// request for a change addressed to an agent that cannot write is refused
 	// at once, instead of costing that agent a turn to say it cannot.
 	Rights RightsReporter
+	// Team, when set, lists the team's agents with the roles they were
+	// registered with, which RoleOf reads. The orchestrator sets it to its
+	// agent gateway. Without it every agent is an implementer, the role
+	// that is assumed when none is known.
+	Team TeamLister
+}
+
+// TeamLister lists the team's agents as they were registered. Every
+// AgentGateway is one.
+type TeamLister interface {
+	Statuses() []domain.Agent
 }
 
 // NewAuthorityManager returns an AuthorityManager.
@@ -56,6 +73,22 @@ func NewAuthorityManager() *AuthorityManager { return &AuthorityManager{} }
 // IsAuthority reports whether agent holds authority over the task.
 func (a *AuthorityManager) IsAuthority(t *domain.Task, agent domain.AgentID) bool {
 	return t.AuthorityAgent == agent
+}
+
+// RoleOf is the role agent plays on task t (domain.RoleOn), from the role
+// it was registered with. An agent the team does not list, such as one
+// dismissed while the task ran, is an implementer.
+func (a *AuthorityManager) RoleOf(t *domain.Task, agent domain.AgentID) domain.AgentRole {
+	var registered domain.AgentRole
+	if a.Team != nil {
+		for _, ag := range a.Team.Statuses() {
+			if ag.ID == agent {
+				registered = ag.Role
+				break
+			}
+		}
+	}
+	return domain.RoleOn(t, agent, registered)
 }
 
 // Authorize validates a message an agent wants to send. It returns a
@@ -96,18 +129,24 @@ func (a *AuthorityManager) Authorize(t *domain.Task, m *domain.Message) error {
 		}
 	}
 
-	if m.Type.RequiresAuthority() && !a.IsAuthority(t, m.FromAgent) {
+	role, authority := a.RoleOf(t, m.FromAgent), a.IsAuthority(t, m.FromAgent)
+	if m.Type.RequiresAuthority() && !authority {
 		reason := fmt.Sprintf("only the authority agent %q may send %s", t.AuthorityAgent, m.Type)
 		// Say what to send instead. A bare refusal left agents guessing, and
 		// the commonest case -- a supporting agent asked to verify something
-		// and reaching for APPROVE -- has a legitimate equivalent.
-		if alt := domain.SupportingAlternative(m.Type); alt != "" {
+		// and reaching for APPROVE -- has a legitimate equivalent. What that
+		// is depends on the sender's role: an observer may not send a REVIEW.
+		if alt := domain.AlternativeFor(role, m.Type); alt != "" {
 			reason += "; instead, " + alt
 		}
 		return &Violation{
 			Kind: ViolationAuthority, TaskID: t.ID, AgentID: m.FromAgent, Message: m.Type,
 			Reason: reason,
 		}
+	}
+
+	if err := checkRole(t, m, role, authority); err != nil {
+		return err
 	}
 
 	if err := checkVerdict(t, m); err != nil {
@@ -118,6 +157,36 @@ func (a *AuthorityManager) Authorize(t *domain.Task, m *domain.Message) error {
 		return err
 	}
 	return a.checkWriter(t, m)
+}
+
+// checkRole refuses a message its sender's role on the task does not let it
+// send (domain.AllowedTypesFor): what a reviewer or an observer sends is
+// limited to what its part needs. The types a role is offered are the ones
+// it may send, so a prompt never offers what is refused here. ERROR is the
+// exception: it is offered to nobody, but an agent reporting its own trouble
+// with one is accepted whatever its role, as it always was.
+//
+// An observer's QUESTION goes to the human only. A question to an agent
+// sets that agent work, which an observer, there to watch, may not do.
+func checkRole(t *domain.Task, m *domain.Message, role domain.AgentRole, authority bool) error {
+	if m.Type == domain.MsgError {
+		return nil
+	}
+	refuse := func(reason string) error {
+		return &Violation{Kind: ViolationRole, TaskID: t.ID, AgentID: m.FromAgent, Message: m.Type, Reason: reason}
+	}
+	if !slices.Contains(domain.AllowedTypesFor(role, authority), m.Type) {
+		reason := fmt.Sprintf("%s's role on this task, %s, may not send %s", m.FromAgent, role, m.Type)
+		if alt := domain.AlternativeFor(role, m.Type); alt != "" {
+			reason += "; instead, " + alt
+		}
+		return refuse(reason)
+	}
+	if role == domain.RoleObserver && !authority && m.Type == domain.MsgQuestion && m.ToAgent != domain.HumanAgentID {
+		return refuse("an observer's questions go to the human only; send it to=human, " +
+			"or tell the agent what you noticed as INFORMATION")
+	}
+	return nil
 }
 
 // checkWriter refuses an IMPLEMENT addressed to an agent that cannot write

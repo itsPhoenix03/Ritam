@@ -242,6 +242,8 @@ func Build(cfg *config.Config, log *logging.Logger) (*System, error) {
 		}
 		factory := agentFactory(id, ac, role, cfg.TUI.UseMockAgents, sessions, acc, guard, hooks, capture.changeMonitor(), log)
 		acc.SetWrites(id, ac.AllowWrites && kind != domain.AgentKindMock)
+		// A reviewer or an observer is read-only whatever it may write.
+		acc.SetRole(id, role)
 
 		display := ac.DisplayName
 		if display == "" {
@@ -950,9 +952,18 @@ func buildAdapter(id domain.AgentID, ac config.AgentConfig, role domain.AgentRol
 		// A mock plays whichever part it has on the task: the task's
 		// authority can be any participant, and can change mid-task.
 		authority, implementer := mockagent.AuthorityBehavior(), mockagent.ImplementerBehavior()
+		// Otherwise it plays its role: a reviewer's or an observer's script
+		// sends only what that role may send.
+		reviewer, observer := mockagent.ReviewerBehavior(), mockagent.ObserverBehavior()
 		behavior := func(self domain.AgentID, t *domain.Task, m domain.Message) []domain.Message {
 			if t != nil && t.AuthorityAgent == self {
 				return authority(self, t, m)
+			}
+			switch domain.RoleOn(t, self, role) {
+			case domain.RoleReviewer:
+				return reviewer(self, t, m)
+			case domain.RoleObserver:
+				return observer(self, t, m)
 			}
 			return implementer(self, t, m)
 		}

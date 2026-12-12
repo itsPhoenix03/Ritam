@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	"ritam/internal/config"
 	"ritam/internal/domain"
 )
 
@@ -27,6 +28,10 @@ type Access struct {
 	// writers are the agents allowed to write, so the ones that would run
 	// commands unsandboxed can be named to the human.
 	writers map[domain.AgentID]bool
+	// roles are the roles the agents were registered with. A reviewer or
+	// an observer writes nothing and runs nothing, whatever the level and
+	// its write access (readOnlyLocked).
+	roles map[domain.AgentID]domain.AgentRole
 	// allowUnsandboxed lets agents with no verified sandbox run commands at
 	// levels 2 and 3. Off, every level builds the way level 1 does: only
 	// sandboxed agents run commands.
@@ -81,9 +86,33 @@ func (a *Access) AllowsUnsandboxed() bool {
 // NewAccess builds the policy at a level with a command list.
 func NewAccess(level domain.AccessLevel, commands []string) *Access {
 	a := &Access{sandboxed: map[domain.AgentID]bool{}, writers: map[domain.AgentID]bool{},
-		narrowedFor: map[domain.AgentID]time.Time{}}
+		roles: map[domain.AgentID]domain.AgentRole{}, narrowedFor: map[domain.AgentID]time.Time{}}
 	a.Set(level, commands)
 	return a
+}
+
+// SetRole records the role an agent was registered with. A role that is
+// read-only where the one before was not is a narrowing for that agent.
+func (a *Access) SetRole(id domain.AgentID, role domain.AgentRole) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if domain.RoleOn(nil, id, role).ReadOnly() && !domain.RoleOn(nil, id, a.roles[id]).ReadOnly() {
+		a.narrowForLocked(id)
+	}
+	a.roles[id] = role
+}
+
+// readOnlyLocked reports whether agent id's role on task t keeps it from
+// changing anything (domain.AgentRole.ReadOnly). The caller holds a.mu.
+func (a *Access) readOnlyLocked(t *domain.Task, id domain.AgentID) bool {
+	return domain.RoleOn(t, id, a.roles[id]).ReadOnly()
+}
+
+// writesLocked reports whether agent id may change files on task t: it was
+// let write, and its role there is not a read-only one. The caller holds
+// a.mu.
+func (a *Access) writesLocked(t *domain.Task, id domain.AgentID) bool {
+	return a.writers[id] && !a.readOnlyLocked(t, id)
 }
 
 // Get returns the level and a copy of the command list.
@@ -139,19 +168,20 @@ func (a *Access) Forget(id domain.AgentID) {
 	defer a.mu.Unlock()
 	delete(a.sandboxed, id)
 	delete(a.writers, id)
+	delete(a.roles, id)
 	a.narrowForLocked(id)
 }
 
 // Unsandboxed lists, sorted, the agents among ids (every writer when ids is
 // empty) that may write but whose sandbox was not verified: when they are
 // allowed to run commands at all (AllowsUnsandboxed), they run them directly
-// on this machine.
+// on this machine. A reviewer or an observer runs none, so it is not one.
 func (a *Access) Unsandboxed(ids ...domain.AgentID) []domain.AgentID {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
 	var out []domain.AgentID
-	for id, w := range a.writers {
-		if w && !a.sandboxed[id] && (len(ids) == 0 || slices.Contains(ids, id)) {
+	for id := range a.writers {
+		if a.writesLocked(nil, id) && !a.sandboxed[id] && (len(ids) == 0 || slices.Contains(ids, id)) {
 			out = append(out, id)
 		}
 	}
@@ -204,8 +234,22 @@ type Grant struct {
 // RunsCommands reports whether the grant allows running anything at all.
 func (g Grant) RunsCommands() bool { return g.AnyCommand || len(g.Commands) > 0 }
 
+// TurnWrites reports whether agent id, configured as cfg, may change the
+// workspace on a turn of task t: its settings let it write, and its role
+// there is not a read-only one. The adapters set each turn's write mode by
+// it -- the CLI's permissions, the write rules in its brief, and whether the
+// turn's changes are captured -- so a reviewer's CLI gets read-only tools
+// whatever write access it was configured with.
+func TurnWrites(t *domain.Task, id domain.AgentID, cfg config.AgentConfig) bool {
+	return cfg.AllowWrites && !domain.RoleOn(t, id, domain.AgentRole(cfg.Role)).ReadOnly()
+}
+
 // GrantFor works out what agent id may run on task t. extra are commands the
 // agent's provider or configuration adds to the workspace's list.
+//
+// A reviewer or an observer is granted nothing whatever the level: files
+// only, no command, no build folder. A reviewer that could change what it
+// reviews would not be independent, and an observer is there to watch.
 //
 // A nil Access is the policy of an adapter built outside the app (tests, a
 // direct construction): its own command list and nothing more.
@@ -219,6 +263,13 @@ func (a *Access) GrantFor(t *domain.Task, id domain.AgentID, extra []string) Gra
 	g := Grant{Level: a.level}
 	builders, everyone := a.buildersLocked(t)
 	g.Manual = !everyone && len(builders) == 0
+	if a.readOnlyLocked(t, id) {
+		// Who builds is still named: asked for test output, the agent can
+		// say whom to ask. buildersLocked never names a read-only agent.
+		g.Level = domain.AccessFilesOnly
+		g.Builders = builders
+		return g
+	}
 	if everyone || slices.Contains(builders, id) {
 		switch a.level {
 		case domain.AccessAnyCommand:
@@ -235,7 +286,11 @@ func (a *Access) GrantFor(t *domain.Task, id domain.AgentID, extra []string) Gra
 	}
 	if t != nil && t.AuthorityAgent == id {
 		if everyone {
-			builders = t.Participants
+			// Every agent the level lets build: not a reviewer or an
+			// observer, which run nothing.
+			builders = slices.DeleteFunc(slices.Clone(t.Participants), func(p domain.AgentID) bool {
+				return a.readOnlyLocked(t, p)
+			})
 		}
 		if len(builders) > 1 {
 			g.Assigns = builders
@@ -261,7 +316,8 @@ func (a *Access) BuildersFor(t *domain.Task) (builders []domain.AgentID, everyon
 // the level: at level 1 the verified sandboxed participants, at levels 2 and
 // 3 every agent; at level 0 nobody. Unless unsandboxed agents are allowed
 // (SetAllowUnsandboxed), levels 2 and 3 narrow to the sandboxed ones too:
-// an agent with no sandbox never runs a command.
+// an agent with no sandbox never runs a command. A reviewer or an observer
+// is never a builder, named or not: it runs no command at any level.
 func (a *Access) buildersLocked(t *domain.Task) (builders []domain.AgentID, everyone bool) {
 	if a.level == domain.AccessFilesOnly {
 		return nil, false
@@ -281,13 +337,16 @@ func (a *Access) buildersLocked(t *domain.Task) (builders []domain.AgentID, ever
 			return nil, false
 		}
 		for _, p := range append([]domain.AgentID{t.AuthorityAgent}, t.Participants...) {
-			if a.sandboxed[p] && !slices.Contains(builders, p) {
+			if a.sandboxed[p] && !a.readOnlyLocked(t, p) && !slices.Contains(builders, p) {
 				builders = append(builders, p)
 			}
 		}
 		return builders, false
 	}
 	named := domain.AgentID(mode)
+	if a.readOnlyLocked(t, named) {
+		return nil, false
+	}
 	if (a.level == domain.AccessSandboxedBuilder || !a.allowUnsandboxed) && !a.sandboxed[named] {
 		return nil, false
 	}

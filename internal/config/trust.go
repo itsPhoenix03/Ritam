@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"slices"
 	"time"
+
+	"ritam/internal/domain"
 )
 
 // A project's settings files travel with it: a clone or a copy carries its
@@ -117,6 +119,12 @@ func (c *Config) RestrictProject(global *Config, root string) (held []string) {
 		if a.AllowWrites && !g.AllowWrites {
 			hold("agents." + name + ".allowWrites")
 			a.AllowWrites = false
+		}
+		// A role limits what the agent may send and keeps a reviewer or an
+		// observer read-only, so a project may narrow a role, not widen it.
+		if domain.AgentRole(a.Role).Widens(domain.AgentRole(g.Role)) {
+			hold("agents." + name + ".role")
+			a.Role = g.Role
 		}
 		a.AllowedCommands = commands("agents."+name+".allowedCommands", a.AllowedCommands, g.AllowedCommands)
 		if ceiling := orDuration(g.ResponseTimeout, defaultResponseTimeout); a.ResponseTimeout > ceiling {

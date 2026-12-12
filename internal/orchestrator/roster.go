@@ -101,15 +101,16 @@ func modelOf(a domain.Agent) string {
 	return string(a.Kind) + " " + model
 }
 
-// roleOf is the agent's role in this task, with the role it was recruited
-// for where that says something: implementer is every agent's default.
+// roleOf is the agent's part in this task, with its role on the task where
+// that says something: implementer is every agent's default, and a reviewer
+// or an observer is limited in what it may send and changes no files.
 func roleOf(t *domain.Task, a domain.Agent, p domain.AgentID) string {
 	role := "supporting"
 	if p == t.AuthorityAgent {
 		role = "authority"
 	}
-	if a.Role == domain.RoleReviewer || a.Role == domain.RoleObserver {
-		role += ", " + strings.ToLower(string(a.Role))
+	if r := domain.RoleOn(t, p, a.Role); r.ReadOnly() {
+		role += ", " + strings.ToLower(string(r))
 	}
 	return role
 }

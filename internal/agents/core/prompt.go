@@ -178,36 +178,51 @@ func WriteFollowUpNote(b *strings.Builder, t *domain.Task, m domain.Message) {
 
 // RenderBrief builds the full opening prompt: for an agent starting a
 // session, or rebuilding one it lost. rules is the agent's WriteRules,
-// "" for a read-only agent.
-func RenderBrief(t *domain.Task, m domain.Message, d Dialect, rules string) string {
-	s, _ := RenderBriefStats(t, m, d, rules)
+// "" for a read-only agent. role is the role the agent was registered
+// with; the prompt describes the role it plays on t (domain.RoleOn) and
+// offers only the types that role may send.
+func RenderBrief(t *domain.Task, m domain.Message, d Dialect, rules string, role domain.AgentRole) string {
+	s, _ := RenderBriefStats(t, m, d, rules, role)
 	return s
 }
 
 // RenderBriefStats is RenderBrief, with what the prompt is made of.
-func RenderBriefStats(t *domain.Task, m domain.Message, d Dialect, rules string) (string, ports.PromptStats) {
-	return briefBuilder(t, m, d, rules).finish(ports.PromptBrief)
+func RenderBriefStats(t *domain.Task, m domain.Message, d Dialect, rules string, role domain.AgentRole) (string, ports.PromptStats) {
+	return briefBuilder(t, m, d, rules, role).finish(ports.PromptBrief)
 }
 
 // briefBuilder writes the full brief, its sections marked.
-func briefBuilder(t *domain.Task, m domain.Message, d Dialect, rules string) *promptBuilder {
+func briefBuilder(t *domain.Task, m domain.Message, d Dialect, rules string, registered domain.AgentRole) *promptBuilder {
 	p := &promptBuilder{}
 	b := &p.b
 	self := m.ToAgent
 	authority := isAuthority(t, self)
+	role := domain.RoleOn(t, self, registered)
 
 	p.section(SectionOpening)
 	b.WriteString("You are a coding agent in a multi-agent deliberation. An orchestrator routes every\n")
 	b.WriteString("message; you never talk to another agent directly.\n\n")
 	p.section(SectionIdentity)
 	fmt.Fprintf(b, "YOUR AGENT ID: %s\n", self)
-	if authority {
+	switch {
+	case authority:
 		b.WriteString("YOUR ROLE: AUTHORITY. You hold final decision-making responsibility for this task.\n")
 		b.WriteString("Decide what investigation is needed, delegate it, weigh the answers, challenge\n")
 		b.WriteString("conclusions you do not believe, and issue the final decision when the evidence\n")
 		b.WriteString("supports one. Authority is responsibility, not correctness: change your position\n")
 		b.WriteString("when the evidence warrants it.\n")
-	} else {
+	case role == domain.RoleReviewer:
+		fmt.Fprintf(b, "YOUR ROLE: REVIEWER. The authority for this task is %s.\n", authorityOf(t))
+		b.WriteString("You may investigate, question, propose, review and CHALLENGE the authority. You change\n")
+		b.WriteString("no files and run no commands: a reviewer that edits what it reviews is not independent.\n")
+		b.WriteString("Disagreement is recorded, not suppressed, but back it with evidence.\n")
+		b.WriteString("You may NOT issue FINAL_DECISION; the orchestrator rejects it.\n")
+	case role == domain.RoleObserver:
+		fmt.Fprintf(b, "YOUR ROLE: OBSERVER. The authority for this task is %s.\n", authorityOf(t))
+		b.WriteString("You follow the work and inform: tell the others what they should know, and put any\n")
+		b.WriteString("question to the human. You change no files, and you do not review or take on work.\n")
+		b.WriteString("You may NOT issue FINAL_DECISION; the orchestrator rejects it.\n")
+	default:
 		fmt.Fprintf(b, "YOUR ROLE: SUPPORTING AGENT. The authority for this task is %s.\n", authorityOf(t))
 		b.WriteString("You may investigate, propose, implement, review and CHALLENGE the authority.\n")
 		b.WriteString("Disagreement is recorded, not suppressed, but back it with evidence.\n")
@@ -241,8 +256,8 @@ func briefBuilder(t *domain.Task, m domain.Message, d Dialect, rules string) *pr
 	p.section(SectionRecap)
 	WriteRecap(b, m)
 	writeIncoming(p, t, m)
-	writeRuleSection(p, authority, d, rules)
-	writeReplyFormat(p, t, self, d, showsIDs(m))
+	writeRuleSection(p, role, authority, d, rules)
+	writeReplyFormat(p, t, self, role, d, showsIDs(m))
 
 	// Task titles and agent-supplied content are free text; finish sanitizes
 	// them (SanitizePrompt).
@@ -251,31 +266,39 @@ func briefBuilder(t *domain.Task, m domain.Message, d Dialect, rules string) *pr
 
 // RenderTurn builds the prompt for a resumed session: the standing brief
 // around the incoming message. rules is the agent's WriteRules, "" for a
-// read-only agent.
-func RenderTurn(t *domain.Task, m domain.Message, d Dialect, rules string) string {
-	s, _ := RenderTurnStats(t, m, d, rules)
+// read-only agent; role is the role it was registered with (RenderBrief).
+func RenderTurn(t *domain.Task, m domain.Message, d Dialect, rules string, role domain.AgentRole) string {
+	s, _ := RenderTurnStats(t, m, d, rules, role)
 	return s
 }
 
 // RenderTurnStats is RenderTurn, with what the prompt is made of.
-func RenderTurnStats(t *domain.Task, m domain.Message, d Dialect, rules string) (string, ports.PromptStats) {
-	return turnBuilder(t, m, d, rules).finish(ports.PromptTurn)
+func RenderTurnStats(t *domain.Task, m domain.Message, d Dialect, rules string, role domain.AgentRole) (string, ports.PromptStats) {
+	return turnBuilder(t, m, d, rules, role).finish(ports.PromptTurn)
 }
 
 // turnBuilder writes the standing brief of a resumed turn, its sections
 // marked.
-func turnBuilder(t *domain.Task, m domain.Message, d Dialect, rules string) *promptBuilder {
+func turnBuilder(t *domain.Task, m domain.Message, d Dialect, rules string, registered domain.AgentRole) *promptBuilder {
 	p := &promptBuilder{}
 	b := &p.b
 	self := m.ToAgent
 	authority := isAuthority(t, self)
+	role := domain.RoleOn(t, self, registered)
 
 	p.section(SectionOpening)
 	b.WriteString("[orchestrator] This continues your session in the multi-agent deliberation.\n")
 	p.section(SectionIdentity)
-	if authority {
+	switch {
+	case authority:
 		fmt.Fprintf(b, "You are %s, the AUTHORITY: you issue the FINAL_DECISION.\n", self)
-	} else {
+	case role == domain.RoleReviewer:
+		fmt.Fprintf(b, "You are %s, a REVIEWER: the authority is %s; you change no files, and you may not issue "+
+			"FINAL_DECISION.\n", self, authorityOf(t))
+	case role == domain.RoleObserver:
+		fmt.Fprintf(b, "You are %s, an OBSERVER: the authority is %s; you only inform, and you ask only the human.\n",
+			self, authorityOf(t))
+	default:
 		fmt.Fprintf(b, "You are %s, a SUPPORTING AGENT: the authority is %s, and you may not issue FINAL_DECISION.\n",
 			self, authorityOf(t))
 	}
@@ -305,8 +328,8 @@ func turnBuilder(t *domain.Task, m domain.Message, d Dialect, rules string) *pro
 	p.section(SectionKnowledge)
 	writeKnowledge(b, m)
 	writeIncoming(p, t, m)
-	writeRuleSection(p, authority, d, rules)
-	writeReplyFormat(p, t, self, d, showsIDs(m))
+	writeRuleSection(p, role, authority, d, rules)
+	writeReplyFormat(p, t, self, role, d, showsIDs(m))
 	return p
 }
 
@@ -383,11 +406,11 @@ func writeKnowledge(b *strings.Builder, m domain.Message) {
 
 // writeRuleSection writes how the agent works with the others, then what it may do
 // to the project: read-only, or the write rules it was granted.
-func writeRuleSection(p *promptBuilder, authority bool, d Dialect, rules string) {
+func writeRuleSection(p *promptBuilder, role domain.AgentRole, authority bool, d Dialect, rules string) {
 	b := &p.b
 	p.section(SectionRules)
 	b.WriteString("\nRULES:\n")
-	WriteRoleGuide(b, authority, d)
+	WriteRoleGuide(b, role, authority, d)
 	if rules == "" {
 		fmt.Fprintf(b, "- %s\n", d.ReadOnly)
 		// "Supply a patch" was the old advice; nothing ever applied one.
@@ -410,14 +433,26 @@ func writeRuleSection(p *promptBuilder, authority bool, d Dialect, rules string)
 // it saw to say "I agree" -- and was refused, because APPROVE belongs to the
 // authority. It needed to know two things: how to get another agent to check
 // something, and how to record a judgement that is not a decision.
-func WriteRoleGuide(b *strings.Builder, authority bool, d Dialect) {
-	if authority {
+//
+// role is the role the agent plays on the task. An observer gets lines of
+// its own: the supporting agent's ways of working (a QUESTION to an agent,
+// a REVIEW) are refused from it.
+func WriteRoleGuide(b *strings.Builder, role domain.AgentRole, authority bool, d Dialect) {
+	switch {
+	case authority:
 		b.WriteString("- Send DELEGATE to have something investigated and IMPLEMENT to have files changed;\n")
 		b.WriteString("  say exactly what you want back.\n")
 		b.WriteString("- Supporting agents report judgements as REVIEW with verdict=approve, changes or reject.\n")
 		b.WriteString("  Those are advice. You weigh them and decide with APPROVE, REJECT or FINAL_DECISION.\n")
 		b.WriteString("- Before deciding, make sure the requests you sent have been answered.\n")
-	} else {
+	case role == domain.RoleObserver:
+		b.WriteString("- You only inform. Send INFORMATION when you notice something the others should know,\n")
+		b.WriteString("  and STATUS_UPDATE on longer work; neither asks anyone for anything.\n")
+		b.WriteString("- Put any question to the human (to=human); a QUESTION to an agent is refused.\n")
+		b.WriteString("- Asked something, reply with INFORMATION to whoever asked.\n")
+		b.WriteString("- " + NoticeRule)
+		return
+	default:
 		b.WriteString("- To have another agent check or investigate something, send it a QUESTION.\n")
 		b.WriteString("  Its ANSWER comes back to you; you do not need the authority to delegate it.\n")
 		b.WriteString("- When you have what you need, report to whoever asked you.\n")
@@ -438,7 +473,7 @@ func WriteRoleGuide(b *strings.Builder, authority bool, d Dialect) {
 // begin with" the header, so a header written before a tool call was lost
 // with everything after it; both now say the same thing. ids says whether
 // the messages were shown with ids the agent can cite.
-func writeReplyFormat(p *promptBuilder, t *domain.Task, self domain.AgentID, d Dialect, ids bool) {
+func writeReplyFormat(p *promptBuilder, t *domain.Task, self domain.AgentID, role domain.AgentRole, d Dialect, ids bool) {
 	b := &p.b
 	authority := isAuthority(t, self)
 	p.section(SectionReplyFormat)
@@ -454,9 +489,9 @@ func writeReplyFormat(p *promptBuilder, t *domain.Task, self domain.AgentID, d D
 	b.WriteString("Do not send thanks or acknowledgements.\n")
 	b.WriteString("Types you may send:\n")
 	p.section(SectionTypeGuide)
-	WriteTypeGuide(b, authority)
+	WriteTypeGuide(b, role, authority)
 	p.section(SectionExample)
-	typ, to, body := example(t, self)
+	typ, to, body := example(t, self, role)
 	b.WriteString("Example for this task:\n")
 	fmt.Fprintf(b, "  %s\n  %s\n", d.Header(string(typ), string(to)), body)
 }
@@ -465,8 +500,15 @@ func writeReplyFormat(p *promptBuilder, t *domain.Task, self domain.AgentID, d D
 // accepted: a type it may send, to an id it may address. The examples were
 // once fixed (type=DELEGATE to=codex, shown to agents that may not delegate,
 // in tasks with no "codex"), and a copied example was a refused message and
-// a paid retry.
-func example(t *domain.Task, self domain.AgentID) (domain.MessageType, domain.AgentID, string) {
+// a paid retry. An observer answers nobody, so its example informs.
+func example(t *domain.Task, self domain.AgentID, role domain.AgentRole) (domain.MessageType, domain.AgentID, string) {
+	if role == domain.RoleObserver && !isAuthority(t, self) {
+		to := domain.HumanAgentID
+		if t != nil {
+			to = authorityOf(t)
+		}
+		return domain.MsgInformation, to, "What I noticed that the others should know, with files and lines."
+	}
 	if t == nil {
 		return domain.MsgAnswer, domain.HumanAgentID, "What I found, with files and lines, and what I recommend."
 	}
@@ -482,8 +524,8 @@ func example(t *domain.Task, self domain.AgentID) (domain.MessageType, domain.Ag
 
 // typeGroups is the one table of what each message type is for, grouped by
 // purpose. Every prompt's type list is drawn from it, filtered by
-// domain.AllowedTypes, so both adapters say the same and an agent is offered
-// only what it may send.
+// domain.AllowedTypesFor for the agent's role, so both adapters say the same
+// and an agent is offered only what it may send.
 var typeGroups = []struct {
 	purpose string
 	types   []typeMeaning
@@ -519,19 +561,26 @@ type typeMeaning struct {
 	meaning string
 }
 
-// WriteTypeGuide writes the message types an agent may send, one line per
-// purpose, each with what it means.
-func WriteTypeGuide(b *strings.Builder, authority bool) {
+// WriteTypeGuide writes the message types an agent playing role may send
+// (domain.AllowedTypesFor), one line per purpose, each with what it means.
+// An observer's QUESTION says that it goes to the human only, since the
+// orchestrator refuses one addressed to an agent.
+func WriteTypeGuide(b *strings.Builder, role domain.AgentRole, authority bool) {
 	allowed := map[domain.MessageType]bool{}
-	for _, t := range domain.AllowedTypes(authority) {
+	for _, t := range domain.AllowedTypesFor(role, authority) {
 		allowed[t] = true
 	}
 	for _, g := range typeGroups {
 		var items []string
 		for _, tm := range g.types {
-			if allowed[tm.typ] {
-				items = append(items, fmt.Sprintf("%s (%s)", tm.typ, tm.meaning))
+			if !allowed[tm.typ] {
+				continue
 			}
+			meaning := tm.meaning
+			if tm.typ == domain.MsgQuestion && role == domain.RoleObserver && !authority {
+				meaning = "to the human only"
+			}
+			items = append(items, fmt.Sprintf("%s (%s)", tm.typ, meaning))
 		}
 		if len(items) > 0 {
 			fmt.Fprintf(b, "  %-10s %s\n", g.purpose+":", strings.Join(items, ", "))

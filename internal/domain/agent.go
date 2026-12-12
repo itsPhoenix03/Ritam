@@ -1,28 +1,75 @@
 package domain
 
-import "time"
+import (
+	"strings"
+	"time"
+)
 
-// AgentRole is the role label an agent is registered with. What the
-// orchestrator enforces is task-level authority (Task.AuthorityAgent and
-// MessageType.RequiresAuthority), not this label: on a task, every
-// participant other than the task's authority may send the same message
-// types, whatever its role. The label is shown in the roster and the UI.
+// AgentRole is the role an agent is registered with. Authority over a task
+// is not a role: it is decided per task (Task.AuthorityAgent), and the task's
+// authority may send every type whatever its role. A role limits the other
+// participants: a reviewer or an observer may send only what its part needs
+// (AllowedTypesFor), and changes no files whatever access the human granted
+// (ReadOnly). The orchestrator refuses the rest, so the limits hold however
+// an agent is prompted.
 type AgentRole string
 
 const (
 	// RoleAuthority marks an agent meant to hold authority. Holding it on a
-	// task is decided per task, by Task.AuthorityAgent.
+	// task is decided per task, by Task.AuthorityAgent; on a task it does not
+	// lead, it works as an implementer.
 	RoleAuthority AgentRole = "AUTHORITY"
-	// RoleImplementer is the default label: investigates, proposes,
-	// implements and reports results.
+	// RoleImplementer is the default role: investigates, proposes,
+	// implements and reports results, and writes as far as it is granted.
 	RoleImplementer AgentRole = "IMPLEMENTER"
-	// RoleReviewer labels an agent meant to review, challenge and provide
-	// evidence. Not enforced: nothing makes its review independent or binding.
+	// RoleReviewer reviews, questions, challenges and gives verdicts. It is
+	// read-only, since a reviewer that can edit what it reviews is not
+	// independent, and it has no implementation or test result to report.
 	RoleReviewer AgentRole = "REVIEWER"
-	// RoleObserver labels an agent meant only to receive information. Not
-	// enforced: an observer on a task may send what any supporting agent may.
+	// RoleObserver follows a task and informs. It is read-only, may send
+	// only INFORMATION and STATUS_UPDATE, and puts its questions to the
+	// human only, so it never sets the other agents work.
 	RoleObserver AgentRole = "OBSERVER"
 )
+
+// RoleOn is the role agent id plays on task t, given the role it was
+// registered with in the team. It is the one place a role is looked up: the
+// orchestrator's check of what an agent sends, the agent's grant and rights,
+// and its prompt all go through it, so they cannot disagree, and a role set
+// per task needs adding here alone.
+//
+// A role is read the way the settings write it, in any case. One that is
+// unknown or unset is IMPLEMENTER, never more: an implementer sends no
+// authority-only type and writes only as far as it was granted.
+func RoleOn(t *Task, id AgentID, registered AgentRole) AgentRole {
+	switch r := AgentRole(strings.ToUpper(strings.TrimSpace(string(registered)))); r {
+	case RoleAuthority, RoleReviewer, RoleObserver:
+		return r
+	}
+	return RoleImplementer
+}
+
+// ReadOnly reports whether the role keeps its agent from changing files,
+// whatever access the human granted: a reviewer's and an observer's.
+func (r AgentRole) ReadOnly() bool { return r == RoleReviewer || r == RoleObserver }
+
+// Widens reports whether role r lets an agent do more than role than: an
+// observer does least, then a reviewer, then an implementer, which a role
+// does not tell apart from an authority (authority is decided per task).
+// A project's settings may narrow an agent's role, never widen it.
+func (r AgentRole) Widens(than AgentRole) bool { return roleReach(r) > roleReach(than) }
+
+// roleReach ranks a role, read as RoleOn reads it, by what it lets an
+// agent do.
+func roleReach(r AgentRole) int {
+	switch RoleOn(nil, "", r) {
+	case RoleObserver:
+		return 0
+	case RoleReviewer:
+		return 1
+	}
+	return 2
+}
 
 // AgentState is the lifecycle state of an agent's runtime as tracked by the
 // agent manager. It is deliberately distinct from task state.
@@ -63,19 +110,19 @@ type Agent struct {
 	LastChanged time.Time
 }
 
-// CanIssueFinalDecision reports whether the role label is the authority's.
-// It is not what decides who may send a FINAL_DECISION: the orchestrator
-// checks Task.AuthorityAgent, which may be any participant whatever its role.
+// CanIssueFinalDecision reports whether the role is the authority's. It is
+// not what decides who may send a FINAL_DECISION: the orchestrator checks
+// Task.AuthorityAgent, which may be any participant whatever its role.
 func (r AgentRole) CanIssueFinalDecision() bool { return r == RoleAuthority }
 
-// CanImplement reports whether the role label is one meant to implement. The
-// UI uses it for display; whether an agent can change files is its write
-// access, which the orchestrator checks for IMPLEMENT.
+// CanImplement reports whether the role is one meant to implement. The UI
+// uses it for display; whether an agent can change files is its write
+// access, which a read-only role takes away (ReadOnly).
 func (r AgentRole) CanImplement() bool {
 	return r == RoleImplementer || r == RoleAuthority
 }
 
-// CanChallenge reports whether the role label is one meant to disagree. The
-// orchestrator does not call it: every participant may send CHALLENGE and
-// REVIEW, and disagreement is a first-class outcome.
+// CanChallenge reports whether the role may disagree. The orchestrator
+// enforces it through AllowedTypesFor, which offers CHALLENGE and REVIEW to
+// every role but the observer's.
 func (r AgentRole) CanChallenge() bool { return r != RoleObserver }

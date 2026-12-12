@@ -129,6 +129,9 @@ func New(d Deps) *Orchestrator {
 
 	events := NewEventBus(d.Storage.Events, log)
 	authority := NewAuthorityManager()
+	// Each agent's role, which limits what it may send, is the one the
+	// team registered it with.
+	authority.Team = d.Agents
 
 	o := &Orchestrator{
 		storage:              d.Storage,
@@ -1624,6 +1627,11 @@ func (o *Orchestrator) headerExample(t *domain.Task, agent domain.AgentID) strin
 				break
 			}
 		}
+	}
+	// An observer answers nobody: what it has to say it sends as
+	// INFORMATION, which its role lets it send to anyone.
+	if !slices.Contains(domain.AllowedTypesFor(o.Authority.RoleOf(t, agent), agent == t.AuthorityAgent), typ) {
+		typ = domain.MsgInformation
 	}
 	var kind domain.AgentKind
 	for _, a := range o.Agents.Statuses() {

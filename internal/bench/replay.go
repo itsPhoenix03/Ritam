@@ -474,9 +474,9 @@ func (a *replayAgent) turn(n int, t *domain.Task, in domain.Message) fake.Turn {
 	in = steadyBoard(in)
 	var stats ports.PromptStats
 	if n == 1 {
-		_, stats = core.RenderBriefStats(t, in, a.dialect, a.rules)
+		_, stats = core.RenderBriefStats(t, in, a.dialect, a.rules, a.info.Role)
 	} else {
-		_, stats = core.RenderTurnStats(t, in, a.dialect, a.rules)
+		_, stats = core.RenderTurnStats(t, in, a.dialect, a.rules, a.info.Role)
 	}
 	return fake.Turn{Reply: reply, Usage: &ports.Usage{
 		InputTokens: int64(EstimateTokens(stats.Total)), OutputTokens: int64(EstimateTokens(len(reply))), Prompt: &stats,

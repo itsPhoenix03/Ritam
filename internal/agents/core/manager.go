@@ -48,8 +48,9 @@ func (m *Manager) UseAccess(a *Access) { m.access = a }
 // AgentRights reports what agent id may do on task t, for the team roster
 // and the bus's check that a change is asked of an agent that can make it.
 // An agent builds only if it also writes: a read-only agent's CLI is given
-// no command rules (see WriteRules). A mock agent runs no CLI, so it has no
-// rights to report.
+// no command rules (see WriteRules). A reviewer or an observer neither
+// writes nor builds, whatever write access it was given. A mock agent runs
+// no CLI, so it has no rights to report.
 func (m *Manager) AgentRights(t *domain.Task, id domain.AgentID) (ports.AgentRights, bool) {
 	a, ok := m.reg.Get(id)
 	if m.access == nil || !ok || a.Kind == domain.AgentKindMock {
@@ -57,7 +58,7 @@ func (m *Manager) AgentRights(t *domain.Task, id domain.AgentID) (ports.AgentRig
 	}
 	m.access.mu.RLock()
 	defer m.access.mu.RUnlock()
-	writes := m.access.writers[id]
+	writes := m.access.writesLocked(t, id)
 	builders, everyone := m.access.buildersLocked(t)
 	return ports.AgentRights{Writes: writes, Builds: writes && (everyone || slices.Contains(builders, id))}, true
 }

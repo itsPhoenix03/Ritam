@@ -99,8 +99,12 @@ func (a *ClaudeCodeAdapter) UseAccess(acc *core.Access) { a.access = acc }
 // CanaryArgs is how the sandbox check runs this CLI: as a builder at the
 // any-command level, the most a builder is ever allowed.
 func (a *ClaudeCodeAdapter) CanaryArgs(string) []string {
-	return a.buildArgsFor(core.Grant{Level: domain.AccessAnyCommand, AnyCommand: true})
+	return a.buildArgsFor(core.Grant{Level: domain.AccessAnyCommand, AnyCommand: true}, a.writes(nil))
 }
+
+// writes reports whether a turn on task t may change the workspace
+// (core.TurnWrites): never for a reviewer or an observer.
+func (a *ClaudeCodeAdapter) writes(t *domain.Task) bool { return core.TurnWrites(t, a.id, a.cfg) }
 
 // grant is what the agent may run on task t under the current policy.
 func (a *ClaudeCodeAdapter) grant(t *domain.Task) core.Grant {
@@ -356,7 +360,7 @@ func (a *ClaudeCodeAdapter) invoke(ctx context.Context, t *domain.Task, m domain
 	// run. It spans the session-missing rerun below too, so one delivery is
 	// one change set.
 	ct, f := core.BeginChanges(ctx, a.changes,
-		core.ChangeScope(t, a.id, domain.AgentKindClaudeCode, m, a.cfg.AllowWrites))
+		core.ChangeScope(t, a.id, domain.AgentKindClaudeCode, m, a.writes(t)))
 	if f != nil {
 		if f.Kind == domain.FailureCancelled {
 			a.activity.Emit(ports.ActivityStatus, "cancelled")
@@ -532,14 +536,15 @@ func (a *ClaudeCodeAdapter) runTurn(ctx context.Context, t *domain.Task, m domai
 	// a narrowing of the access between the two still reaches this turn.
 	began := time.Now()
 	g := a.grant(t)
+	writes := a.writes(t)
 	// The write rules go inside the brief, before the reply format, which
 	// must be the last thing the model reads.
 	rules := ""
-	if a.cfg.AllowWrites {
+	if writes {
 		rules = core.WriteRules(core.ResolveWorkingDir(a.cfg.WorkingDir), g)
 	}
-	prompt, stats := renderFor(t, m, rules, resuming, sess.State == core.SessionRebuilt)
-	args := append(a.buildArgsFor(g), a.sessionArgs(t, sess, resuming)...)
+	prompt, stats := renderFor(t, m, rules, domain.AgentRole(a.cfg.Role), resuming, sess.State == core.SessionRebuilt)
+	args := append(a.buildArgsFor(g, writes), a.sessionArgs(t, sess, resuming)...)
 	args = append(args, budgetArgs(t, m)...)
 
 	// Claude files sessions by working directory and cannot resume one from
@@ -671,16 +676,17 @@ func reportedSessionID(stdout string) string {
 // stream-json is used rather than plain json so the UI can show the agent
 // working; --verbose is required by the CLI alongside it, and
 // --include-partial-messages is what turns whole messages into token deltas.
-func (a *ClaudeCodeAdapter) buildArgs() []string { return a.buildArgsFor(a.grant(nil)) }
+func (a *ClaudeCodeAdapter) buildArgs() []string { return a.buildArgsFor(a.grant(nil), a.writes(nil)) }
 
-// buildArgsFor is buildArgs under a given grant.
+// buildArgsFor is buildArgs under a given grant, for a turn that may write
+// or not (writes).
 //
 // The configured args go first and ritam's own flags after them, so a later
 // flag of ritam's wins any conflict; the configured ones are filtered as
 // well (safeExtraArgs). --verbose leads ritam's flags: should a configured
 // flag at the end be waiting for a value, it is the flag swallowed, which
 // fails the turn visibly instead of loosening anything.
-func (a *ClaudeCodeAdapter) buildArgsFor(g core.Grant) []string {
+func (a *ClaudeCodeAdapter) buildArgsFor(g core.Grant, writes bool) []string {
 	args := append(a.safeExtraArgs(),
 		"--verbose",
 		"-p",
@@ -696,7 +702,7 @@ func (a *ClaudeCodeAdapter) buildArgsFor(g core.Grant) []string {
 		args = append(args, "--settings", settings)
 	}
 
-	if a.cfg.AllowWrites {
+	if writes {
 		// File edits inside the working directory, which is the workspace,
 		// are accepted without asking; anywhere else they are refused (see
 		// writeModeTools), and so are edits to ritam's own files and the

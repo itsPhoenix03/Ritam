@@ -1,6 +1,7 @@
 package domain
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -256,25 +257,84 @@ func VerdictOf(m *Message) (Verdict, bool) {
 	return ParseVerdict(m.Metadata[MetaVerdict])
 }
 
-// AllowedTypes lists the message types an agent is offered. The authority is
-// offered everything; a supporting agent everything that does not require
-// authority. Prompts list exactly these, so an agent is never offered a type
-// the orchestrator will refuse.
+// AllowedTypes lists the message types an implementer is offered: the
+// authority everything, a supporting agent everything that does not require
+// authority. It is AllowedTypesFor with the default role.
+func AllowedTypes(authority bool) []MessageType {
+	return AllowedTypesFor(RoleImplementer, authority)
+}
+
+// reviewerTypes are what a reviewer that does not hold the task's authority
+// may send: it asks, answers, informs, proposes, judges and reports
+// progress. It changes no files and runs no commands, so it has no
+// implementation or test result to report.
+var reviewerTypes = []MessageType{
+	MsgQuestion, MsgAnswer, MsgInformation, MsgProposal, MsgReview, MsgChallenge, MsgStatusUpdate,
+}
+
+// observerTypes are what an observer that does not hold the task's authority
+// may send: it informs and reports progress, and its questions go to the
+// human only (the orchestrator checks the recipient). It answers nobody and
+// judges nothing, so it never becomes part of the work it watches.
+var observerTypes = []MessageType{MsgQuestion, MsgInformation, MsgStatusUpdate}
+
+// AllowedTypesFor lists the message types an agent playing role on a task
+// is offered, in protocol order; authority says whether it holds the task's
+// authority. Prompts list exactly these, and the orchestrator refuses any
+// other type, so an agent is never offered a type it would be refused.
+//
+// The task's authority is offered everything, whatever its role: authority
+// is the human's choice for the task, and a task whose authority could not
+// decide could not end. A role limits every other participant. An
+// implementer, and a role that is unknown, is offered everything that does
+// not require authority; a reviewer and an observer only what their part
+// needs. Their lists are written out rather than derived, so a type added
+// to the protocol later is offered to neither until it is decided they
+// should send it.
 //
 // ERROR is offered to nobody: it is how the orchestrator reports a refused or
 // unreadable reply. An agent describing its own trouble says so in an ANSWER
-// or STATUS_UPDATE, which does not read as a protocol fault.
-func AllowedTypes(authority bool) []MessageType {
+// or STATUS_UPDATE, which does not read as a protocol fault. The orchestrator
+// still accepts an agent's ERROR, from every role, as it always has.
+func AllowedTypesFor(role AgentRole, authority bool) []MessageType {
+	offered := func(t MessageType) bool { return !t.RequiresAuthority() }
+	switch {
+	case authority:
+		offered = func(MessageType) bool { return true }
+	case role == RoleReviewer:
+		offered = func(t MessageType) bool { return slices.Contains(reviewerTypes, t) }
+	case role == RoleObserver:
+		offered = func(t MessageType) bool { return slices.Contains(observerTypes, t) }
+	}
 	var out []MessageType
 	for _, t := range AllMessageTypes() {
-		if t == MsgError {
-			continue
-		}
-		if authority || !t.RequiresAuthority() {
+		if t != MsgError && offered(t) {
 			out = append(out, t)
 		}
 	}
 	return out
+}
+
+// AlternativeFor says what an agent playing role should send instead of t,
+// a type it may not send, so a refusal can tell it how to recover. It is ""
+// when there is nothing to suggest.
+//
+// An observer is pointed at what it may send whatever it tried, since the
+// supporting alternatives (a REVIEW, a PROPOSAL, a QUESTION to an agent)
+// would be refused from it as well.
+func AlternativeFor(role AgentRole, t MessageType) string {
+	switch role {
+	case RoleObserver:
+		return "an observer only informs: send INFORMATION or STATUS_UPDATE, and put any question " +
+			"to the human (to=human)"
+	case RoleReviewer:
+		switch t {
+		case MsgImplementationResult, MsgTestResult:
+			return "a reviewer changes no files and runs no commands: send a REVIEW with your verdict, " +
+				"or INFORMATION with what you found"
+		}
+	}
+	return SupportingAlternative(t)
 }
 
 // SupportingAlternative says what a supporting agent should send instead of

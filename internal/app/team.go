@@ -714,6 +714,7 @@ func (tm *Team) register(r recruitRecord) (domain.Agent, error) {
 	}
 	if tm.access != nil {
 		tm.access.SetWrites(id, ac.AllowWrites && kind != domain.AgentKindMock)
+		tm.access.SetRole(id, role)
 	}
 	a := domain.Agent{ID: id, DisplayName: strings.ToUpper(r.Name), Kind: kind, Role: role, Model: r.Model,
 		Enabled: true, State: domain.AgentStateStopped}

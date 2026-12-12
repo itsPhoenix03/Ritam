@@ -107,6 +107,37 @@ func ImplementerBehavior() Behavior {
 	}
 }
 
+// ReviewerBehavior models a reviewer: it answers what it is asked as an
+// implementer does, but asked to change files it reviews instead. Its role
+// lets it change nothing and send no IMPLEMENTATION_RESULT, so the
+// implementer's reply would be refused.
+func ReviewerBehavior() Behavior {
+	base := ImplementerBehavior()
+	return func(self domain.AgentID, t *domain.Task, in domain.Message) []domain.Message {
+		switch in.Type {
+		case domain.MsgImplement, domain.MsgRequestChange:
+			m := reply(domain.MsgReview, in.FromAgent,
+				"I review and change no files: ask an implementer to make this change.", false)
+			m.Metadata = map[string]string{domain.MetaVerdict: string(domain.VerdictChanges)}
+			return []domain.Message{m}
+		}
+		return base(self, t, in)
+	}
+}
+
+// ObserverBehavior models an observer: it answers nobody, so whatever asks
+// it for something gets INFORMATION back, the one reply its role lets it
+// send to an agent.
+func ObserverBehavior() Behavior {
+	return func(self domain.AgentID, t *domain.Task, in domain.Message) []domain.Message {
+		if !in.RequiresResponse && !in.Type.ExpectsResponse() {
+			return nil
+		}
+		return []domain.Message{reply(domain.MsgInformation, in.FromAgent,
+			"I only observe this task and take on no work.", false)}
+	}
+}
+
 // ChallengingImplementerBehavior behaves like ImplementerBehavior except that
 // it disputes a DELEGATE with a CHALLENGE instead of investigating, exercising
 // the disagreement flow.

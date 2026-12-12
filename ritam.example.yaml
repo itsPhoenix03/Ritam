@@ -23,10 +23,10 @@
 #     field you need. Agents the project does not list are kept.
 # A project's files may tighten anything but not loosen limits (the idle
 # timeout and the rate-limit wait included), choose the programs run or their
-# arguments, give agents write access, switch the mock agents off, keep tasks
-# only in memory, change backups or the proxy, or make change capture see or
-# keep less; what they ask for beyond that is held back and you are told at
-# start.
+# arguments, give agents write access or a wider role, switch the mock agents
+# off, keep tasks only in memory, change backups or the proxy, or make change
+# capture see or keep less; what they ask for beyond that is held back and you
+# are told at start.
 #
 # Keys are read exactly as written here, capitals included: a key ritam does
 # not know (maxDailyCostUsd for maxDailyCostUSD) stops it starting, with the

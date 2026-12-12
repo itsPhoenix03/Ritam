@@ -113,7 +113,7 @@ func TestTheRosterGivesTheAuthoritysOpeningBriefEachAgentsRights(t *testing.T) {
 	rules := core.WriteRules("/work/project", acc.GrantFor(r.task, "opus-1", nil))
 	dialect := core.Dialect{Marker: "@@ORCH",
 		ReadOnly: "You are READ-ONLY: you can read, grep and glob files, but you cannot edit anything or run shell commands."}
-	prompt := core.RenderBrief(r.task, got[0], dialect, rules)
+	prompt := core.RenderBrief(r.task, got[0], dialect, rules, domain.RoleAuthority)
 	prompt = strings.ReplaceAll(prompt, string(r.task.ID), "TASK-ID")
 	prompt = regexp.MustCompile(`\b\d+[smh]\)`).ReplaceAllString(prompt, "0s)")
 	checkGolden(t, "authority_opening_mixed_team", prompt)

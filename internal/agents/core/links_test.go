@@ -62,7 +62,7 @@ func TestShortIDsInSingleFrames(t *testing.T) {
 	m := domain.Message{ID: "MSG-77", ShortID: "M7", FromAgent: "opus-1", ToAgent: "codex-1", Type: domain.MsgQuestion,
 		Content: "Which handler clears it?", Metadata: map[string]string{ports.ShortIDsMetadataKey: "on",
 			ports.RefsMetadataKey: "Referenced M2 (ANSWER from sonnet-1, 10:02): In auth/logout.go:41."}}
-	got := RenderTurn(t0, m, codexDialect, "")
+	got := RenderTurn(t0, m, codexDialect, "", domain.RoleImplementer)
 	for _, want := range []string{
 		"--- INCOMING QUESTION FROM opus-1 · M7 ---\nWhich handler clears it?\n--- END ---\n" +
 			"Referenced M2 (ANSWER from sonnet-1, 10:02): In auth/logout.go:41.\n",
@@ -75,20 +75,20 @@ func TestShortIDsInSingleFrames(t *testing.T) {
 
 	old := m
 	old.ShortID, old.Metadata = "", map[string]string{ports.ShortIDsMetadataKey: "on"}
-	if got := RenderBrief(t0, old, testDialect, ""); !strings.Contains(got, "--- INCOMING QUESTION FROM opus-1 · MSG-77 ---") ||
+	if got := RenderBrief(t0, old, testDialect, "", domain.RoleImplementer); !strings.Contains(got, "--- INCOMING QUESTION FROM opus-1 · MSG-77 ---") ||
 		!strings.Contains(got, "Add re=<id> when") {
 		t.Errorf("a message with no short id shows its id:\n%s", got)
 	}
 
 	notice := domain.Message{ID: "MSG-78", ShortID: "M8", FromAgent: domain.OrchestratorID, ToAgent: "codex-1",
 		Type: domain.MsgError, Content: "Your reply could not be read.", Metadata: map[string]string{ports.ShortIDsMetadataKey: "on"}}
-	if got := RenderTurn(t0, notice, codexDialect, ""); !strings.Contains(got, "--- NOTICE FROM orchestrator · M8 ---") {
+	if got := RenderTurn(t0, notice, codexDialect, "", domain.RoleImplementer); !strings.Contains(got, "--- NOTICE FROM orchestrator · M8 ---") {
 		t.Errorf("a notice shows its id:\n%s", got)
 	}
 
 	off := m
 	off.Metadata = nil
-	got = RenderTurn(t0, off, codexDialect, "")
+	got = RenderTurn(t0, off, codexDialect, "", domain.RoleImplementer)
 	if strings.Contains(got, "M7") || strings.Contains(got, "MSG-77") || strings.Contains(got, "RE=<id>") ||
 		strings.Contains(got, "Referenced") {
 		t.Errorf("unmarked, no ids are shown:\n%s", got)

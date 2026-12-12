@@ -113,7 +113,9 @@ func (b *MessageBus) Route(ctx context.Context, t *domain.Task, m *domain.Messag
 		var v *Violation
 		if errors.As(err, &v) {
 			evtType := domain.EvtValidationRejected
-			if v.Kind == ViolationAuthority {
+			// A role exceeded is an authority exceeded: what the agent may
+			// send was decided for it, by its authority or by its role.
+			if v.Kind == ViolationAuthority || v.Kind == ViolationRole {
 				evtType = domain.EvtAuthorityViolation
 			}
 			b.events.emit(ctx, evtType, t.ID, m.FromAgent, v.Error(), map[string]string{

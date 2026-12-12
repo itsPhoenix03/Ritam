@@ -43,7 +43,17 @@ The provider-neutral message protocol agents use to talk to the orchestrator and
 | `FINAL_DECISION` | the outcome; ends the task | authority only |
 | `ERROR` | how the orchestrator reports a refused or unreadable reply | offered to no agent |
 
-`MessageType.RequiresAuthority()` is true for the seven authority-only types. A supporting agent is offered only the others (`domain.AllowedTypes`), and a refusal tells it what to send instead (`domain.SupportingAlternative`): a `REVIEW` with a verdict instead of `APPROVE`/`REJECT`/`REQUEST_CHANGE`, a `QUESTION` instead of `DELEGATE`/`IMPLEMENT`/`TASK_ASSIGNMENT`, a `PROPOSAL` instead of `FINAL_DECISION`. Agent role labels (`REVIEWER`, `OBSERVER`) change none of this; only the task's authority does.
+`MessageType.RequiresAuthority()` is true for the seven authority-only types. A supporting agent is offered only the others (`domain.AllowedTypes`), and a refusal tells it what to send instead (`domain.SupportingAlternative`): a `REVIEW` with a verdict instead of `APPROVE`/`REJECT`/`REQUEST_CHANGE`, a `QUESTION` instead of `DELEGATE`/`IMPLEMENT`/`TASK_ASSIGNMENT`, a `PROPOSAL` instead of `FINAL_DECISION`.
+
+An agent's role narrows this further (`domain.AllowedTypesFor`, with the role read through `domain.RoleOn`, which takes an unknown or unset role as `IMPLEMENTER`). "Anyone" in the table means any agent whose role allows it:
+
+| Role | May send |
+|---|---|
+| `AUTHORITY`, `IMPLEMENTER` | every type a supporting agent may send |
+| `REVIEWER` | `QUESTION`, `ANSWER`, `INFORMATION`, `PROPOSAL`, `REVIEW`, `CHALLENGE`, `STATUS_UPDATE`; it changes no files and runs no commands |
+| `OBSERVER` | `INFORMATION`, `STATUS_UPDATE`, and a `QUESTION` to `human` only; it changes no files and runs no commands |
+
+The task's authority may send every type whatever its role, though a `REVIEWER` or `OBSERVER` holding it is still read-only. Each agent's prompt offers only what its role may send. A refused type is a `ROLE_VIOLATION`, whose notice says what the role may send instead (`domain.AlternativeFor`): a reviewer asked for `IMPLEMENTATION_RESULT` or `TEST_RESULT` is pointed at a `REVIEW` or `INFORMATION`, an observer at `INFORMATION`, `STATUS_UPDATE` or a question to `human`. An agent's `ERROR` is accepted from every role, although no agent is offered it.
 
 ## 3. The three kinds of sender
 
@@ -72,9 +82,10 @@ The ledger drives reminders, pauses for an unanswered human question, the caveat
 3. A task that is `PAUSED`, `COMPLETED`, `FAILED` or `CANCELLED` accepts nothing from an agent: `STATE_VIOLATION`.
 4. The sender must be a participant: `IDENTITY_VIOLATION`.
 5. An authority-only type from anyone but the task's authority: `AUTHORITY_VIOLATION`.
-6. A `REVIEW` verdict must read as approve, changes or reject (common spellings are normalised): else `PROTOCOL_VIOLATION`. A verdict on any other type is dropped.
-7. Routing: the recipient must be `*`, `human` or another participant of the task; empty, self-addressed, `orchestrator` or a non-participant is a `ROUTING_VIOLATION`.
-8. An `IMPLEMENT` to an agent that cannot write files is a `ROUTING_VIOLATION` naming the agents that can. `REQUEST_CHANGE` is let through: it is also how the authority asks a read-only reviewer to revise its own work.
+6. A type the sender's role may not send, or an observer's `QUESTION` to anyone but `human`: `ROLE_VIOLATION` (section 2), reported as an `AuthorityViolation` event. An agent's `ERROR` is never refused for its role. Tests: `TestReviewerCannotSendImplementationResult`, `TestObserverOnlyInformational`.
+7. A `REVIEW` verdict must read as approve, changes or reject (common spellings are normalised): else `PROTOCOL_VIOLATION`. A verdict on any other type is dropped.
+8. Routing: the recipient must be `*`, `human` or another participant of the task; empty, self-addressed, `orchestrator` or a non-participant is a `ROUTING_VIOLATION`.
+9. An `IMPLEMENT` to an agent that cannot write files is a `ROUTING_VIOLATION` naming the agents that can. `REQUEST_CHANGE` is let through: it is also how the authority asks a read-only reviewer to revise its own work.
 
 Then `MessageBus.checkLinks` checks an agent's links, which are optional: `re=` must name a message of the task sent to the sender (to it, to everyone by someone else, or a notice), since answering anything else would close another agent's request; `refs=` must name messages the sender sent or was sent, at most five (the rest are not looked at), since each is quoted to a recipient that was not sent it; `change=` must read as a change set id (`CS-7`). Short ids are turned into the ids they stand for. A link that does not hold is dropped, not refused: the message is delivered and the sender gets the partial-reply notice (section 8) naming it. Tests: `TestReMustNameAMessageTheSenderWasSent`, `TestRefsAreCheckedAndLimited`, `TestChangeIsAChangeSetID`, `TestReInvalidIsProtocolNoteNotRejection`.
 
@@ -118,7 +129,7 @@ For Claude Code the reply is the `result` of the final `stream-json` event; for 
 
 ## 9. The prompts
 
-`core.RenderBrief` (a new or rebuilt session) and `core.RenderTurn` (every resumed turn) lay a prompt out in the same order: who the agent is and its role on this task (authority or supporting), the task (a resumed turn repeats its title and the first lines of the description), who it may address (dropped agents left out), shared knowledge, the recap (new sessions only), what arrived, the rules (how it works with the others, and either the read-only note or its write rules for the access level), and last the reply format with the types this agent may send, each with its meaning. Golden files under `internal/agents/core/testdata/prompts` and `internal/orchestrator/testdata/prompts` pin the text (`TestGoldenPromptsMatchTheirFiles`).
+`core.RenderBrief` (a new or rebuilt session) and `core.RenderTurn` (every resumed turn) lay a prompt out in the same order: who the agent is and its role on this task (authority, supporting, reviewer or observer), the task (a resumed turn repeats its title and the first lines of the description), who it may address (dropped agents left out), shared knowledge, the recap (new sessions only), what arrived, the rules (how it works with the others, and either the read-only note or its write rules for the access level), and last the reply format with the types this agent's role may send, each with its meaning (a reviewer's or observer's rules carry the read-only note, whatever it was let write). Golden files under `internal/agents/core/testdata/prompts` and `internal/orchestrator/testdata/prompts` pin the text (`TestGoldenPromptsMatchTheirFiles`).
 
 ## 10. Disagreements
 

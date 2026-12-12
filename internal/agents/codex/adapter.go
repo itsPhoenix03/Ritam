@@ -162,6 +162,10 @@ func (a *CodexAdapter) UseAccess(acc *core.Access) { a.access = acc }
 // runs, with its reply written to replyFile.
 func (a *CodexAdapter) CanaryArgs(replyFile string) []string { return a.buildArgs(replyFile) }
 
+// writes reports whether a turn on task t may change the workspace
+// (core.TurnWrites): never for a reviewer or an observer.
+func (a *CodexAdapter) writes(t *domain.Task) bool { return core.TurnWrites(t, a.id, a.cfg) }
+
 // ID returns the agent's identity.
 func (a *CodexAdapter) ID() domain.AgentID { return a.id }
 
@@ -276,7 +280,7 @@ func (a *CodexAdapter) invoke(ctx context.Context, t *domain.Task, m domain.Mess
 	// run. It spans the thread-missing rerun below too, so one delivery is
 	// one change set.
 	ct, f := core.BeginChanges(ctx, a.changes,
-		core.ChangeScope(t, a.id, domain.AgentKindCodex, m, a.cfg.AllowWrites))
+		core.ChangeScope(t, a.id, domain.AgentKindCodex, m, a.writes(t)))
 	if f != nil {
 		if f.Kind == domain.FailureCancelled {
 			a.activity.Emit(ports.ActivityStatus, "cancelled")
@@ -440,19 +444,21 @@ func (a *CodexAdapter) runTurn(ctx context.Context, t *domain.Task, m domain.Mes
 	// grant is read once: the brief and the build folder must agree.
 	began := time.Now()
 	var g core.Grant
+	writes := a.writes(t)
 	// The write rules go inside the brief, before the reply format, which
 	// must be the last thing the model reads.
 	rules := ""
-	if a.cfg.AllowWrites {
+	if writes {
 		g = a.access.GrantFor(t, a.id, a.cfg.AllowedCommands)
 		rules = core.WriteRules(core.ResolveWorkingDir(a.cfg.WorkingDir), g)
 	}
 	// A turn that resumes nothing while a thread of Codex's is on record
 	// replaces it: the thread was lost, or made outside the workspace.
-	text, prompt := renderFor(t, m, rules, resuming, sess.Kind == domain.AgentKindCodex && sess.ID != "")
-	args := a.buildArgs(lastMessage)
+	text, prompt := renderFor(t, m, rules, domain.AgentRole(a.cfg.Role), resuming,
+		sess.Kind == domain.AgentKindCodex && sess.ID != "")
+	args := a.argsFor(lastMessage, writes)
 	if resuming {
-		args = a.buildResumeArgs(sess.ID, lastMessage)
+		args = a.resumeArgsFor(sess.ID, lastMessage, writes)
 		// `exec resume` has no --cd, so the turn runs where the thread lives.
 		if sess.WorkingDir != "" {
 			runner.WorkingDir = sess.WorkingDir
@@ -607,8 +613,13 @@ func unsafeConfigOverride(kv string) bool {
 // buildArgs assembles the CLI invocation. The prompt is not included: it is
 // written to the process's stdin via the `-` positional argument.
 func (a *CodexAdapter) buildArgs(lastMessageFile string) []string {
+	return a.argsFor(lastMessageFile, a.writes(nil))
+}
+
+// argsFor is buildArgs for a turn that may write or not (writes).
+func (a *CodexAdapter) argsFor(lastMessageFile string, writes bool) []string {
 	sandbox := "read-only"
-	if a.cfg.AllowWrites {
+	if writes {
 		sandbox = "workspace-write"
 	}
 
@@ -630,7 +641,7 @@ func (a *CodexAdapter) buildArgs(lastMessageFile string) []string {
 		"--color", "never",
 		"--output-last-message", lastMessageFile,
 	)
-	args = append(args, writeConfinement(a.cfg.AllowWrites)...)
+	args = append(args, writeConfinement(writes)...)
 	args = append(args, isolation...)
 	args = append(args, a.hookArgs()...)
 	if a.cfg.WorkingDir != "" {
@@ -668,8 +679,14 @@ var isolation = []string{"-c", "mcp_servers={}"}
 // overrides so it wins. This was checked live: with the override, a resumed
 // turn asked to write a file could not.
 func (a *CodexAdapter) buildResumeArgs(thread, lastMessageFile string) []string {
+	return a.resumeArgsFor(thread, lastMessageFile, a.writes(nil))
+}
+
+// resumeArgsFor is buildResumeArgs for a turn that may write or not
+// (writes).
+func (a *CodexAdapter) resumeArgsFor(thread, lastMessageFile string, writes bool) []string {
 	sandbox := "read-only"
-	if a.cfg.AllowWrites {
+	if writes {
 		sandbox = "workspace-write"
 	}
 	args := []string{"exec", "resume"}
@@ -682,7 +699,7 @@ func (a *CodexAdapter) buildResumeArgs(thread, lastMessageFile string) []string 
 		"--skip-git-repo-check",
 		"-c", fmt.Sprintf("sandbox_mode=%q", sandbox),
 	)
-	args = append(args, writeConfinement(a.cfg.AllowWrites)...)
+	args = append(args, writeConfinement(writes)...)
 	args = append(args, isolation...)
 	args = append(args, a.hookArgs()...)
 	return append(args,
