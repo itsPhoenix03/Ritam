@@ -396,6 +396,44 @@ func TestPowerShellArraysLeaveTheOtherArgumentsInPlace(t *testing.T) {
 	}
 }
 
+// TestPowerShellColonTakesTheNextWord: a parameter written "-Name:" with
+// nothing after the colon takes the next word as its value, whatever the
+// word is, as PowerShell binds it. A value glued to the colon is still the
+// whole value, and with no word left nothing more is read.
+func TestPowerShellColonTakesTheNextWord(t *testing.T) {
+	for _, tc := range []struct{ code, want, not string }{
+		{`Remove-Item -Path: C:\Users\me -Recurse -Force`, "delete:home", ""},
+		{`Remove-Item -LiteralPath: C:\Users\me -Recurse`, "delete:home", ""},
+		{`ri -lp: C:\Users\me -r`, "delete:home", ""},
+		{`Remove-Item -Path: src,C:\Users\me -Recurse`, "delete:home", ""},
+		{`Remove-Item -Path: $x -Recurse`, "delete:unknown", ""},
+		{`Copy-Item -Path: src -Destination: C:\Users\me\x`, "write:home", ""},
+		// A switch takes the word too, so the word after that is the path.
+		{`Remove-Item -Recurse: $true C:\Users\me`, "delete:home", "delete:workspace"},
+		// A word that starts with "-" is the value, not a parameter.
+		{`Remove-Item -Path: -Recurse`, "delete:workspace", ""},
+	} {
+		c := Shell(PowerShell, tc.code, "", windowsEnv())
+		cmd := find(c, "remove-item")
+		if cmd == nil {
+			cmd = find(c, "copy-item")
+		}
+		if cmd == nil || !slices.Contains(zones(cmd), tc.want) || tc.not != "" && slices.Contains(zones(cmd), tc.not) {
+			t.Errorf("%q: want %s and no %q, got programs %v, paths %v", tc.code, tc.want, tc.not, progs(c), c.Paths)
+		}
+	}
+	ri := find(Shell(PowerShell, `Remove-Item -Path:src -Recurse`, "", windowsEnv()), "remove-item")
+	if ri == nil || !slices.Contains(ri.Flags, Flag{Name: "-path", Value: "src"}) ||
+		!slices.Contains(ri.Flags, Flag{Name: "-recurse"}) {
+		t.Errorf("Remove-Item -Path:src -Recurse: %+v", ri)
+	}
+	// PowerShell refuses to parse a script with nothing after the colon.
+	if ri := find(Shell(PowerShell, `Remove-Item -Recurse -Path:`, "", windowsEnv()), "remove-item"); ri == nil ||
+		len(ri.Paths) != 0 {
+		t.Errorf("Remove-Item -Recurse -Path: %+v", ri)
+	}
+}
+
 // TestPipelineInputIsBound: a cmdlet with no -Path acts on what the
 // pipeline brings: a known string, or what the command before it lists.
 func TestPipelineInputIsBound(t *testing.T) {

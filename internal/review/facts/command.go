@@ -814,14 +814,21 @@ func psFlags(prog string, args []word) parsed {
 			name := resolve(strings.ToLower(head))
 			f := Flag{Name: name}
 			lastBound = ""
-			if inline {
-				f.Value = val
-				p.vals[name] = append(p.vals[name], -1)
-				lastBound = name
-			} else if takes(name) && i+1 < len(args) {
+			// A colon with nothing after it in the word takes the next word
+			// as the value, whatever that word is, and for a switch too:
+			// PowerShell binds C:\x to -Path in -Path: C:\x, -x in -Path: -x,
+			// and $false in -WhatIf: $false, so the word after that is no
+			// longer taken for the path. With no word left, PowerShell
+			// refuses to parse the script, and nothing more is read.
+			switch {
+			case (inline && val == "" || !inline && takes(name)) && i+1 < len(args):
 				i++
 				f.Value = args[i].value
 				p.vals[name] = append(p.vals[name], i)
+				lastBound = name
+			case inline:
+				f.Value = val
+				p.vals[name] = append(p.vals[name], -1)
 				lastBound = name
 			}
 			p.flags = append(p.flags, f)
@@ -1097,7 +1104,8 @@ func (b *builder) paths(c *Command, rc *rawCmd, args []word, pf parsed, st *sh) 
 // -WhatIf given alone or as -WhatIf:$true, every time it is given, before
 // any --, after which a -WhatIf is a word and not the switch.
 // -WhatIf:$false and -WhatIf:0 still do the work, and so does a value
-// only known at run time, which never reaches the parameters.
+// only known at run time, which never reaches the parameters, and any
+// value in the word after "-WhatIf:".
 func whatIf(pf parsed) bool {
 	given, isTrue := 0, 0
 	for _, f := range pf.flags {
@@ -1112,9 +1120,18 @@ func whatIf(pf parsed) bool {
 		}
 	}
 	// Each -WhatIf:value leaves an index in vals, and the bare switch none,
-	// so every value given must be true. "-WhatIf:" with nothing after the
-	// colon has an empty value, like the bare switch, but PowerShell binds
-	// the next word to it, $false as well as $true.
+	// so every value given must be true. A value glued to the colon leaves
+	// -1. A value in the word after "-WhatIf:" leaves that word's index:
+	// PowerShell binds it, $true as well as $false, but it is never taken
+	// for a preview, because a preview lets a delete through, and the safe
+	// reading of a spelling that unusual is the delete. "-WhatIf:" with no
+	// word after it, which PowerShell refuses to parse, has an empty value,
+	// which is not true.
+	for _, i := range pf.vals["-whatif"] {
+		if i >= 0 {
+			return false
+		}
+	}
 	return given > 0 && len(pf.vals["-whatif"]) == isTrue
 }
 

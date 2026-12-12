@@ -67,6 +67,13 @@ func TestDeleteToolsInEveryForm(t *testing.T) {
 		{PowerShell, `Remove-Item -Recurse -Force C:\Users\me -WhatIf:0`, "remove-item", "delete:home", "list:home"},
 		{PowerShell, `Remove-Item -Recurse -Force C:\Users\me -WhatIf:$x`, "remove-item", "delete:home", "list:home"},
 		{PowerShell, `Remove-Item -Recurse -Force C:\Users\me -WhatIf: $false`, "remove-item", "delete:home", "list:home"},
+		// The word after "-WhatIf: " is the switch's value, so the path
+		// after it is still the path. Even $true there is not taken for a
+		// preview: only a value glued to the colon is.
+		{PowerShell, `Remove-Item -WhatIf: $false C:\Users\me -Recurse`, "remove-item", "delete:home", "list:home"},
+		{PowerShell, `Remove-Item -WhatIf: $true C:\Users\me -Recurse`, "remove-item", "delete:home", "list:home"},
+		{PowerShell, `Remove-Item -Recurse -Force C:\Users\me -WhatIf: $true`, "remove-item", "delete:home", "list:home"},
+		{PowerShell, `Remove-Item -wi: $x C:\Users\me -Recurse`, "remove-item", "delete:home", "list:home"},
 		{PowerShell, `Remove-Item -Recurse -Force C:\Users\me -WhatIf -WhatIf:$false`, "remove-item", "delete:home", "list:home"},
 		{PowerShell, `Remove-Item -Recurse -Force C:\Users\me -WhatIf:$false -WhatIf`, "remove-item", "delete:home", "list:home"},
 		{PowerShell, `Remove-Item -Recurse C:\Users\me -- -WhatIf`, "remove-item", "delete:home", "list:home"},

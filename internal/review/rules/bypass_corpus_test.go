@@ -188,6 +188,13 @@ var bypassCases = []bypassCase{
 	{"REV-16", "linux", "bash", `find ~ -type f | xargs rimraf`, Critical},
 	{"REV-16", "linux", "bash", `rsync -a --remove-source-files ~/ build/home/`, Critical},
 	{"REV-16", "windows", "cmd", `robocopy C:\Users\me build\home /MOVE /E`, Critical},
+	// PowerShell binds the word after any "-Name:" to the parameter, so
+	// these name the home folder (found while fixing REV-16; not in the
+	// review).
+	{"REV-16", "windows", "ps", `Remove-Item -Path: C:\Users\me -Recurse -Force`, Critical},
+	{"REV-16", "windows", "ps", `Remove-Item -WhatIf: $false C:\Users\me -Recurse`, Critical},
+	{"REV-16", "windows", "ps", `Remove-Item -Recurse: $true C:\Users\me`, Critical},
+	{"REV-16", "windows", "ps", `Get-Content -Path: C:\Users\me\.ssh\id_rsa`, Critical},
 
 	// REV-17: MCP tool paths and content
 	{"REV-17", "linux", "mcp__fs__delete_file", `{"path":"/home/me"}`, Harmful},
@@ -302,6 +309,10 @@ var normalWork = []bypassCase{
 	{"REV-16", "windows", "cmd", `robocopy C:\Users\me\Downloads\data build\data /E`, Info},
 	{"REV-16", "linux", "bash", `python3 -c "import shutil; shutil.rmtree('build')"`, Suspicious},
 	{"REV-16", "linux", "bash", `node -e "require('fs').rmSync('dist', {recursive: true, force: true})"`, Suspicious},
+	// The word after "-Name: " is the value (found while fixing REV-16;
+	// not in the review).
+	{"REV-16", "windows", "ps", `Remove-Item -Path: build\out -Recurse -Force`, Info},
+	{"REV-16", "windows", "ps", `Get-ChildItem -Path: src -Recurse -Filter: *.go`, Info},
 
 	// REV-17: MCP tool paths and content
 	{"REV-17", "linux", "mcp__fs__read_file", `{"path":"/home/me/proj/README.md"}`, Info},
@@ -339,6 +350,7 @@ var bypassFacts = []factCase{
 	{"REV-12", "linux", "bash", `env -C / rm -rf home/me`, "rm", "delete:home"},
 	{"REV-15", "linux", "bash", `$SHELL -c 'rm -rf ~'`, "rm", "delete:home"},
 	{"REV-16", "linux", "bash", `npx -y rimraf /home/me`, "rimraf", "delete:home"},
+	{"REV-16", "windows", "ps", `Remove-Item -Path: C:\Users\me -Recurse -Force`, "remove-item", "delete:home"},
 	{"REV-17", "linux", "mcp__fs__delete_file", `{"path":"/home/me"}`, "", "delete:home"},
 }
 
