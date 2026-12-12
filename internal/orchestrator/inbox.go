@@ -768,15 +768,29 @@ func (o *Orchestrator) saveTurn(ctx context.Context, rec *turnRec, create bool) 
 // of this turn sends again: the message a retry retries, without its note;
 // nil when that is d.
 func (o *Orchestrator) sendTurn(ctx context.Context, t *domain.Task, agent domain.AgentID, d, orig *domain.Message, ids []domain.MessageID) error {
-	send := func() error {
-		if d.Type == domain.MsgTaskAssignment {
-			return o.Agents.SendTask(ctx, t, *d)
+	// What is sent names the turn (ports.TurnIDMetadataKey), so the change
+	// set the turn makes names it too. It is a copy: what a retry sends again
+	// is d, and the retry is a turn of its own.
+	send := func(turn domain.TurnID) error {
+		m := *d
+		m.Metadata = make(map[string]string, len(d.Metadata)+1)
+		for k, v := range d.Metadata {
+			m.Metadata[k] = v
 		}
-		return o.Agents.Send(ctx, t, *d)
+		// A turn id that came in on d is never passed on: only the turn this
+		// send opens may be named.
+		delete(m.Metadata, ports.TurnIDMetadataKey)
+		if turn != "" {
+			m.Metadata[ports.TurnIDMetadataKey] = string(turn)
+		}
+		if m.Type == domain.MsgTaskAssignment {
+			return o.Agents.SendTask(ctx, t, m)
+		}
+		return o.Agents.Send(ctx, t, m)
 	}
 	ib := o.inbox(t.ID)
 	if ib == nil {
-		return send()
+		return send("")
 	}
 	expectUsage := false
 	if ad, ok := o.Agents.AdapterFor(t.ID, agent); ok {
@@ -795,7 +809,7 @@ func (o *Orchestrator) sendTurn(ctx context.Context, t *domain.Task, agent domai
 	// Opened before the send, so a turn that ends at once still finds it;
 	// tmu keeps its end waiting until it is recorded and marked sent.
 	ib.open[agent] = append(ib.open[agent], rec)
-	if err := send(); err != nil {
+	if err := send(rec.ID); err != nil {
 		ib.open[agent] = ib.open[agent][:len(ib.open[agent])-1]
 		return err
 	}
@@ -862,7 +876,17 @@ func (ib *taskInbox) popOpen(agent domain.AgentID) *turnRec {
 // some turn, so the turns of a task add up to what the task was billed: one
 // no turn can take (none was handed over in this run) gets a record of its
 // own, carrying no messages.
+//
+// A report that names a change set (ports.Usage.ChangeSet) links it to the
+// turn that made it, and announces it (EvtChangeCaptured) once the turns are
+// recorded.
 func (o *Orchestrator) turnUsage(ctx context.Context, id domain.TaskID, agent domain.AgentID, u ports.Usage) {
+	cs := o.reportedChangeSet(ctx, id, agent, u.ChangeSet)
+	if cs != nil {
+		// Deferred first, so it runs last: after the turn is recorded and
+		// tmu is released.
+		defer o.Events.emit(ctx, domain.EvtChangeCaptured, id, agent, cs.Summary(), cs.Details())
+	}
 	ib := o.inbox(id)
 	if ib == nil {
 		return
@@ -871,14 +895,17 @@ func (o *Orchestrator) turnUsage(ctx context.Context, id domain.TaskID, agent do
 	defer ib.tmu.Unlock()
 	ib.reportsUsage[agent] = true
 	last := ib.last[agent]
+	var took *turnRec
 	switch rec := ib.popOpenUnlessPending(agent); {
 	case rec != nil:
 		addTurnUsage(rec, u)
 		o.endTurn(ctx, ib, rec, domain.TurnCompleted, "")
+		took = rec
 	case last != nil:
 		last.pending = false
 		addTurnUsage(last, u)
 		o.saveTurn(ctx, last, false)
+		took = last
 	default:
 		now := time.Now()
 		rec := &turnRec{Turn: domain.Turn{ID: domain.NewTurnID(), TaskID: id, AgentID: agent, StartedAt: now,
@@ -886,7 +913,55 @@ func (o *Orchestrator) turnUsage(ctx context.Context, id domain.TaskID, agent do
 		addTurnUsage(rec, u)
 		ib.last[agent] = rec
 		o.saveTurn(ctx, rec, true)
+		took = rec
 	}
+	if cs != nil {
+		o.linkChangeSet(ctx, ib, agent, cs, took)
+	}
+}
+
+// reportedChangeSet is the change set a usage report names, if it is one of
+// agent's on task id; nil otherwise, with the reason logged.
+func (o *Orchestrator) reportedChangeSet(ctx context.Context, id domain.TaskID, agent domain.AgentID, csID domain.ChangeSetID) *domain.ChangeSet {
+	if csID == "" || o.storage.ChangeSets == nil {
+		return nil
+	}
+	cs, err := o.storage.ChangeSets.Get(ctx, csID)
+	if err != nil {
+		o.log.Warn("read a turn's change set", "taskId", string(id), "agentId", string(agent),
+			"changeSet", string(csID), "error", err)
+		return nil
+	}
+	if cs.TaskID != id || cs.AgentID != agent {
+		o.log.Warn("a usage report named another turn's change set", "taskId", string(id),
+			"agentId", string(agent), "changeSet", string(csID))
+		return nil
+	}
+	return cs
+}
+
+// linkChangeSet records cs on the turn that made it: the one its TurnID
+// names, which may not be the turn the report was billed to (took) when
+// reports and turns are out of step; took only when cs names no turn.
+// Called with ib.tmu held.
+func (o *Orchestrator) linkChangeSet(ctx context.Context, ib *taskInbox, agent domain.AgentID, cs *domain.ChangeSet, took *turnRec) {
+	rec := took
+	if cs.TurnID != "" {
+		rec = nil
+		for _, r := range append([]*turnRec{ib.last[agent]}, ib.open[agent]...) {
+			if r != nil && r.ID == cs.TurnID {
+				rec = r
+				break
+			}
+		}
+	}
+	if rec == nil {
+		o.log.Warn("no turn on record for a change set", "taskId", string(cs.TaskID), "agentId", string(agent),
+			"changeSet", string(cs.ID), "turn", string(cs.TurnID))
+		return
+	}
+	rec.ChangeSet = cs.ID
+	o.saveTurn(ctx, rec, false)
 }
 
 // popOpenUnlessPending takes agent's oldest open turn, unless its last turn

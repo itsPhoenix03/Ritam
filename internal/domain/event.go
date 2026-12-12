@@ -159,6 +159,12 @@ const (
 	// limit:<what>; absent when it ended by itself), durationMs, backend,
 	// stdoutBytes, stderrBytes.
 	EvtSandboxCommand EventType = "SandboxCommand"
+
+	// EvtChangeCaptured records what a turn of an agent that may write
+	// changed in the workspace, stored as a change set; an external one
+	// (no agent) records changes found between turns, which no agent's turn
+	// made. Details: changeSet, files, added, removed, turn, hash.
+	EvtChangeCaptured EventType = "ChangeCaptured"
 )
 
 // Event is one entry in a task's chronological log. Events are append-only.

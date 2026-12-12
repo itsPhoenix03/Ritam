@@ -61,6 +61,10 @@ func TestMain(m *testing.M) {
 		fakeCanaryCLI()
 		os.Exit(0)
 	}
+	if os.Getenv(writerHelperEnv) == "1" {
+		fakeWriterCLI()
+		os.Exit(0)
+	}
 	os.Exit(m.Run())
 }
 

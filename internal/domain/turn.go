@@ -29,6 +29,9 @@ type Turn struct {
 	InputTokens     int64
 	OutputTokens    int64
 	CacheReadTokens int64
+	// ChangeSet is what the turn changed in the workspace, "" when it
+	// changed nothing or could not (a read-only turn).
+	ChangeSet ChangeSetID
 }
 
 // Clone returns a deep copy of the turn.

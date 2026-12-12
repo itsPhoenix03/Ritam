@@ -83,6 +83,9 @@ type CodexAdapter struct {
 	access *core.Access
 	// hooks is ritam's review of tool calls (see hooks.go); nil for none.
 	hooks ports.HookMonitor
+	// changes records what each turn changes in the workspace; nil records
+	// nothing.
+	changes ports.ChangeMonitor
 }
 
 // New builds an adapter for id using cfg. When cfg.Executable is empty, the
@@ -132,6 +135,10 @@ func New(id domain.AgentID, cfg config.AgentConfig, log *logging.Logger) *CodexA
 // UseGuard has ritam's own files checked after every CLI invocation, and
 // put back if the agent changed them (see core.FileGuard).
 func (a *CodexAdapter) UseGuard(g *core.FileGuard) { a.runner.Guard = g }
+
+// UseChanges has what every turn changes in the workspace recorded as a
+// change set (see ports.ChangeMonitor).
+func (a *CodexAdapter) UseChanges(c ports.ChangeMonitor) { a.changes = c }
 
 // UseSessions points the adapter at the shared, persistent session registry.
 func (a *CodexAdapter) UseSessions(r *core.SessionRegistry) {
@@ -264,6 +271,21 @@ func (a *CodexAdapter) invoke(ctx context.Context, t *domain.Task, m domain.Mess
 	}
 	a.activity.Emit(ports.ActivityStatus, core.WorkingOn(m))
 
+	// What the turn changes in the workspace is recorded: the change turn
+	// opens before the CLI runs, and a turn that cannot be recorded does not
+	// run. It spans the thread-missing rerun below too, so one delivery is
+	// one change set.
+	ct, f := core.BeginChanges(ctx, a.changes,
+		core.ChangeScope(t, a.id, domain.AgentKindCodex, m, a.cfg.AllowWrites))
+	if f != nil {
+		if f.Kind == domain.FailureCancelled {
+			a.activity.Emit(ports.ActivityStatus, "cancelled")
+			return
+		}
+		a.fail(f)
+		return
+	}
+
 	key := core.SessionKeyFor(t, a.id)
 	sess, resuming := a.sessions.Get(key)
 	resuming = resuming && sess.Kind == domain.AgentKindCodex && sess.ID != ""
@@ -299,15 +321,29 @@ func (a *CodexAdapter) invoke(ctx context.Context, t *domain.Task, m domain.Mess
 			core.ResolveWorkingDir(a.cfg.WorkingDir), a.cfg.Model)
 	}
 
+	// The runner has waited for the CLI's processes and the file guard has
+	// put back what it guards, so what is left is the turn's change.
+	changeSet := core.EndChanges(ctx, ct, a.log, a.id)
+
 	// Spending is reported whatever the turn's outcome: a failed turn still
 	// cost what it cost. It is reported last, after the turn's messages: a
 	// turn that crosses the budget pauses the task, and the reply already
 	// paid for has to reach it first. The session saved below keeps the
-	// thread totals the next turn's share is measured from.
+	// thread totals the next turn's share is measured from. The report also
+	// names the turn's change set, so one is sent for a change set even when
+	// no spending was read.
+	var usage *ports.Usage
 	if res != nil {
 		if tot := parseUsage(res.Stdout); tot != nil {
-			defer a.emit(ports.Outbound{AgentID: a.id, Usage: turnUsage(&sess, *tot)})
+			usage = turnUsage(&sess, *tot)
 		}
+	}
+	if usage == nil && changeSet != "" {
+		usage = &ports.Usage{}
+	}
+	if usage != nil {
+		usage.ChangeSet = changeSet
+		defer a.emit(ports.Outbound{AgentID: a.id, Usage: usage})
 	}
 
 	// Record the thread whenever Codex created one, even if the turn then

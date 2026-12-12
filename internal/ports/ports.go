@@ -146,6 +146,7 @@ type Storage struct {
 	Artifacts     ArtifactRepository
 	Deliveries    DeliveryRepository
 	Turns         TurnRepository
+	ChangeSets    ChangeSetRepository
 
 	// Tx runs a group of writes as one; the backend sets it. Callers use
 	// WithTx rather than this field.
@@ -267,6 +268,9 @@ type Usage struct {
 	// length; it is reported so a growing history can be seen.
 	CacheReadTokens int64
 	CostUSD         float64
+	// ChangeSet is what the turn changed in the workspace, as the change
+	// monitor stored it; "" when it changed nothing.
+	ChangeSet domain.ChangeSetID
 }
 
 // ActivityKind classifies a chunk of live agent output.
@@ -348,6 +352,13 @@ const ProtocolProblemsMetadataKey = "protocolProblems"
 // cap passes it on. It is never shown to the agent. Absent, the task has no
 // cost limit or the delivery did not come through the orchestrator's inbox.
 const TurnBudgetMetadataKey = "turnBudgetUSD"
+
+// TurnIDMetadataKey carries, on a delivery, the id of the turn the
+// orchestrator hands it over as (domain.TurnID). An adapter passes it to the
+// change monitor, so the change set a turn makes names the turn. It is never
+// shown to the agent, and an agent cannot set it: the orchestrator writes it
+// on every turn it hands over.
+const TurnIDMetadataKey = "turnId"
 
 // BatchCapable is implemented by adapters whose agent reads a prompt. When
 // several messages are waiting for such an agent they are combined into one

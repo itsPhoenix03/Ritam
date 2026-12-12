@@ -293,11 +293,13 @@ review:
   #    onFailure: block
 
 # Change capture: what each turn of an agent that may write changed in the
-# workspace, with the content of the files it changed kept, compressed and
-# each content once, in .ritam/blobs, so that a change can be shown and
-# undone. Not running yet: these settings are checked now and take effect
-# once capture is built. A project's settings may make capture see or keep
-# more, never less.
+# workspace is stored as a change set (CS-001, ...) linked to the turn, and
+# what changed between turns as one with no agent. The content of the files
+# changed is kept, compressed and each content once, in .ritam/blobs, so
+# that a change can be shown and undone; the last snapshot is kept in
+# .ritam/changes. Both are made at the first writing turn. keepBlobs is
+# checked but not applied yet: nothing removes kept content so far. A
+# project's settings may make capture see or keep more, never less.
 changes:
   # Turning it off is for your global settings only.
   enabled: true
@@ -316,7 +318,9 @@ changes:
   # this, not raise it.
   maxFileBytes: 4194304
   # One turn of an agent that may write runs at a time in this workspace,
-  # so each change is told apart. A project may not turn this off.
+  # so each change is told apart; the next waits for it. Off, writing turns
+  # overlap and a change may be put down to either. A project may not turn
+  # this off.
   serializeWriters: true
   # How long kept content that no recorded change needs any more stays
   # before it is removed. A project may lengthen this, not shorten it.

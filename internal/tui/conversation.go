@@ -83,6 +83,10 @@ func convShowsEvent(e domain.Event) bool {
 		domain.EvtHookMissed, domain.EvtHookFailed, domain.EvtToolBlocked, domain.EvtToolApproval, domain.EvtReviewMode,
 		domain.EvtSandboxUnavailable:
 		return true
+	case domain.EvtChangeCaptured:
+		// What an agent changed in the workspace, and what changed between
+		// turns, is what the human reviews and may undo.
+		return true
 	}
 	return false
 }

@@ -163,6 +163,9 @@ type ClaudeCodeAdapter struct {
 	// hooks is ritam's review of tool calls: when set, the CLI runs ritam's
 	// hook before every tool call, and each turn is opened with it.
 	hooks ports.HookMonitor
+	// changes records what each turn changes in the workspace; nil records
+	// nothing.
+	changes ports.ChangeMonitor
 }
 
 // New builds an adapter for id using cfg. When cfg.Executable is empty, the
@@ -218,6 +221,10 @@ func (a *ClaudeCodeAdapter) UseGuard(g *core.FileGuard) { a.runner.Guard = g }
 // UseHooks has every tool call the agent makes go through ritam's hook
 // first (see hookSettings), and records each call against its turn.
 func (a *ClaudeCodeAdapter) UseHooks(h ports.HookMonitor) { a.hooks = h }
+
+// UseChanges has what every turn changes in the workspace recorded as a
+// change set (see ports.ChangeMonitor).
+func (a *ClaudeCodeAdapter) UseChanges(c ports.ChangeMonitor) { a.changes = c }
 
 // UseSessions points the adapter at the shared, persistent session registry.
 func (a *ClaudeCodeAdapter) UseSessions(r *core.SessionRegistry) {
@@ -344,6 +351,21 @@ func (a *ClaudeCodeAdapter) invoke(ctx context.Context, t *domain.Task, m domain
 	}
 	a.activity.Emit(ports.ActivityStatus, core.WorkingOn(m))
 
+	// What the turn changes in the workspace is recorded: the change turn
+	// opens before the CLI runs, and a turn that cannot be recorded does not
+	// run. It spans the session-missing rerun below too, so one delivery is
+	// one change set.
+	ct, f := core.BeginChanges(ctx, a.changes,
+		core.ChangeScope(t, a.id, domain.AgentKindClaudeCode, m, a.cfg.AllowWrites))
+	if f != nil {
+		if f.Kind == domain.FailureCancelled {
+			a.activity.Emit(ports.ActivityStatus, "cancelled")
+			return
+		}
+		a.fail(f)
+		return
+	}
+
 	sess, resuming := a.openSession(t)
 	res, streamed, streamErr, err := a.runTurn(ctx, t, m, sess, resuming)
 	failure := turnFailure(res, err)
@@ -360,26 +382,39 @@ func (a *ClaudeCodeAdapter) invoke(ctx context.Context, t *domain.Task, m domain
 		res, streamed, streamErr, err = a.runTurn(ctx, t, m, sess, false)
 		failure = turnFailure(res, err)
 	}
+	// The runner has waited for the CLI's processes and the file guard has
+	// put back what it guards, so what is left is the turn's change.
+	changeSet := core.EndChanges(ctx, ct, a.log, a.id)
 
 	// Spending is reported whatever the turn's outcome: a failed turn still
 	// cost what it cost. It is reported last, after the turn's messages: a
 	// turn that crosses the budget pauses the task, and the reply already
-	// paid for has to reach it first.
+	// paid for has to reach it first. The report also names the turn's
+	// change set, so one is sent for a change set even when no spending was
+	// read.
 	//
 	// Claude reports total_cost_usd for the whole session -- it restores
 	// the running total when a session is resumed -- so the turn's cost is
 	// how far that total grew. The token counts are the turn's own.
+	var usage *ports.Usage
 	if res != nil {
 		if u := parseUsage(res.Stdout); u != nil {
 			u.CostUSD = sess.CostSince(u.CostUSD)
 			a.saveSession(sess)
-			defer a.emit(ports.Outbound{AgentID: a.id, Usage: u})
-		} else if u := partialUsage(res.Stdout); u != nil {
+			usage = u
+		} else {
 			// Killed before the result: its tokens, cost unknown. The
 			// session's running cost is left as it was, so the next turn's
 			// result is not charged twice.
-			defer a.emit(ports.Outbound{AgentID: a.id, Usage: u})
+			usage = partialUsage(res.Stdout)
 		}
+	}
+	if usage == nil && changeSet != "" {
+		usage = &ports.Usage{}
+	}
+	if usage != nil {
+		usage.ChangeSet = changeSet
+		defer a.emit(ports.Outbound{AgentID: a.id, Usage: usage})
 	}
 
 	switch {

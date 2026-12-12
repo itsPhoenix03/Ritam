@@ -1,5 +1,169 @@
 package domain
 
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// ChangeSetID identifies a change set: "CS-007", numbered per project from
+// the "changeset" sequence.
+type ChangeSetID string
+
+// FormatChangeSetID renders a sequential change-set number.
+func FormatChangeSetID(n int) ChangeSetID { return ChangeSetID(fmt.Sprintf("CS-%03d", n)) }
+
+// ParseChangeSetID reads a change set's id as the human types it: "CS-7",
+// "cs-007" or "7" all name CS-007. It reports false for anything else.
+func ParseChangeSetID(s string) (ChangeSetID, bool) {
+	s = strings.TrimSpace(s)
+	if len(s) >= 3 && strings.EqualFold(s[:3], "CS-") {
+		s = s[3:]
+	}
+	if s == "" || strings.Trim(s, "0123456789") != "" || len(s) > 9 {
+		return "", false
+	}
+	n, err := strconv.Atoi(s)
+	if err != nil || n <= 0 {
+		return "", false
+	}
+	return FormatChangeSetID(n), true
+}
+
+// ChangeState is where a change set stands. Capture leaves it captured; the
+// checks, reviews, landing and the human move it on.
+type ChangeState string
+
+const (
+	// ChangeCaptured is stored, with no checks run yet.
+	ChangeCaptured ChangeState = "captured"
+	// ChangeChecked has had the automated checks run on it.
+	ChangeChecked ChangeState = "checked"
+	// ChangeInReview has a review requested.
+	ChangeInReview ChangeState = "in-review"
+	// ChangeApproved has every gate satisfied.
+	ChangeApproved ChangeState = "approved"
+	ChangeRejected ChangeState = "rejected"
+	// ChangeLanded was applied to the workspace from a lane.
+	ChangeLanded   ChangeState = "landed"
+	ChangeReverted ChangeState = "reverted"
+	// ChangeSuperseded is replaced by a later change set of the same lane.
+	ChangeSuperseded ChangeState = "superseded"
+	// ChangeConflicted could not be landed or reverted whole.
+	ChangeConflicted ChangeState = "conflicted"
+)
+
+// ChangeSet is what one turn changed in a folder tree: the files it added,
+// modified, deleted or renamed, with their content hashes before and after.
+// One with no agent is external: changes found between turns, made by the
+// human or a tool, which are never put down to an agent.
+type ChangeSet struct {
+	ID     ChangeSetID `json:"id"`
+	TaskID TaskID      `json:"taskId"`
+	// TurnID is the turn that made the change, "" for an external one or
+	// one whose turn is not known.
+	TurnID  TurnID  `json:"turnId"`
+	AgentID AgentID `json:"agentId"` // "" = external
+	Lane    string  `json:"lane,omitempty"`
+	// Root is the absolute folder the paths are relative to.
+	Root  string       `json:"root"`
+	Files []FileChange `json:"files"`
+	// Hash names exactly what changed (ChangeSetHash): what a review or a
+	// verification binds to.
+	Hash       string      `json:"hash"`
+	State      ChangeState `json:"state"`
+	Supersedes ChangeSetID `json:"supersedes,omitempty"`
+	// Patch is where the change's unified diff was written, once it was.
+	Patch string `json:"patch,omitempty"`
+	// Note says how the change set came about when that is not plain: the
+	// changes an interrupted turn left behind.
+	Note      string    `json:"note,omitempty"`
+	CreatedAt time.Time `json:"createdAt"`
+	UpdatedAt time.Time `json:"updatedAt"`
+	// Version is the stored revision this copy was read at (see
+	// Task.Version); an update written from an older one is refused.
+	Version int64 `json:"-"`
+}
+
+// Clone returns a deep copy of the change set.
+func (c *ChangeSet) Clone() *ChangeSet {
+	if c == nil {
+		return nil
+	}
+	cp := *c
+	cp.Files = slices.Clone(c.Files)
+	return &cp
+}
+
+// External reports whether the change set is no agent's: changes found
+// between turns.
+func (c *ChangeSet) External() bool { return c.AgentID == "" }
+
+// ChangeSetHash is "sha256:<hex>" over one line per file, sorted: the
+// operation, the path, the path it was renamed from, the content hashes and
+// the modes before and after, separated by tabs, each path quoted. Quoting
+// keeps a tab or a line break in a file name from making two different sets
+// of changes hash alike, and the modes and the old path are in it so that a
+// change of either is a different change set to whoever reviewed the first.
+func ChangeSetHash(files []FileChange) string {
+	lines := make([]string, len(files))
+	for i, f := range files {
+		lines[i] = fmt.Sprintf("%s\t%s\t%s\t%s\t%s\t%o\t%o\n", f.Op, strconv.Quote(f.Path), strconv.Quote(f.OldPath),
+			f.OldHash, f.NewHash, f.OldMode, f.NewMode)
+	}
+	slices.Sort(lines)
+	h := sha256.New()
+	for _, l := range lines {
+		h.Write([]byte(l))
+	}
+	return "sha256:" + hex.EncodeToString(h.Sum(nil))
+}
+
+// Summary is the one line an event or a list gives a change set: who
+// changed how many files, and lines, in which set.
+func (c *ChangeSet) Summary() string {
+	added, removed := c.Lines()
+	files := fmt.Sprintf("%d files", len(c.Files))
+	if len(c.Files) == 1 {
+		files = "1 file"
+	}
+	what := fmt.Sprintf("%s (+%d −%d) in %s", files, added, removed, c.ID)
+	switch {
+	case !c.External():
+		return fmt.Sprintf("%s changed %s", c.AgentID, what)
+	case c.Note != "":
+		return fmt.Sprintf("changes made between turns: %s; %s", what, c.Note)
+	}
+	return "changes made between turns: " + what
+}
+
+// Details are a change set's facts as event details.
+func (c *ChangeSet) Details() map[string]string {
+	added, removed := c.Lines()
+	d := map[string]string{"changeSet": string(c.ID), "files": strconv.Itoa(len(c.Files)),
+		"added": strconv.Itoa(added), "removed": strconv.Itoa(removed), "hash": c.Hash}
+	if c.TurnID != "" {
+		d["turn"] = string(c.TurnID)
+	}
+	if c.Note != "" {
+		d["note"] = c.Note
+	}
+	return d
+}
+
+// Lines totals the lines the change set's text files gained and lost.
+func (c *ChangeSet) Lines() (added, removed int) {
+	for _, f := range c.Files {
+		added += f.Added
+		removed += f.Removed
+	}
+	return added, removed
+}
+
 // FileOp is what a change did to one file.
 type FileOp string
 
@@ -29,8 +193,9 @@ type FileChange struct {
 	Binary  bool   `json:"binary,omitempty"`
 	Added   int    `json:"added,omitempty"` // lines; text files only
 	Removed int    `json:"removed,omitempty"`
-	// TooLarge is a file over changes.maxFileBytes: no content was kept, so
-	// it cannot be shown or reverted.
+	// TooLarge is a file of which no copy was kept, on one side at least:
+	// it was over changes.maxFileBytes, or its content could not be read
+	// back. It cannot be shown or reverted.
 	TooLarge bool `json:"tooLarge,omitempty"`
 	// Ignored is a file .gitignore ignores, on either side: its hash was
 	// taken but no content kept, so there is no diff.

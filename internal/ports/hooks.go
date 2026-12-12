@@ -36,6 +36,13 @@ type TurnScope struct {
 	// Only, when set, is the one shell command the turn may run, exactly,
 	// and nothing else: the sandbox check's.
 	Only string
+	// TurnID is the orchestrator's id of the turn (TurnIDMetadataKey on
+	// what it delivered), "" when the delivery carried none.
+	TurnID domain.TurnID
+	// Writes says the turn may change the workspace: the agent may edit
+	// files, or run any command. Build commands at the lower levels write
+	// only to the agent's build folder, which change capture leaves out.
+	Writes bool
 }
 
 // HookCommand is the program a CLI runs as its pre-tool hook.

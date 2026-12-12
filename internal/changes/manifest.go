@@ -43,6 +43,9 @@ type Manifest struct {
 	Root    string           `json:"root"`
 	TakenAt time.Time        `json:"at"`
 	Entries map[string]Entry `json:"entries"`
+	// rules are the .gitignore files' rules the snapshot was taken with,
+	// by folder, for a later snapshot to reuse (ScanOptions.RulesOf).
+	rules ignoreRules
 }
 
 // ScanOptions say what a snapshot leaves out and keeps.
@@ -67,6 +70,11 @@ type ScanOptions struct {
 	// modification time are unchanged since keeps its hash, unread, as long
 	// as its content is in Blobs when Blobs is set.
 	Prev *Manifest
+	// RulesOf, when set, is an earlier snapshot whose .gitignore rules
+	// apply instead of the files' as they are now: a turn's own edits to
+	// .gitignore then cannot hide what the turn changed from its end
+	// snapshot.
+	RulesOf *Manifest
 }
 
 // DefaultExcludeDirs are the folders a snapshot skips by default: ritam's
@@ -162,7 +170,35 @@ func Scan(ctx context.Context, root string, o ScanOptions) (*Manifest, error) {
 	case walkErr != nil:
 		return nil, fmt.Errorf("changes: snapshot %s: %w", abs, walkErr)
 	}
+	s.m.rules = s.ignores
 	return s.m, nil
+}
+
+// Seen reports whether a snapshot taken with o, whose .gitignore rules were
+// those of m, would look at the entry at rel: no folder on the way to it is
+// left out, and it is not left out itself. An ignored file is seen (it is
+// recorded, by hash). It tells an entry that went from a snapshot because it
+// is left out now from one that was removed.
+func (o ScanOptions) Seen(m *Manifest, rel string) bool { return o.seer(m)(rel) }
+
+// seer is Seen for many paths against the same snapshot.
+func (o ScanOptions) seer(m *Manifest) func(rel string) bool {
+	s := &scanner{opts: o, env: facts.Env{OS: globOS()}, dirs: o.ExcludeDirs}
+	if s.dirs == nil {
+		s.dirs = DefaultExcludeDirs
+	}
+	if m != nil {
+		s.ignores = m.rules
+	}
+	return func(rel string) bool {
+		names := strings.Split(rel, "/")
+		for i := 1; i < len(names); i++ {
+			if s.skipDir(strings.Join(names[:i], "/"), names[i-1]) {
+				return false
+			}
+		}
+		return !s.excluded(rel)
+	}
 }
 
 // globOS is the OS name the review rules' globs are matched for, which
@@ -297,6 +333,12 @@ func (s *scanner) link(e *Entry) bool {
 // loadIgnore reads the .gitignore file of the folder at rel, if any.
 func (s *scanner) loadIgnore(rel string) {
 	if !s.opts.RespectGitignore {
+		return
+	}
+	if s.opts.RulesOf != nil {
+		if rules := s.opts.RulesOf.rules[rel]; len(rules) > 0 {
+			s.ignores[rel] = rules
+		}
 		return
 	}
 	name := ignoreFile

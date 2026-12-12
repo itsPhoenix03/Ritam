@@ -29,6 +29,7 @@ func storageOn(db dbtx, tx ports.Transactor) *ports.Storage {
 		Artifacts:     &sqlArtifacts{db},
 		Deliveries:    &sqlDeliveries{db},
 		Turns:         &sqlTurns{db},
+		ChangeSets:    &sqlChangeSets{db},
 		Tx:            tx,
 	}
 }

@@ -340,6 +340,27 @@ var migrations = []string{
 	);
 	CREATE INDEX turns_task ON turns(task_id, seq);
 	`,
+
+	// 5: what each write-enabled turn changed in the workspace, so a change
+	// can be reviewed, verified and reverted on its own, and on each turn
+	// the change set it made.
+	`
+	CREATE TABLE changesets (
+		seq        INTEGER PRIMARY KEY AUTOINCREMENT, -- creation order
+		id         TEXT NOT NULL UNIQUE,
+		task_id    TEXT NOT NULL,
+		agent_id   TEXT NOT NULL,                     -- '' = external
+		turn_id    TEXT NOT NULL,
+		state      TEXT NOT NULL,
+		hash       TEXT NOT NULL,
+		version    INTEGER NOT NULL DEFAULT 1,
+		created_at TEXT NOT NULL,
+		updated_at TEXT NOT NULL,
+		data       TEXT NOT NULL                      -- JSON domain.ChangeSet
+	);
+	CREATE INDEX changesets_task ON changesets(task_id, seq);
+	ALTER TABLE turns ADD COLUMN change_set TEXT NOT NULL DEFAULT '';
+	`,
 }
 
 func (s *SQLite) migrate(ctx context.Context) error {
