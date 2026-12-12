@@ -32,6 +32,9 @@ type Service struct {
 	approvals *approvals
 	// changes is the workspace's change capture; nil when there is none.
 	changes *changeCapture
+	// verify holds the verification commands that may run and the
+	// project's held ones.
+	verify *verifyControl
 
 	runs runSet
 }

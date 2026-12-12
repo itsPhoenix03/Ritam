@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -33,9 +34,11 @@ type fakeService struct {
 	lastRecruit ports.RecruitInput
 	recruits    []ports.RecruitInput
 	// held are the recruits team.json holds; lastApproved is the name
-	// ApproveRecruit was last given.
+	// ApproveRecruit or ApproveVerify was last given, and verifyErr what
+	// ApproveVerify answers.
 	held         []ports.HeldRecruit
 	lastApproved string
+	verifyErr    error
 	checkResult  *ports.ModelInfo
 	access       ports.AccessInfo
 	review       ports.ReviewInfo
@@ -1101,5 +1104,17 @@ func (f *fakeService) ApproveHook(ctx context.Context, name string) (ports.Revie
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.review.Hooks = append(f.review.Hooks, name)
+	return f.review, nil
+}
+
+func (f *fakeService) ApproveVerify(ctx context.Context, name string) (ports.ReviewInfo, error) {
+	f.record("ApproveVerify")
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.lastApproved = name
+	if f.verifyErr != nil {
+		return f.review, f.verifyErr
+	}
+	f.review.HeldVerify = slices.DeleteFunc(f.review.HeldVerify, func(s string) bool { return strings.HasPrefix(s, name+" (") })
 	return f.review, nil
 }

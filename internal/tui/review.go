@@ -659,6 +659,11 @@ func (m Model) reviewLines(inner int) []line {
 		para("this project's hooks, not run until you approve them on this machine (:hooks approve <name>); they "+
 			"run outside any sandbox, as you, so read the script first: "+strings.Join(r.HeldHooks, ", "), warnStyle)
 	}
+	if len(r.HeldVerify) > 0 {
+		para("this project's verification commands, not run until you approve them on this machine "+
+			"(:verify approve <name>); an approval pins the command line, and the code it runs is the project's, "+
+			"which runs in the sandbox: "+strings.Join(r.HeldVerify, "; "), warnStyle)
+	}
 	out = append(out, line{st(fmt.Sprintf("  :review auto | :review manual "+dot()+" a call waits %s for your answer", r.AskTimeout), dimStyle)})
 	return append(out, blank())
 }
@@ -701,5 +706,35 @@ func approveHookCmd(ctx context.Context, svc ports.Service, name string) tea.Cmd
 	return func() tea.Msg {
 		info, err := svc.ApproveHook(ctx, name)
 		return reviewChangedMsg{info: info, err: err}
+	}
+}
+
+// verifyApprovedMsg is the outcome of :verify approve.
+type verifyApprovedMsg struct {
+	name string
+	info ports.ReviewInfo
+	err  error
+}
+
+// verifyCommand runs :verify approve <name>.
+func (m Model) verifyCommand(rest string) (Model, tea.Cmd) {
+	verb, name, _ := strings.Cut(strings.TrimSpace(rest), " ")
+	name = strings.TrimSpace(name)
+	switch {
+	case verb == "" || verb == "list":
+		m.center, m.activePane, m.zoom = tabSettings, paneConversation, false
+		return m, loadReviewCmd(m.ctx, m.svc)
+	case verb == "approve" && name != "":
+		m.setStatus("approving the verification command %s...", name)
+		return m, approveVerifyCmd(m.ctx, m.svc, name)
+	}
+	m.setStatus("usage: :verify approve <name> (the settings tab lists this project's held verification commands)")
+	return m, nil
+}
+
+func approveVerifyCmd(ctx context.Context, svc ports.Service, name string) tea.Cmd {
+	return func() tea.Msg {
+		info, err := svc.ApproveVerify(ctx, name)
+		return verifyApprovedMsg{name: name, info: info, err: err}
 	}
 }

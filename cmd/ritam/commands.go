@@ -526,6 +526,16 @@ func cmdConfig(args []string, out io.Writer) error {
 			fmt.Fprintln(out, "  "+h)
 		}
 	}
+	if hv := all.Runtime.HeldVerify; len(hv) > 0 {
+		fmt.Fprintf(out, "\nthis project's verification commands that do not run (an approval covers the command as "+
+			"it stands: %s):\n", config.VerifyApprovalNote)
+		for _, h := range hv {
+			fmt.Fprintln(out, "  "+h.Describe())
+		}
+	}
+	if len(cfg.Verify.Commands) > 0 || len(all.Runtime.HeldVerify) > 0 {
+		fmt.Fprintln(out, "\nnote: verification commands are checked and approved, but nothing runs them yet")
+	}
 	for _, n := range sandboxNotes(runtime.GOOS, cfg.Sandbox) {
 		fmt.Fprintf(out, "\nnote: %s\n", n)
 	}

@@ -118,6 +118,9 @@ func flatten(cfg *Config) (map[string]string, []string, error) {
 func scalarText(n *yaml.Node) string {
 	switch {
 	case n.Kind != yaml.ScalarNode:
+		// A list's entry that is a mapping (a hook, a verification command)
+		// is written on one line, as `config check` prints one per setting.
+		n.Style |= yaml.FlowStyle
 		data, _ := yaml.Marshal(n)
 		return strings.TrimSpace(string(data))
 	case n.Tag == "!!null":

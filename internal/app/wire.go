@@ -306,6 +306,12 @@ func Build(cfg *config.Config, log *logging.Logger) (*System, error) {
 	// mode from the settings, and the human for what they leave open.
 	reviewCtl := newReviewControl(cfg, reviewer != nil)
 	reviewCtl.guard = guard
+	// The verification commands, a project's only once approved here. Like
+	// recruits, they are approved for the project; a run without a project
+	// (a test) has only the workspace to go by.
+	verifyCtl := newVerifyControl(cfg, cmp.Or(cfg.Runtime.HookRoot, ws.Root))
+	verifyCtl.guard = guard
+	reviewCtl.verify = verifyCtl
 	asks := newApprovals(func(e domain.Event) { orch.Events.Publish(context.Background(), e) })
 	if reviewer != nil {
 		recordToolCalls(reviewer, orch, log)
@@ -415,6 +421,7 @@ func Build(cfg *config.Config, log *logging.Logger) (*System, error) {
 		return ids
 	}
 	reviewCtl.publish, reviewCtl.openTasks = access.publish, access.openTasks
+	verifyCtl.publish, verifyCtl.openTasks = access.publish, access.openTasks
 
 	recovered, err := orch.RecoverInterrupted(context.Background())
 	if err != nil {
@@ -431,7 +438,7 @@ func Build(cfg *config.Config, log *logging.Logger) (*System, error) {
 		Access:     acc,
 		closeStore: closeStore,
 		Service: &Service{orch: orch, storage: *store, knowledge: know, team: team, access: access,
-			review: reviewCtl, approvals: asks, changes: capture},
+			review: reviewCtl, approvals: asks, changes: capture, verify: verifyCtl},
 		Orchestrator: orch,
 		Agents:       agentMgr,
 		Storage:      *store,

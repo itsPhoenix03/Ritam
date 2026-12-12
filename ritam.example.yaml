@@ -24,9 +24,9 @@
 # A project's files may tighten anything but not loosen limits (the idle
 # timeout and the rate-limit wait included), choose the programs run or their
 # arguments, give agents write access or a wider role, switch the mock agents
-# off, keep tasks only in memory, change backups or the proxy, or make change
-# capture see or keep less; what they ask for beyond that is held back and you
-# are told at start.
+# off, keep tasks only in memory, change backups or the proxy, make change
+# capture see or keep less, or weaken verification; what they ask for beyond
+# that is held back and you are told at start.
 #
 # Keys are read exactly as written here, capitals included: a key ritam does
 # not know (maxDailyCostUsd for maxDailyCostUSD) stops it starting, with the
@@ -418,6 +418,57 @@ sandbox:
     # top folder takes no new entries: a command writes inside its folders,
     # not beside them. Only your global settings decide this.
     labelWorkspace: false
+
+# The verification gate: build and test commands that must pass before a
+# decision is accepted or a change lands. NOTHING RUNS THEM YET: they are
+# checked, shown by `ritam config check` and approved, no more. A command is
+# an argument list, never a shell string. Commands in your global settings
+# are trusted as they are. A project's commands run only once you approve
+# each on this machine (:verify approve <name>; the settings tab and
+# `ritam config check` list them). The approval pins the command line: its
+# name, run, workdir, env, writes and sandbox, for that project's folder.
+# The code it runs is the project's, which its agents change and which runs
+# in the sandbox. A project's command that changes is held again until you
+# approve it again.
+verify:
+  # Turning it off is for your global settings only.
+  enabled: true
+  # Let a command's program be a shell (sh, bash, zsh, dash, cmd, powershell,
+  # pwsh and the like, known by name with or without its folder or .exe),
+  # which reads its arguments as a command line. Only your global settings
+  # decide this, and a project's command never may run one.
+  allowShell: false
+  # Where the commands run: workspace (the workspace itself), lane (a copy
+  # of it) or auto (a lane once lanes exist, else the workspace). A
+  # project's settings may only ask for more isolation.
+  isolation: auto
+  # off, or proxy (only through ritam's egress proxy, not built yet). A
+  # project's settings may only make it stricter.
+  network: off
+  # Globs, relative to the workspace, of files whose change needs an
+  # independent review or yours: the tests that guard the work. A project's
+  # globs join these.
+  protect: ["**/*_test.go", "**/testdata/**"]
+  commands: []
+  # for example:
+  #  - name: unit                 # lowercase letters, digits and hyphens
+  #    run: [go, test, -json, ./...]
+  #    workdir: ""                # relative to the root; "" is the root
+  #    when: [before-decision, before-land]
+  #                               # after-change, before-land and/or
+  #                               # before-decision; [] only when asked
+  #    paths: []                  # only for changes touching these globs
+  #    timeout: 10m               # 10s to 2h
+  #    sandbox: required          # required (no sandbox, no run), preferred
+  #                               # (unconfined when none is available) or
+  #                               # off; a project's command must use
+  #                               # required
+  #    writes: []                 # more folders it may write: coverage/
+  #    env: {GOFLAGS: -count=1}
+  #    parse: go-test-json        # none, go-test-json (needs -json in run),
+  #                               # tap or junit:<glob>
+  #    required: true             # false: report only, never block
+  #    retries: 1                 # 0 to 3; a pass on a retry is flaky
 
 # How messages are shown to the agents. These settings change what a prompt
 # costs, not what an agent may do, so a project may set them either way.

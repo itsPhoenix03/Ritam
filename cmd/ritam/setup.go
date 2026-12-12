@@ -120,11 +120,15 @@ func prepare(configPath string) (*config.Config, place, error) {
 	if cfg, err = config.LoadLayers(home.ConfigPath(), visible, pl.proj.ConfigPath()); err != nil {
 		return nil, pl, err
 	}
-	// A project's review hooks run only once approved on this machine.
+	// A project's review hooks and verification commands run only once
+	// approved on this machine.
 	if msg := trustHooks(cfg, home, root); msg != "" {
 		pl.notices = append(pl.notices, msg)
 	}
 	if msg := config.HeldNotice(cfg.RestrictProject(global, root), home.ConfigPath()); msg != "" {
+		pl.notices = append(pl.notices, msg)
+	}
+	if msg := config.HeldVerifyNotice(cfg.Runtime.HeldVerify); msg != "" {
 		pl.notices = append(pl.notices, msg)
 	}
 	if _, err := resolveWorkspace(cfg, root, home); err != nil {
@@ -156,17 +160,20 @@ func prepare(configPath string) (*config.Config, place, error) {
 	return cfg, pl, nil
 }
 
-// trustHooks tells cfg which of the project's review hooks the human
-// approved on this machine, for RestrictProject to decide which run.
-// prepare and `config check` both call it, so the two cannot disagree. An
-// approvals file that cannot be read approves none, and the notice says so.
+// trustHooks tells cfg which of the project's review hooks and verification
+// commands the human approved on this machine, for RestrictProject to
+// decide which run. prepare and `config check` both call it, so the two
+// cannot disagree. An approvals file that cannot be read approves none, and
+// the notice says so.
 func trustHooks(cfg *config.Config, home layout.Home, root string) (notice string) {
 	approvals, err := config.LoadHookApprovals(filepath.Join(home.Root, config.HookApprovalsFile))
 	if err != nil {
-		notice = fmt.Sprintf("the review's hook approvals could not be read (%v): this project's hooks are held", err)
+		notice = fmt.Sprintf("the review's hook approvals could not be read (%v): this project's hooks and "+
+			"verification commands are held", err)
 		approvals = config.HookApprovals{}
 	}
 	cfg.Runtime.HookApproved, cfg.Runtime.HookRoot = approvals.Approved, root
+	cfg.Runtime.VerifyApproval = approvals.Verify
 	return notice
 }
 

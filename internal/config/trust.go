@@ -44,6 +44,9 @@ import (
 //   - weaken the sandbox: a weaker backend, not requiring verification or
 //     network isolation, no planted secrets, a looser network, higher or
 //     no limits, the real home, or a low-integrity workspace.
+//   - weaken verification: turn it off, allow shells, isolate less, open
+//     the network, or have ritam run a command of its own that the human
+//     has not approved on this machine (see VerifyConfig).
 //
 // What is held back can be set in the global settings file instead, which
 // is the user saying so on this machine. The communication settings are
@@ -286,6 +289,7 @@ func (c *Config) RestrictProject(global *Config, root string) (held []string) {
 	c.restrictChanges(global.Changes, hold)
 	c.restrictReviewChanges(global.Review.Changes, hold)
 	c.restrictSandbox(global, hold)
+	c.restrictVerify(global, root, hold)
 	return held
 }
 

@@ -58,6 +58,16 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
+	case verifyApprovedMsg:
+		if msg.err != nil {
+			m.setError(msg.err)
+			return m, nil
+		}
+		m.review, m.reviewLoaded = msg.info, true
+		m.setStatus("approved the verification command %s on this machine: its command line is pinned, and the code "+
+			"it runs is the project's, which runs in the sandbox", msg.name)
+		return m, nil
+
 	case reviewChangedMsg:
 		if msg.err != nil {
 			m.setError(msg.err)

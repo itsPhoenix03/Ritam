@@ -620,6 +620,10 @@ type ReviewInfo struct {
 	CLIHooks     string
 	CLIHookNames []string
 	CLIHooksErr  string
+	// HeldVerify are the project's verification commands that do not run,
+	// each with what it runs and why: waiting for the human's approval on
+	// this machine, changed since, or one that cannot be approved.
+	HeldVerify []string
 }
 
 // Approval is a tool call waiting for the human.
@@ -743,6 +747,10 @@ type Service interface {
 	// ApproveHook approves one of the project's review hooks on this
 	// machine, as it stands now; it runs from the next tool call.
 	ApproveHook(ctx context.Context, name string) (ReviewInfo, error)
+	// ApproveVerify approves one of the project's verification commands on
+	// this machine, as it stands now: its command line, not the project's
+	// code it runs, which runs in the sandbox.
+	ApproveVerify(ctx context.Context, name string) (ReviewInfo, error)
 	// PendingApprovals lists the tool calls waiting for the human, oldest
 	// first.
 	PendingApprovals(ctx context.Context) []Approval

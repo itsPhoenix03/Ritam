@@ -455,7 +455,7 @@ func runReview(t *testing.T, m Model, cmd tea.Cmd) Model {
 		for _, c := range msg {
 			m = runReview(t, m, c)
 		}
-	case reviewLoadedMsg, reviewChangedMsg, approvalsLoadedMsg, approvalAnsweredMsg:
+	case reviewLoadedMsg, reviewChangedMsg, approvalsLoadedMsg, approvalAnsweredMsg, verifyApprovedMsg:
 		next, more := m.Update(msg)
 		m = runReview(t, next.(Model), more)
 	}

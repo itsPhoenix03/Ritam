@@ -48,6 +48,9 @@ type reviewControl struct {
 	// publish records an event; openTasks lists the unfinished tasks.
 	publish   func(domain.Event)
 	openTasks func(context.Context) []domain.TaskID
+	// verify lists the project's held verification commands next to its
+	// held hooks; nil lists none.
+	verify *verifyControl
 }
 
 func newReviewControl(cfg *config.Config, active bool) *reviewControl {
@@ -87,6 +90,9 @@ func (c *reviewControl) info() ports.ReviewInfo {
 	info.CLIHooks, info.CLIHookNames = c.live.CLIHooks, c.cli.names
 	if c.cli.err != nil {
 		info.CLIHooksErr = c.cli.err.Error()
+	}
+	if c.verify != nil {
+		info.HeldVerify = c.verify.heldLines()
 	}
 	return info
 }

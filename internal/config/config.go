@@ -176,12 +176,12 @@ type BackupConfig struct {
 // app home and the project (see package layout). It is never read from or
 // written to a settings file.
 //
-// It also carries the trust decisions start-up makes: HookApproved and
-// HookRoot are set before RestrictProject, which fills in HeldHooks and
-// ProjectHooks. The later start-up steps set their own fields one by one
-// and never assign the struct whole, which would drop those decisions: an
-// approved hook would then run without its fingerprint check and with its
-// script unprotected.
+// It also carries the trust decisions start-up makes: HookApproved,
+// VerifyApproval and HookRoot are set before RestrictProject, which fills
+// in HeldHooks, ProjectHooks, HeldVerify and ProjectVerify. The later
+// start-up steps set their own fields one by one and never assign the
+// struct whole, which would drop those decisions: an approved hook would
+// then run without its fingerprint check and with its script unprotected.
 type Runtime struct {
 	// HomeDir is the app home; empty in tests and wherever no home is used.
 	HomeDir string
@@ -220,6 +220,15 @@ type Runtime struct {
 	// HookRoot is the project's folder their files are taken from.
 	ProjectHooks []ReviewHook
 	HookRoot     string
+
+	// VerifyApproval says where a project's verification command stands
+	// with the human on this machine, for the project at root
+	// (HookApprovals.Verify); nil approves none. HeldVerify are the
+	// project's commands that do not run, with why; ProjectVerify those
+	// approved, which run after the global settings' own.
+	VerifyApproval func(c VerifyCommand, root string) VerifyState
+	HeldVerify     []HeldVerify
+	ProjectVerify  []VerifyCommand
 }
 
 // ProxyConfig configures the future local LLM proxy. The proxy is not the
@@ -298,6 +307,10 @@ type Config struct {
 	Backups      BackupConfig           `yaml:"backups"`
 	Changes      ChangesConfig          `yaml:"changes"`
 
+	// Verify is the verification gate: build and test commands that must
+	// pass.
+	Verify VerifyConfig `yaml:"verify"`
+
 	// Communication is how messages are shown to agents: what a prompt
 	// costs, not what an agent may do.
 	Communication CommunicationConfig `yaml:"communication"`
@@ -352,6 +365,7 @@ func Default() *Config {
 		Review:  ReviewConfig{Mode: ReviewAuto, AskTimeout: DefaultAskTimeout, Changes: defaultReviewChanges()},
 		Changes: defaultChanges(),
 		Sandbox: defaultSandbox(),
+		Verify:  defaultVerify(),
 
 		Communication: defaultCommunication(),
 	}
@@ -636,6 +650,7 @@ func (c *Config) Validate() error {
 	errs = append(errs, c.Review.validate()...)
 	errs = append(errs, c.Changes.validate()...)
 	errs = append(errs, c.Sandbox.validate()...)
+	errs = append(errs, c.Verify.validate()...)
 	return errors.Join(errs...)
 }
 
