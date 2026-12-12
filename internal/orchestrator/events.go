@@ -23,6 +23,10 @@ type EventBus struct {
 
 	repo ports.EventRepository
 	log  *logging.Logger
+
+	// redact takes the planted secrets out of a text (Deps.Secrets); nil:
+	// there are none.
+	redact func(string) string
 }
 
 // NewEventBus builds an EventBus writing to repo.
@@ -61,6 +65,7 @@ func (b *EventBus) Subscribe(h domain.EventHandler) func() {
 // durable event log would bury the record of what actually happened under
 // token deltas, and writing it to the log file would do the same there.
 func (b *EventBus) PublishEphemeral(e domain.Event) {
+	e = b.scrub(e)
 	if e.ID == "" {
 		e.ID = domain.NewEventID()
 	}
@@ -83,6 +88,7 @@ func (b *EventBus) PublishEphemeral(e domain.Event) {
 // Publish stamps, records and distributes an event. Publishing never fails the
 // caller: a log-write error is reported but does not abort orchestration.
 func (b *EventBus) Publish(ctx context.Context, e domain.Event) domain.Event {
+	e = b.scrub(e)
 	if e.ID == "" {
 		e.ID = domain.NewEventID()
 	}
@@ -125,4 +131,23 @@ func (b *EventBus) emit(ctx context.Context, t domain.EventType, taskID domain.T
 		Summary: summary,
 		Details: details,
 	})
+}
+
+// scrub takes the planted secrets out of e's summary and details, so no
+// event ever holds one, whoever published it and whatever it quotes: an
+// agent's live output may show a planted file it read, and a tool call's
+// summary what it tried to send.
+func (b *EventBus) scrub(e domain.Event) domain.Event {
+	if b.redact == nil {
+		return e
+	}
+	e.Summary = b.redact(e.Summary)
+	if len(e.Details) > 0 {
+		details := make(map[string]string, len(e.Details))
+		for k, v := range e.Details {
+			details[b.redact(k)] = b.redact(v)
+		}
+		e.Details = details
+	}
+	return e
 }

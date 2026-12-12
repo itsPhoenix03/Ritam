@@ -57,6 +57,10 @@ type System struct {
 	// a tool; nil with mock agents, which run no tools.
 	Review *review.Server
 
+	// honey holds each task's planted secrets, which a command's sandbox
+	// is given through its Plant; nil when sandbox.honeytokens is off.
+	honey *honeyPot
+
 	closeStore  func() error
 	stopBackups context.CancelFunc
 	backupsBusy sync.WaitGroup
@@ -262,6 +266,10 @@ func Build(cfg *config.Config, log *logging.Logger) (*System, error) {
 		}
 	}
 
+	// The secrets planted for each task, searched for in every message,
+	// tool call and sandboxed command.
+	honey := newHoneyPot(cfg.Sandbox, log)
+
 	orch := orchestrator.New(orchestrator.Deps{
 		Storage:   *store,
 		Agents:    agentMgr,
@@ -285,7 +293,9 @@ func Build(cfg *config.Config, log *logging.Logger) (*System, error) {
 		MaxDailyTokens:       cfg.Orchestrator.MaxDailyTokens,
 		RateLimitWait:        cfg.Orchestrator.MaxRateLimitWait,
 		Communication:        orchestrator.Communication{ShortIDs: cfg.Communication.ShortIDs},
+		Secrets:              honey.scanner(),
 	})
+	honey.follow(orch)
 
 	// Who may write and build, for the team roster every delivery carries and
 	// for refusing a change asked of an agent that cannot make it.
@@ -312,6 +322,7 @@ func Build(cfg *config.Config, log *logging.Logger) (*System, error) {
 		}
 		// A narrowing of the access reaches running turns through the review.
 		pol.Grant = access.grantCheck
+		honey.guard(pol, orch)
 		reviewer.Policy = pol
 	}
 
@@ -428,6 +439,7 @@ func Build(cfg *config.Config, log *logging.Logger) (*System, error) {
 		Proxy:        proxy.New(cfg.Proxy, log),
 		Config:       cfg,
 		Review:       reviewer,
+		honey:        honey,
 		log:          log,
 	}
 	if db != nil && cfg.Backups.Enabled && cfg.Runtime.BackupDir != "" {

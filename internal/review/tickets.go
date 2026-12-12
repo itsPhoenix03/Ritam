@@ -79,8 +79,13 @@ var errTurnEnded = errors.New("review: the turn has ended")
 
 // Issue makes a ticket for one rewritten call: command run by shell under
 // profile. The profile must be JSON; the review passes it on unread. A
-// turn that has ended issues none.
+// turn that has ended issues none. A command that carries a secret planted
+// for the task gets none either: the error is ErrHoneytoken, and the turn
+// has been stopped.
 func (t *Turn) Issue(toolUseID, command, shell string, profile json.RawMessage) (*Ticket, error) {
+	if err := t.honeyInTicket(toolUseID, command); err != nil {
+		return nil, err
+	}
 	if shell != "bash" && shell != "pwsh" {
 		return nil, fmt.Errorf("review: a ticket's shell is bash or pwsh, not %q", shell)
 	}

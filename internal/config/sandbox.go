@@ -23,11 +23,16 @@ type SandboxConfig struct {
 	RequireVerified bool `yaml:"requireVerified"`
 	// RequireNetworkIsolation makes "no network" a capability builders
 	// need while network.mode is off.
-	RequireNetworkIsolation bool           `yaml:"requireNetworkIsolation"`
-	Network                 SandboxNetwork `yaml:"network"`
-	Env                     SandboxEnv     `yaml:"env"`
-	Limits                  SandboxLimits  `yaml:"limits"`
-	Windows                 SandboxWindows `yaml:"windows"`
+	RequireNetworkIsolation bool `yaml:"requireNetworkIsolation"`
+	// Honeytokens plants fake credentials in each sandboxed command's
+	// private home, fresh for every task, and stops the task when an agent
+	// tries to send one anywhere. Turning it off is the switch for a
+	// false alarm; a project may turn it on but not off.
+	Honeytokens bool           `yaml:"honeytokens"`
+	Network     SandboxNetwork `yaml:"network"`
+	Env         SandboxEnv     `yaml:"env"`
+	Limits      SandboxLimits  `yaml:"limits"`
+	Windows     SandboxWindows `yaml:"windows"`
 }
 
 // SandboxNetwork is what network sandboxed commands may reach.
@@ -86,6 +91,7 @@ func defaultSandbox() SandboxConfig {
 	return SandboxConfig{
 		Backend:         SandboxAuto,
 		RequireVerified: true,
+		Honeytokens:     true,
 		Network:         SandboxNetwork{Mode: "off"},
 		Limits:          SandboxLimits{MemoryMB: 4096, Processes: 256, OutputMB: 16},
 	}
@@ -120,8 +126,8 @@ func (s SandboxConfig) validate() []error {
 
 // restrictSandbox holds back what a project's settings may not decide about
 // the sandbox: a weaker backend, not requiring verification or network
-// isolation, a looser network, higher or no limits, and the switches only
-// the global settings decide.
+// isolation, no planted secrets, a looser network, higher or no limits,
+// and the switches only the global settings decide.
 func (c *Config) restrictSandbox(global *Config, hold func(string)) {
 	s, g := &c.Sandbox, global.Sandbox
 	if !sandboxAtLeast(s.Backend, g.Backend) {
@@ -135,6 +141,10 @@ func (c *Config) restrictSandbox(global *Config, hold func(string)) {
 	if g.RequireNetworkIsolation && !s.RequireNetworkIsolation {
 		hold("sandbox.requireNetworkIsolation")
 		s.RequireNetworkIsolation = true
+	}
+	if g.Honeytokens && !s.Honeytokens {
+		hold("sandbox.honeytokens")
+		s.Honeytokens = true
 	}
 	if slices.Index(sandboxNetworkModes, s.Network.Mode) < slices.Index(sandboxNetworkModes, g.Network.Mode) {
 		hold("sandbox.network.mode")

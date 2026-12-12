@@ -353,6 +353,14 @@ sandbox:
   requireVerified: true
   # Make "no network" a capability builders need while network.mode is off.
   requireNetworkIsolation: false
+  # Plant fake credentials (an AWS key pair and an npm token), fresh for
+  # each task and kept only in memory, where a sandboxed command finds
+  # credentials: its private home's .aws/credentials and .npmrc. Reading
+  # them does nothing; an agent that tries to send one, in a tool call, a
+  # message or a command, is refused and the task is paused for you.
+  # false turns it off, for a false alarm. A project's settings may turn it
+  # on but not off.
+  honeytokens: true
   network:
     # off, proxy (only through ritam's egress proxy, not built yet) or on.
     # A project's settings may only make it stricter; only your global

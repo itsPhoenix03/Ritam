@@ -143,6 +143,12 @@ func BuildLedger(history []*Message) []Request {
 		if FromOrchestrator(m) {
 			continue
 		}
+		// A message refused for carrying a planted secret reached nobody:
+		// it neither answers nor asks anything, and a resume must not send
+		// it on as a request still owed.
+		if m.Metadata[MetaHoneytoken] != "" {
+			continue
+		}
 		// First: does m answer something?
 		// InReplyTo pins the answer to one request -- but only when it names a
 		// request at all. Pointing at an ordinary message (an answer, a

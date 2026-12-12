@@ -32,3 +32,15 @@ func TestASandboxedCommandIsShownOnlyWhenRitamStoppedIt(t *testing.T) {
 		t.Error("a command ritam stopped is shown in the stream only")
 	}
 }
+
+// TestATrippedHoneytokenIsShownEverywhere: an agent caught sending a
+// planted secret paused the task, so the human sees it in the stream and
+// the conversation, as a failure.
+func TestATrippedHoneytokenIsShownEverywhere(t *testing.T) {
+	e := domain.Event{Type: domain.EvtHoneytokenTripped,
+		Summary: "codex tried to send a planted secret (aws-access-key-id) in a message; it went to nobody and the task is paused",
+		Details: map[string]string{"where": "outbound-message", "which": "aws-access-key-id", "agent": "codex"}}
+	if !streamShowsEvent(e) || !convShowsEvent(e) || !isFailureEvent(e.Type) {
+		t.Error("a tripped honeytoken is shown in the stream and the conversation, as a failure")
+	}
+}

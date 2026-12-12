@@ -39,8 +39,8 @@ import (
 //     let writing turns overlap, keep larger files, or keep contents for
 //     less time (see ChangesConfig).
 //   - weaken the sandbox: a weaker backend, not requiring verification or
-//     network isolation, a looser network, higher or no limits, the real
-//     home, or a low-integrity workspace.
+//     network isolation, no planted secrets, a looser network, higher or
+//     no limits, the real home, or a low-integrity workspace.
 //
 // What is held back can be set in the global settings file instead, which
 // is the user saying so on this machine. The communication settings are

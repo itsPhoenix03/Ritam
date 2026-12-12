@@ -83,6 +83,10 @@ func convShowsEvent(e domain.Event) bool {
 		domain.EvtHookMissed, domain.EvtHookFailed, domain.EvtToolBlocked, domain.EvtToolApproval, domain.EvtReviewMode,
 		domain.EvtSandboxUnavailable:
 		return true
+	case domain.EvtHoneytokenTripped:
+		// An agent tried to send a planted secret and the task is paused:
+		// the human must see who, where, and check the conversation.
+		return true
 	case domain.EvtChangeCaptured, domain.EvtChangeReverted, domain.EvtChangeConflicted:
 		// What an agent changed in the workspace, and what changed between
 		// turns, is what the human reviews and may undo; a revert, and one

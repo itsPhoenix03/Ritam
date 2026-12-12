@@ -178,6 +178,10 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case err != nil:
 		call.Decision, call.Note = Deny, "the call could not be read"
+	case s.honeyCheck(turn, body, &call):
+		// The call carries a secret planted for the task. It is refused
+		// and the turn stopped before any rule, hook or human reads it,
+		// even when it is too large or malformed to check otherwise.
 	case len(body) > MaxPayload:
 		call.Decision, call.Note = Deny, fmt.Sprintf("the call is larger than %d KiB, too large to check", MaxPayload>>10)
 	default:

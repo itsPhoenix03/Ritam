@@ -194,6 +194,12 @@ func (m *Message) Clone() *Message {
 // is about, read from the reply header (`change=CS-7`).
 const MetaChange = "change"
 
+// MetaHoneytoken marks a message an agent tried to send with a secret ritam
+// planted for the task in it. It is kept, with the secret removed, so the
+// human can see what was tried, but it was delivered to nobody: no reader
+// of the history may treat it as said.
+const MetaHoneytoken = "honeytoken"
+
 // MaxRefs is how many messages one message may name in refs=. Each one the
 // recipient has not seen is quoted into its prompt, so the list is kept
 // short.

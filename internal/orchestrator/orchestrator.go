@@ -52,6 +52,12 @@ type Deps struct {
 	RateLimitWait time.Duration
 	// Communication is how messages are shown to agents (links.go).
 	Communication Communication
+
+	// Secrets finds the secrets planted for the running tasks
+	// (honeytokens). A message carrying one is delivered to nobody and
+	// pauses its task, and no event is stored, logged or shown with one in
+	// it. nil: no search.
+	Secrets ports.SecretScanner
 }
 
 // Orchestrator coordinates tasks, agents, messages, knowledge and decisions.
@@ -112,6 +118,9 @@ type Orchestrator struct {
 	turns turnBudgets
 
 	comm Communication
+
+	// secrets finds the planted secrets (honey.go); nil: no search.
+	secrets ports.SecretScanner
 }
 
 // New wires an Orchestrator from its dependencies.
@@ -158,6 +167,10 @@ func New(d Deps) *Orchestrator {
 		comm:                 d.Communication,
 		failing:              map[domain.TaskID]map[domain.AgentID]map[domain.FailureKind]int{},
 		retrying:             map[domain.TaskID]map[domain.AgentID]int{},
+	}
+	if d.Secrets != nil {
+		o.secrets = d.Secrets
+		events.redact = d.Secrets.Redact
 	}
 	if len(o.retryBackoff) == 0 {
 		o.retryBackoff = defaultRetryBackoff
@@ -296,7 +309,9 @@ func (o *Orchestrator) attachRecap(ctx context.Context, t *domain.Task, m *domai
 	}
 	var lines []string
 	for _, h := range history {
-		if h == nil || h.ID == m.ID {
+		// A message refused for carrying a planted secret was delivered to
+		// nobody, so no recap shows it either.
+		if h == nil || h.ID == m.ID || h.Metadata[domain.MetaHoneytoken] != "" {
 			continue
 		}
 		if m.ToAgent != t.AuthorityAgent && h.FromAgent != m.ToAgent && h.ToAgent != m.ToAgent &&
@@ -730,7 +745,11 @@ func (o *Orchestrator) handleOutbound(ctx context.Context, id domain.TaskID, out
 	if out.Err != nil {
 		ft := o.turnFailure(ctx, id, out.AgentID, domain.FailureOf(out.Err).Kind)
 		o.turnFailed(id, out.AgentID)
-		return o.handleFailure(ctx, id, out, ft)
+		tripped, scrubbed, done, err := o.honeyInFailure(ctx, id, out)
+		if tripped {
+			return done, err
+		}
+		return o.handleFailure(ctx, id, scrubbed, ft)
 	}
 	rec := o.turnReplied(id, out.AgentID)
 
@@ -740,6 +759,12 @@ func (o *Orchestrator) handleOutbound(ctx context.Context, id domain.TaskID, out
 	}
 
 	m := out.Message.Clone()
+	// A message carrying a secret planted for the task is stopped before
+	// anything reads it, the checks below included: they quote what the
+	// agent wrote into events.
+	if which, ok := o.secretIn(m); ok {
+		return o.honeyTripped(ctx, t, out.AgentID, m, which)
+	}
 	switch {
 	case domain.IsReservedAgentID(out.AgentID):
 		// An agent running under the human's or the orchestrator's id would

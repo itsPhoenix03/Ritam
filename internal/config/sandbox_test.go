@@ -9,12 +9,14 @@ import (
 	"time"
 )
 
-// TestTheSandboxDefaultsAreTheDesignedOnes: auto, verified, no network, and
-// the memory, process and output limits, with nothing else switched on.
+// TestTheSandboxDefaultsAreTheDesignedOnes: auto, verified, planted
+// secrets, no network, and the memory, process and output limits, with
+// nothing else switched on.
 func TestTheSandboxDefaultsAreTheDesignedOnes(t *testing.T) {
 	want := SandboxConfig{
 		Backend:         "auto",
 		RequireVerified: true,
+		Honeytokens:     true,
 		Network:         SandboxNetwork{Mode: "off"},
 		Limits:          SandboxLimits{MemoryMB: 4096, Processes: 256, OutputMB: 16},
 	}
@@ -82,6 +84,7 @@ func TestTheSandboxSectionReadsFromAFile(t *testing.T) {
   backend: windows-lowil
   requireVerified: false
   requireNetworkIsolation: true
+  honeytokens: false
   network: {mode: proxy}
   env: {realHome: true}
   limits: {timeout: 10m, memoryMB: 1024, processes: 64, cpuPercent: 50, outputMB: 4, diskMB: 2048}
@@ -106,6 +109,14 @@ func TestTheSandboxSectionReadsFromAFile(t *testing.T) {
 	if c.Sandbox != want {
 		t.Errorf("read:\n got %+v\nwant %+v", c.Sandbox, want)
 	}
+
+	// The switch is a yes or a no; anything else is refused.
+	if err := os.WriteFile(path, []byte("sandbox: {honeytokens: sometimes}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(path); err == nil {
+		t.Error("honeytokens: sometimes was accepted")
+	}
 }
 
 // TestSandboxConfigRestrictProject: everything a cloned project's
@@ -118,6 +129,7 @@ func TestSandboxConfigRestrictProject(t *testing.T) {
   backend: none
   requireVerified: false
   requireNetworkIsolation: false
+  honeytokens: false
   network: {mode: "on"}
   env: {realHome: true}
   limits: {timeout: 0s, memoryMB: 8192, processes: 0, cpuPercent: 90, outputMB: 32, diskMB: 0}
@@ -127,6 +139,7 @@ func TestSandboxConfigRestrictProject(t *testing.T) {
 		Backend:                 "windows-lowil",
 		RequireVerified:         true,
 		RequireNetworkIsolation: true,
+		Honeytokens:             true,
 		Network:                 SandboxNetwork{Mode: "proxy"},
 		Limits: SandboxLimits{Timeout: 10 * time.Minute, MemoryMB: 4096, Processes: 256,
 			CPUPercent: 50, OutputMB: 16, DiskMB: 2048},
@@ -135,7 +148,7 @@ func TestSandboxConfigRestrictProject(t *testing.T) {
 		t.Errorf("held back:\n got %+v\nwant %+v", cfg.Sandbox, want)
 	}
 	for _, key := range []string{"sandbox.backend", "sandbox.requireVerified", "sandbox.requireNetworkIsolation",
-		"sandbox.network.mode", "sandbox.env.realHome", "sandbox.windows.labelWorkspace",
+		"sandbox.honeytokens", "sandbox.network.mode", "sandbox.env.realHome", "sandbox.windows.labelWorkspace",
 		"sandbox.limits.timeout", "sandbox.limits.memoryMB", "sandbox.limits.processes",
 		"sandbox.limits.cpuPercent", "sandbox.limits.outputMB", "sandbox.limits.diskMB"} {
 		if !slices.Contains(held, key) {
@@ -148,8 +161,9 @@ func TestSandboxConfigRestrictProject(t *testing.T) {
 // isolation, less network and lower limits are the project's to ask for.
 func TestAProjectMayTightenTheSandbox(t *testing.T) {
 	cfg, held := loadRestricted(t,
-		"sandbox: {requireVerified: false, network: {mode: \"on\"}, limits: {memoryMB: 0, processes: 0, outputMB: 0}}\n",
-		"sandbox: {backend: windows-appcontainer, requireVerified: true, requireNetworkIsolation: true,"+
+		"sandbox: {requireVerified: false, honeytokens: false, network: {mode: \"on\"},"+
+			" limits: {memoryMB: 0, processes: 0, outputMB: 0}}\n",
+		"sandbox: {backend: windows-appcontainer, requireVerified: true, requireNetworkIsolation: true, honeytokens: true,"+
 			" network: {mode: \"off\"}, limits: {timeout: 5m, memoryMB: 512, processes: 32, cpuPercent: 25,"+
 			" outputMB: 2, diskMB: 100}}\n")
 	if len(held) != 0 {
@@ -159,6 +173,7 @@ func TestAProjectMayTightenTheSandbox(t *testing.T) {
 		Backend:                 "windows-appcontainer",
 		RequireVerified:         true,
 		RequireNetworkIsolation: true,
+		Honeytokens:             true,
 		Network:                 SandboxNetwork{Mode: "off"},
 		Limits: SandboxLimits{Timeout: 5 * time.Minute, MemoryMB: 512, Processes: 32,
 			CPUPercent: 25, OutputMB: 2, DiskMB: 100},
@@ -256,7 +271,7 @@ func TestConfigCheckListsTheSandboxSettings(t *testing.T) {
 		got[s.Key] = s
 	}
 	for _, key := range []string{"sandbox.backend", "sandbox.requireVerified", "sandbox.requireNetworkIsolation",
-		"sandbox.network.mode", "sandbox.env.realHome", "sandbox.limits.timeout", "sandbox.limits.memoryMB",
+		"sandbox.honeytokens", "sandbox.network.mode", "sandbox.env.realHome", "sandbox.limits.timeout", "sandbox.limits.memoryMB",
 		"sandbox.limits.processes", "sandbox.limits.cpuPercent", "sandbox.limits.outputMB",
 		"sandbox.limits.diskMB", "sandbox.windows.labelWorkspace"} {
 		if _, ok := got[key]; !ok {

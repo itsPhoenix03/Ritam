@@ -53,6 +53,13 @@ type Policy struct {
 	// OnStop is told when a critical call stops a turn, after its hook has
 	// been answered.
 	OnStop func(Stop)
+
+	// Secrets finds the secrets planted for the running tasks. A call or a
+	// ticket's command that holds one is refused and stops the turn
+	// before anything else reads it; nil: no search.
+	Secrets ports.SecretScanner
+	// OnHoneytoken is told of each such refusal, before OnStop.
+	OnHoneytoken func(HoneyTrip)
 }
 
 // Settings are the human's choices that bear on the review.

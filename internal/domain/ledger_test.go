@@ -261,3 +261,21 @@ func TestABroadcastAnswersEveryAskerEvenWhenLinked(t *testing.T) {
 		t.Error("opus's decision went to everyone; both the human's question and scout's result are answered")
 	}
 }
+
+// A message refused for carrying a planted secret reached nobody: it does
+// not answer the request it replied to, and it is not a request of its
+// own that a resume would send on.
+func TestARefusedHoneytokenMessageIsNeitherAnswerNorRequest(t *testing.T) {
+	tripped := msgAt("T", 5, "codex", "opus", MsgQuestion, true)
+	tripped.InReplyTo = "Q"
+	tripped.Metadata = map[string]string{MetaHoneytoken: "true"}
+	l := BuildLedger([]*Message{msgAt("Q", 0, "opus", "codex", MsgQuestion, false), tripped})
+	if !find(l, "Q").Open() {
+		t.Error("the refused message must not answer opus's question")
+	}
+	for _, r := range l {
+		if r.Message.ID == "T" {
+			t.Error("the refused message must not be a request")
+		}
+	}
+}

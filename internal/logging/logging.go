@@ -9,7 +9,10 @@ import (
 	"os"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 
 	"ritam/internal/domain"
 )
@@ -127,11 +130,66 @@ var secretPatterns = []*regexp.Regexp{
 
 // Redact removes credential-shaped content from a string. Agent output is
 // untrusted and may contain anything, so it is scrubbed before it is logged.
+// The exact values RedactExact holds go too, whatever their shape.
 func Redact(s string) string {
+	if exact := exactSecrets.Load(); exact != nil {
+		for _, v := range *exact {
+			s = strings.ReplaceAll(s, v, "[REDACTED]")
+		}
+	}
 	for _, re := range secretPatterns {
 		s = re.ReplaceAllString(s, "[REDACTED]")
 	}
 	return s
+}
+
+// exactSecrets are the values RedactExact holds now, longest first so a
+// value that holds another goes whole. Redact reads them without a lock;
+// RedactExact replaces the list under exactMu.
+var (
+	exactSecrets atomic.Pointer[[]string]
+	exactMu      sync.Mutex
+	exactCount   = map[string]int{}
+)
+
+// RedactExact makes Redact remove each of values wherever it appears, until
+// stop is called; stop may be called more than once. It is for secrets
+// ritam knows exactly but that no pattern catches, such as the secrets it
+// plants for a task: the logs must never hold one.
+func RedactExact(values ...string) (stop func()) {
+	exactMu.Lock()
+	defer exactMu.Unlock()
+	var held []string
+	for _, v := range values {
+		if v != "" {
+			exactCount[v]++
+			held = append(held, v)
+		}
+	}
+	publishExact()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			exactMu.Lock()
+			defer exactMu.Unlock()
+			for _, v := range held {
+				if exactCount[v]--; exactCount[v] <= 0 {
+					delete(exactCount, v)
+				}
+			}
+			publishExact()
+		})
+	}
+}
+
+// publishExact makes Redact see exactCount's values. exactMu is held.
+func publishExact() {
+	list := make([]string, 0, len(exactCount))
+	for v := range exactCount {
+		list = append(list, v)
+	}
+	slices.SortFunc(list, func(a, b string) int { return len(b) - len(a) })
+	exactSecrets.Store(&list)
 }
 
 // redactAttr scrubs credential-shaped text from every attribute. A value

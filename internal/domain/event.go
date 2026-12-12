@@ -174,6 +174,16 @@ const (
 	// the steps not made are left for the human. Details: changeSet,
 	// journal, path, error.
 	EvtChangeConflicted EventType = "ChangeConflicted"
+
+	// EvtHoneytokenTripped records that an agent tried to send one of the
+	// secrets ritam planted for the task: in a tool call's input, a
+	// message, a command run in the sandbox or a request through the
+	// egress proxy. What it tried was refused and the task is paused for
+	// the human. The summary and details name the place and the agent,
+	// never the value. Details: where, which (the secret's name, such as
+	// aws-access-key-id), agent, and tool and toolUseId for a tool call or
+	// a command.
+	EvtHoneytokenTripped EventType = "HoneytokenTripped"
 )
 
 // Event is one entry in a task's chronological log. Events are append-only.
