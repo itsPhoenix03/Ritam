@@ -22,12 +22,12 @@ design. P2 and P3 are not in scope for now.
 
 ## Progress
 
-About 56% of the agreed scope is done by effort. Waves 0 to 2 of the
+About 57% of the agreed scope is done by effort. Waves 0 to 2 of the
 review fixes are done, apart from the steps that need a paid live run
 or a manual check by the owner (below). The design, which is most of
-what remains, has started: S-A1 to S-A4, S-B1 to S-B3, M0, M1 and R-A1
-are on `dev`, and the next work packages are being built in their own
-worktrees.
+what remains, has started: S-A1 to S-A4, S-B1 to S-B3, M0, M1, R-A1
+and R-B1 are on `dev`, and the next work packages are being built in
+their own worktrees.
 
 | Part | State |
 |---|---|
@@ -36,7 +36,7 @@ worktrees.
 | Wave 2 (P1), lanes A to G | done |
 | Wave 2, lane H (review engine) | done |
 | Wave 2, lane I (TUI) | done; TUI-06 step 2 is P2 and waits on STO-17 |
-| Design, 48 work packages (12 L, 28 M, 7 S) | S-A1 to S-A4, S-B1 to S-B3, M0, M1 and R-A1 done; S-B5, R-B1 and R-A2 in progress |
+| Design, 48 work packages (12 L, 28 M, 7 S) | S-A1 to S-A4, S-B1 to S-B3, M0, M1, R-A1 and R-B1 done; S-B5, R-A2 and R-C1 in progress |
 
 ## Done: one commit per item, on `dev`
 
@@ -145,6 +145,7 @@ M0 and M1 were written as 5 and 6 and renumbered when merged.
 | c5e8375 | M0 | Measure every turn's prompt, add ritam stats and a replay benchmark |
 | 5fa6343 | M1 | Add short message ids and the re=, change= and refs= header keys |
 | dde285f | R-A1 | Check a change set's added lines for secrets through the review rules |
+| d4f97f4 | R-B1 | Limit what reviewers and observers send, and keep them read-only |
 
 ## Still to do in wave 2
 
@@ -245,6 +246,11 @@ on STO-17's incremental reads; P2 is not in the agreed scope.
     - a rule is reported on at most 10 lines of one file;
     - content that cannot be read back, or whose hash does not match,
       is a harmful finding (`CC-READ`), not a pass.
+14. R-B1 chose these for roles:
+    - a reviewer or observer that holds a task's authority may send
+      every type, but stays read-only;
+    - there is no switch to turn role enforcement off. Setting an
+      agent's role to IMPLEMENTER gives it the old behaviour.
 
 ## Live checks the owner runs (paid, `RITAM_LIVE=1`)
 
@@ -401,6 +407,23 @@ repository or a real project.
   - secrets in binary files are not looked for;
   - a match over several lines is not placed on its own line when
     another line of the same piece matches that rule alone.
+- Roles (R-B1):
+  - each adapter now sets a turn's write mode (tools, permission mode,
+    sandbox, write rules, change capture) through `core.TurnWrites`,
+    since the access grant alone did not stop a writer's CLI from
+    editing. S-B4 must keep that path when it rewrites shell calls;
+  - a reviewer with `allowWrites` still gets the longer write timeout;
+  - a mock authority that sends IMPLEMENT to a mock reviewer gets a
+    REVIEW back, has no reply to it, and the task stalls;
+  - the TUI's `roleOn` and the inspector read the registered role, not
+    the task's (`domain.RoleOn`), which matters once R-B2 adds roles
+    per task;
+  - a QUESTION to an observer is not refused; the observer answers it
+    with INFORMATION, which closes the question;
+  - `:recruit` has no `observer` word, and `reviewer writes` stores
+    `AllowWrites`, which no longer has any effect;
+  - an agent that has a sandbox but may not write can still be listed
+    as a builder (as before R-B1).
 - Prompt metrics and short ids (M0 and M1):
   - a turn whose usage report never comes (Codex failing before
     `turn.completed`) keeps waiting for one, so the agent's next
