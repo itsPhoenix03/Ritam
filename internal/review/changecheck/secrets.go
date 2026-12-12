@@ -51,7 +51,9 @@ const maxLinesPerRule = 10
 // kept in one place. Each rule that fires is a finding with the rule's id
 // and reason, the path, and for a content rule the line of the new content
 // its match starts on. The severity is the rule's own, except that the
-// rules in criticalRules are critical.
+// rules in criticalRules are critical. The path rules about protected
+// files, lock files and automation are reported by the checks for those
+// when they run as well (see pathRuleOwner).
 //
 // The rules report each rule once per call, with no line. So the check
 // makes a call for each path, and one for each piece of a hunk's added
@@ -65,26 +67,31 @@ func (Secrets) ID() string { return CheckSecret }
 
 // Run checks the change set's paths and added lines against the rules. With
 // no rules it says so in a finding rather than pass the change unread.
+//
+// A path rule that another check owns (pathRuleOwner) is left to it when
+// it runs too: that check reports the same cause at the severity the
+// catalogue gives it, so the change gets one finding for it, not two.
 func (Secrets) Run(ctx context.Context, in Input, hunks []Hunk) []domain.ChangeFinding {
 	if in.Rules == nil {
 		return []domain.ChangeFinding{{Severity: domain.SeverityHarmful,
 			Message: "No review rules were given, so no path or added line was checked against them."}}
 	}
-	env := in.Env
-	if env.Workspace == "" {
-		env.Workspace = in.CS.Root
-	}
-	byPath := map[string][]Hunk{}
-	for _, h := range hunks {
-		byPath[h.Path] = append(byPath[h.Path], h)
-	}
-	s := scan{rules: in.Rules, env: env, root: in.CS.Root}
 	var out []domain.ChangeFinding
+	for _, h := range pathRuleHits(ctx, in) {
+		if owner := pathRuleOwner(h.rule.ID); owner == "" || !in.running[owner] {
+			out = append(out, finding(h.rule, h.path, 0, ""))
+		}
+	}
+	paths := map[string][]Hunk{}
+	for _, h := range hunks {
+		paths[h.Path] = append(paths[h.Path], h)
+	}
+	s := newScan(in)
 	for _, f := range sortedFiles(in.CS.Files) {
 		if ctx.Err() != nil {
 			return nil
 		}
-		out = append(out, s.file(f, byPath[f.Path])...)
+		out = append(out, s.lines(f.Path, s.path(f.Path, facts.Write).Path, paths[f.Path])...)
 	}
 	return out
 }
@@ -96,18 +103,28 @@ type scan struct {
 	root  string
 }
 
-// file checks one file's change: its paths, then the lines it added.
-func (s scan) file(f domain.FileChange, hunks []Hunk) []domain.ChangeFinding {
+// newScan is a scan of in's change set. An Env with no workspace takes the
+// change set's root for it, so its paths are placed in their zones.
+func newScan(in Input) scan {
+	env := in.Env
+	if env.Workspace == "" {
+		env.Workspace = in.CS.Root
+	}
+	return scan{rules: in.Rules, env: env, root: in.CS.Root}
+}
+
+// paths runs the path rules on the paths of one file's change: the file as
+// written, or as deleted, and a renamed file's old name as deleted.
+func (s scan) paths(f domain.FileChange) []ruleHit {
 	access := facts.Write
 	if f.Op == domain.FileDeleted {
 		access = facts.Delete
 	}
-	cur := s.path(f.Path, access)
-	out := s.pathHits(f.Path, cur)
+	out := s.pathHits(f.Path, s.path(f.Path, access))
 	if f.Op == domain.FileRenamed && f.OldPath != "" {
 		out = append(out, s.pathHits(f.OldPath, s.path(f.OldPath, facts.Delete))...)
 	}
-	return append(out, s.lines(f.Path, cur.Path, hunks)...)
+	return out
 }
 
 // path places a changed file as the tool-call review places the file an
@@ -125,11 +142,11 @@ func (s scan) path(rel string, access facts.Access) facts.Path {
 }
 
 // pathHits tests one path against the rules.
-func (s scan) pathHits(rel string, p facts.Path) []domain.ChangeFinding {
+func (s scan) pathHits(rel string, p facts.Path) []ruleHit {
 	call := &facts.Call{Kind: facts.ToolEdit, OS: s.env.OS, Cwd: s.root, Paths: []facts.Path{p}}
-	var out []domain.ChangeFinding
+	var out []ruleHit
 	for _, hit := range s.rules.Check(call, s.env) {
-		out = append(out, finding(hit.Rule, rel, 0, ""))
+		out = append(out, ruleHit{path: rel, rule: hit.Rule})
 	}
 	return out
 }

@@ -33,6 +33,8 @@ type ReviewConfig struct {
 	// where a pre-tool hook's "allow" or rewrite gets past ritam). Only the
 	// global settings decide it.
 	CLIHooks string `yaml:"cliHooks"`
+	// Changes says what the automated checks on a change set look for.
+	Changes ReviewChangesConfig `yaml:"changes"`
 }
 
 // ReviewRules are patterns added to ritam's rules. A command pattern is
@@ -175,7 +177,7 @@ func (r ReviewConfig) validate() []error {
 			}
 		}
 	}
-	return errs
+	return append(errs, r.Changes.validate()...)
 }
 
 // SaveReviewMode writes the review mode into the settings file at path,

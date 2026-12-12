@@ -38,6 +38,9 @@ import (
 //   - make change capture see or keep less: turn it off, leave out more,
 //     let writing turns overlap, keep larger files, or keep contents for
 //     less time (see ChangesConfig).
+//   - make the checks on a change set look for less: drop a sensitive or
+//     test glob or a weakening pattern, or raise a limit (see
+//     ReviewChangesConfig).
 //   - weaken the sandbox: a weaker backend, not requiring verification or
 //     network isolation, no planted secrets, a looser network, higher or
 //     no limits, the real home, or a low-integrity workspace.
@@ -281,6 +284,7 @@ func (c *Config) RestrictProject(global *Config, root string) (held []string) {
 		c.Proxy = global.Proxy
 	}
 	c.restrictChanges(global.Changes, hold)
+	c.restrictReviewChanges(global.Review.Changes, hold)
 	c.restrictSandbox(global, hold)
 	return held
 }
@@ -293,7 +297,7 @@ func HeldNotice(held []string, globalPath string) string {
 	return fmt.Sprintf("this project's settings files ask for things only your own settings may decide, "+
 		"so these were ignored: %v. A cloned or copied project cannot choose the programs ritam runs, "+
 		"their arguments, write access, real agents instead of the scripted ones, places outside the project, "+
-		"looser limits, or less change capture; set them in %s if you mean them",
+		"looser limits, less change capture, or fewer checks on a change; set them in %s if you mean them",
 		held, globalPath)
 }
 

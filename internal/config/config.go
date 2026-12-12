@@ -349,7 +349,7 @@ func Default() *Config {
 		TUI:       TUIConfig{DemoOnStart: false, UseMockAgents: true},
 		Backups: BackupConfig{Enabled: true, Keep: 5, Interval: 10 * time.Minute,
 			WhenProjectDeleted: "ask", DeleteAfterDays: 30},
-		Review:  ReviewConfig{Mode: ReviewAuto, AskTimeout: DefaultAskTimeout},
+		Review:  ReviewConfig{Mode: ReviewAuto, AskTimeout: DefaultAskTimeout, Changes: defaultReviewChanges()},
 		Changes: defaultChanges(),
 		Sandbox: defaultSandbox(),
 

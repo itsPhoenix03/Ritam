@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -34,13 +35,73 @@ import (
 // of its lines.
 const CheckRead = "CC-READ"
 
-// Config tunes the checks.
+// Config tunes the checks. Its zero value is the default settings: a list
+// left nil, or a limit left at zero, takes the default, so a caller that
+// sets nothing still has every check look for what it should. Only an
+// empty list that is not nil, which the global settings may give, turns a
+// list off.
 type Config struct {
 	// MaxDiffLines is changes.maxDiffLines: the most lines a file may have,
 	// old and new together, to be diffed line by line. Zero means
 	// changes.DefaultMaxDiffLines. A longer file is not diffed (see
 	// diffLines).
 	MaxDiffLines int
+	// Sensitive is review.changes.sensitive: the files that run automation
+	// and CI, as globs relative to the root in the review rules' syntax
+	// (facts.MatchGlob). nil means DefaultSensitive.
+	Sensitive []string
+	// Tests is review.changes.tests: the test files, as globs like
+	// Sensitive's. nil means DefaultTests.
+	Tests []string
+	// Weakening is review.changes.weakening: regular expressions an added
+	// line is held against for gate weakening, besides the built-in ones.
+	Weakening []string
+	// MaxFiles and MaxLines are review.changes.maxFiles and maxLines: a
+	// change of more files, or more lines added and removed, is large.
+	// MaxDeletes is review.changes.maxDeletes: deleting more files than
+	// this is a mass deletion. Zero means the default.
+	MaxFiles, MaxLines, MaxDeletes int
+	// VerifyProtect is verify.protect: globs, like Sensitive's, of the paths
+	// a change to needs a reviewer, the tests the verification runs among
+	// them. The verify settings fill it in; nil protects nothing.
+	VerifyProtect []string
+}
+
+// The limits a zero Config takes, review.changes' defaults.
+const (
+	DefaultMaxFiles   = 50
+	DefaultMaxLines   = 2000
+	DefaultMaxDeletes = 20
+)
+
+// DefaultSensitive are the automation and CI files a change to needs a
+// reviewer, when nothing says otherwise.
+func DefaultSensitive() []string {
+	return []string{".github/**", ".gitlab-ci.yml", "azure-pipelines.yml", "Jenkinsfile", ".circleci/**",
+		".husky/**", ".pre-commit-config.yaml", ".git/**", ".vscode/tasks.json", ".devcontainer/**"}
+}
+
+// DefaultTests are the test files, when nothing says otherwise.
+func DefaultTests() []string {
+	return []string{"**/*_test.go", "**/test_*.py", "**/*_test.py", "**/tests/**", "**/*.test.*", "**/*.spec.*",
+		"**/__tests__/**", "**/*Tests.cs", "**/*Test.java", "**/test/**/*.cpp", "**/*_test.cpp", "**/*_test.rs",
+		"**/tests/*.rs"}
+}
+
+// orList is list, or the default when it is nil.
+func orList(list []string, def func() []string) []string {
+	if list == nil {
+		return def()
+	}
+	return list
+}
+
+// orLimit is limit, or the default when it is not positive.
+func orLimit(limit, def int) int {
+	if limit <= 0 {
+		return def
+	}
+	return limit
 }
 
 // Input is a change set to check and what the checks need to read it.
@@ -59,6 +120,30 @@ type Input struct {
 	// Rules are the review's rules: the built-in ones and the human's own.
 	Rules  *rules.Set
 	Config Config
+	// Protected are the files and folders the file guard keeps from the
+	// agent that made the change, as the app gives them to it
+	// (config.AgentConfig.Protected): absolute, or relative to the root,
+	// "**" and "*" allowed. nil means Env.Protected, and with none there
+	// either facts.DefaultProtected, as the review's zones take them.
+	Protected []string
+	// Protect is review.rules.protect: the human's own globs of paths no
+	// agent may change, relative to the root unless absolute.
+	Protect []string
+	// FolderFiles reports how many files a folder (slash-separated,
+	// relative to the root, "." for the root) held directly before the
+	// change, for the share of a folder a change deleted. nil, or false for
+	// a folder, means it is not known: the files the change set shows were
+	// there are counted instead, never more than there were, so the share
+	// is never taken as smaller than it was.
+	FolderFiles func(dir string) (int, bool)
+
+	// running are the ids of the checks Run runs: CC-SECRET leaves a path
+	// rule to the check that owns it only when that check runs too, so a
+	// rule's hit is never lost however the checks are put together.
+	running map[string]bool
+	// paths keeps the path rules' hits once found, for every check that
+	// reports some of them.
+	paths *pathRuleCache
 }
 
 // Hunk is one run of lines a change replaced in a text file: the lines it
@@ -90,15 +175,23 @@ type Check interface {
 	Run(ctx context.Context, in Input, hunks []Hunk) []domain.ChangeFinding
 }
 
-// Checks are every check there is, for a caller that runs them all.
-func Checks() []Check { return []Check{Secrets{}} }
+// Checks are every check there is, for a caller that runs them all: the
+// catalogue a change set is checked with.
+func Checks() []Check {
+	return []Check{Secrets{}, Protected{}, Sensitive{}, Deps{}, Binary{}, Size{}, Delete{}, Tests{}, BuildCfg{},
+		Generated{}, Unicode{}, Markers{}, Large{}, Ignored{}, Perms{}, URLs{}}
+}
 
 // Run checks a change set and returns the findings, ordered by path, then
 // line, then check, and numbered F1, F2 and so on in that order: the same
 // change and contents give the same findings, ids and order, whatever order
 // its files are listed in. An error means the change set was not checked,
-// never that it passed.
+// never that it passed. With no checks given, it runs the whole catalogue
+// (Checks), so that no call can check a change for nothing.
 func Run(ctx context.Context, in Input, checks ...Check) ([]domain.ChangeFinding, error) {
+	if len(checks) == 0 {
+		checks = Checks()
+	}
 	if in.CS == nil {
 		return nil, errors.New("changecheck: no change set")
 	}
@@ -106,6 +199,11 @@ func Run(ctx context.Context, in Input, checks ...Check) ([]domain.ChangeFinding
 		return nil, fmt.Errorf("changecheck: %s: nothing to read its contents with", in.CS.ID)
 	}
 	hunks, found := diffAll(ctx, in)
+	in.running = map[string]bool{}
+	for _, c := range checks {
+		in.running[c.ID()] = true
+	}
+	in.paths = &pathRuleCache{}
 	for _, c := range checks {
 		if ctx.Err() != nil {
 			break
@@ -314,4 +412,115 @@ func common(a, b []string) (prefix, suffix int) {
 		suffix++
 	}
 	return prefix, suffix
+}
+
+// byPath groups hunks by file, each file's in the order of their lines, so
+// a check reads them the same way whatever order it was handed them in.
+func byPath(hunks []Hunk) map[string][]Hunk {
+	out := map[string][]Hunk{}
+	for _, h := range hunks {
+		out[h.Path] = append(out[h.Path], h)
+	}
+	for _, hs := range out {
+		slices.SortStableFunc(hs, func(a, b Hunk) int {
+			return cmp.Or(cmp.Compare(a.NewLine, b.NewLine), cmp.Compare(a.OldLine, b.OldLine))
+		})
+	}
+	return out
+}
+
+// errNotKept is why a file's content cannot be read: no copy was kept.
+var errNotKept = errors.New("no copy of its content was kept")
+
+// contents reads both sides of a file's change, each checked against its
+// hash as Run's reads are, for a check that needs the whole of a file
+// rather than the lines that changed. An absent side is nil.
+func contents(in Input, f domain.FileChange) (old, cur []byte, err error) {
+	if f.TooLarge || f.Ignored || in.Open == nil {
+		return nil, nil, errNotKept
+	}
+	if f.Op != domain.FileAdded {
+		if old, err = read(in.Open, f.OldHash, f.OldSize); err != nil {
+			return nil, nil, err
+		}
+	}
+	if f.Op != domain.FileDeleted {
+		if cur, err = read(in.Open, f.NewHash, f.NewSize); err != nil {
+			return nil, nil, err
+		}
+	}
+	return old, cur, nil
+}
+
+// contentChanged reports whether a file's content differs across the
+// change: added, deleted, or kept under another hash. A change of mode
+// alone, or of name alone, changed none of it.
+func contentChanged(f domain.FileChange) bool {
+	return f.Op == domain.FileAdded || f.Op == domain.FileDeleted || f.OldHash != f.NewHash
+}
+
+// trimEOL is a line without its line ending.
+func trimEOL(l string) string { return strings.TrimSuffix(strings.TrimSuffix(l, "\n"), "\r") }
+
+// maxListed is the most lines or names one message lists.
+const maxListed = 10
+
+// lineList names the lines something was found on, for a finding placed on
+// the first of them: " (lines 3, 7 and 12)", or "" for one line. One
+// finding per file and cause, rather than one per line, keeps a file that
+// repeats a thing from filling the review request, and from asking the
+// human for a waiver per line.
+func lineList(lines []int) string {
+	lines = slices.Compact(slices.Sorted(slices.Values(lines)))
+	if len(lines) <= 1 {
+		return ""
+	}
+	n := min(len(lines), maxListed)
+	strs := make([]string, n)
+	for i, l := range lines[:n] {
+		strs[i] = strconv.Itoa(l)
+	}
+	if len(lines) > n {
+		return fmt.Sprintf(" (lines %s and %d more)", strings.Join(strs, ", "), len(lines)-n)
+	}
+	return fmt.Sprintf(" (lines %s and %s)", strings.Join(strs[:n-1], ", "), strs[n-1])
+}
+
+var (
+	// plainName is a name as packages, modules, scripts and hosts are
+	// named.
+	plainName = regexp.MustCompile(`^[A-Za-z0-9@/._~+:_-]{1,80}$`)
+	// tokenRun is a run of letters and digits as long as a key or token's,
+	// which a name has no need of.
+	tokenRun = regexp.MustCompile(`[A-Za-z0-9]{20,}`)
+)
+
+// nameList joins names a change holds (dependencies, scripts, hosts) for a
+// message: sorted, at most maxListed, and only those made of the
+// characters such names are, with no run of letters and digits as long as
+// a key's, the rest counted. A message never carries whatever text an
+// agent put where a name goes, which could be anything, a secret included.
+func nameList(names []string) string {
+	names = slices.Compact(slices.Sorted(slices.Values(names)))
+	var shown []string
+	odd := 0
+	for _, n := range names {
+		if plainName.MatchString(n) && !tokenRun.MatchString(n) {
+			shown = append(shown, n)
+		} else {
+			odd++
+		}
+	}
+	more := max(len(shown)-maxListed, 0)
+	s := strings.Join(shown[:len(shown)-more], ", ")
+	if more > 0 {
+		s += fmt.Sprintf(" and %d more", more)
+	}
+	if odd > 0 {
+		if s != "" {
+			s += ", "
+		}
+		s += fmt.Sprintf("%d with an unusual name", odd)
+	}
+	return s
 }

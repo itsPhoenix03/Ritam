@@ -291,6 +291,37 @@ review:
   #    input: ritam
   #    timeout: 10s
   #    onFailure: block
+  # The automated checks on a change set: secrets, protected and sensitive
+  # files, dependencies, binaries, size, deletions, weakened tests and
+  # gates, generated and vendored files, hidden Unicode, conflict markers,
+  # ignored files, file modes and new network endpoints. They are local and
+  # cheap and run no model. Nothing runs them on a change set yet. Globs
+  # are relative to the workspace, written as review.rules.protect is. A
+  # project may add globs and patterns and lower the limits; dropping one
+  # your global settings list, or raising a limit, is held back.
+  changes:
+    # Files that run automation or CI: a change to one needs a reviewer.
+    sensitive: [.github/**, .gitlab-ci.yml, azure-pipelines.yml, Jenkinsfile,
+      .circleci/**, .husky/**, .pre-commit-config.yaml, .git/**,
+      .vscode/tasks.json, .devcontainer/**]
+    # Test files: deleting one, or taking assertions out, needs a reviewer.
+    # Write [] for none, here and in sensitive.
+    tests: ["**/*_test.go", "**/test_*.py", "**/*_test.py", "**/tests/**",
+      "**/*.test.*", "**/*.spec.*", "**/__tests__/**", "**/*Tests.cs",
+      "**/*Test.java", "**/test/**/*.cpp", "**/*_test.cpp", "**/*_test.rs",
+      "**/tests/*.rs"]
+    # Regular expressions (Go's syntax) an added line is held against, besides
+    # the built-in ways to weaken a gate (|| true in a script,
+    # continue-on-error, --passWithNoTests, a lower coverage threshold, a
+    # linter silenced, ...); for example: ['SKIP_CHECKS=1'].
+    weakening: []
+    # A change of more files, or more lines added and removed, is noted as
+    # large: hard to review well.
+    maxFiles: 50
+    maxLines: 2000
+    # Deleting more files than this in one change needs a reviewer, as does
+    # deleting more than 30% of a folder's files.
+    maxDeletes: 20
 
 # Change capture: what each turn of an agent that may write changed in the
 # workspace is stored as a change set (CS-001, ...) linked to the turn, and
