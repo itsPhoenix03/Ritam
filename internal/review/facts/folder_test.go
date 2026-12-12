@@ -101,6 +101,12 @@ func TestFolderOptionsOfEnvAndSudo(t *testing.T) {
 			t.Errorf("%q: %+v", code, m)
 		}
 	}
+	// A word whose value runs on past what is known of it, as a quoted
+	// string with a member after it does in PowerShell, is read without
+	// failing.
+	if m := find(Shell(PowerShell, `env '-i'.Cfoo make`, "", windowsEnv()), "make"); m == nil {
+		t.Errorf("env '-i'.Cfoo make: no make")
+	}
 	// A remote env -C names no folder here.
 	c = Shell(Bash, `ssh h env -C /srv make`, "", linuxEnv())
 	if e, m := find(c, "env"), find(c, "make"); e == nil || m == nil || len(e.Paths)+len(m.Paths) != 0 {
@@ -189,6 +195,7 @@ func TestChroot(t *testing.T) {
 		{`chroot / ls /etc`, "ls", "/etc"},
 		{`chroot /a chroot /b ls /etc`, "ls", "/a/b/etc"},
 		{`sudo -R /mnt/x ls /etc`, "ls", "/mnt/x/etc"},
+		{`sudo --chroot /mnt/x ls /etc`, "ls", "/mnt/x/etc"},
 		{`sudo --chroot=/mnt/x -D /srv ls .`, "ls", "/mnt/x/srv"},
 	} {
 		c := Shell(Bash, tc.code, "", linuxEnv())
@@ -197,9 +204,11 @@ func TestChroot(t *testing.T) {
 			t.Errorf("%q: programs %v, paths %v", tc.code, progs(c), c.Paths)
 		}
 	}
+	// With --skip-chdir the folder stays known, and an absolute path is
+	// still unknown under an unknown NEWROOT.
 	for _, code := range []string{
 		`chroot "$R" rm -rf /`, `cd "$D" && chroot . rm -rf /`, `chroot "$R" rm -rf /x/$Y`,
-		`sudo -R /mnt/x rm -rf x`, `sudo -R "$R" rm -rf /`,
+		`sudo -R /mnt/x rm -rf x`, `sudo -R "$R" rm -rf /`, `chroot --skip-chdir "$R" rm -rf /etc`,
 	} {
 		c := Shell(Bash, code, "", linuxEnv())
 		if rm := find(c, "rm"); rm == nil || !slices.Contains(zones(rm), "delete:unknown") {
@@ -210,6 +219,12 @@ func TestChroot(t *testing.T) {
 	// wrapper's own record stays, for escape.mount.
 	if c := Shell(Bash, `chroot /mnt/x`, "", linuxEnv()); len(c.Commands) != 1 || c.Commands[0].Program != "chroot" {
 		t.Errorf("chroot /mnt/x: programs %v", progs(c))
+	}
+	// Under chroot / the root is the real one: /dev/null is still the null
+	// device, not a file in a folder named with a doubled slash.
+	if ls := find(Shell(Bash, `chroot / ls /dev/null`, "", linuxEnv()), "ls"); ls == nil ||
+		!slices.Contains(zones(ls), "list:null") {
+		t.Errorf("chroot / ls /dev/null: %+v", ls)
 	}
 	// Bash's /dev/tcp and /dev/udp name sockets, not files under NEWROOT.
 	for _, proto := range []string{"tcp", "udp"} {
