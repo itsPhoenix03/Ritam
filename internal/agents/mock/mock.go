@@ -136,7 +136,9 @@ func (a *Adapter) deliver(t *domain.Task, m domain.Message) error {
 		if r.Timestamp.IsZero() {
 			r.Timestamp = time.Now()
 		}
-		if r.InReplyTo == "" {
+		// A combined delivery is no message of the task, and its id names
+		// none: a reply to it answers no one message.
+		if r.InReplyTo == "" && m.Metadata[ports.BatchMetadataKey] == "" {
 			r.InReplyTo = m.ID
 		}
 		select {

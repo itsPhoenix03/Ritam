@@ -50,6 +50,8 @@ type Deps struct {
 	// RateLimitWait is the longest rate-limit reset waited out before the
 	// turn is retried; a later reset pauses the task. Zero means 2 minutes.
 	RateLimitWait time.Duration
+	// Communication is how messages are shown to agents (links.go).
+	Communication Communication
 }
 
 // Orchestrator coordinates tasks, agents, messages, knowledge and decisions.
@@ -108,6 +110,8 @@ type Orchestrator struct {
 	// turns holds the spending allowance of each turn in progress
 	// (turnbudget.go).
 	turns turnBudgets
+
+	comm Communication
 }
 
 // New wires an Orchestrator from its dependencies.
@@ -148,6 +152,7 @@ func New(d Deps) *Orchestrator {
 		inboxes:              map[domain.TaskID]*taskInbox{},
 		retryBackoff:         d.RetryBackoff,
 		rateLimitWait:        d.RateLimitWait,
+		comm:                 d.Communication,
 		failing:              map[domain.TaskID]map[domain.AgentID]map[domain.FailureKind]int{},
 		retrying:             map[domain.TaskID]map[domain.AgentID]int{},
 	}
@@ -186,6 +191,7 @@ func New(d Deps) *Orchestrator {
 		o.attachKnowledge(ctx, t, m)
 		o.attachRecap(ctx, t, m)
 		o.attachThread(ctx, t, m)
+		o.attachIDs(ctx, t, m)
 	}
 	o.Bus.Handoff = o.handoff
 	o.Bus.RecordOnly = func(t *domain.Task, m *domain.Message) bool {

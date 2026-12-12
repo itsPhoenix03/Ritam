@@ -49,9 +49,14 @@ type TaskRepository interface {
 }
 
 // MessageRepository persists the routed message history of every task.
+// Append gives each message the next short id of its task (domain.ShortIDFor)
+// and sets it on m.
 type MessageRepository interface {
 	Append(ctx context.Context, m *domain.Message) error
 	Get(ctx context.Context, id domain.MessageID) (*domain.Message, error)
+	// GetByShortID finds a task's message by its short id ("M12");
+	// ErrNotFound when the task has none by that id.
+	GetByShortID(ctx context.Context, task domain.TaskID, short string) (*domain.Message, error)
 	ListByTask(ctx context.Context, id domain.TaskID) ([]*domain.Message, error)
 	CountByTask(ctx context.Context, id domain.TaskID) (int, error)
 }
@@ -390,6 +395,17 @@ const TeamMetadataKey = "team"
 // delivered as INFORMATION, a block with no recipient dropped. The
 // orchestrator records it and tells the agent.
 const ProtocolProblemsMetadataKey = "protocolProblems"
+
+// ShortIDsMetadataKey is set on a delivery whose messages are shown with
+// their short ids (M12): the frames carry them, and the reply format says
+// how to cite one with re=. Absent, the prompt reads as it did before short
+// ids existed.
+const ShortIDsMetadataKey = "shortIds"
+
+// RefsMetadataKey carries, on a delivery, an excerpt of each message the
+// sender referred to (refs=) that the recipient was not sent, one line
+// each, written by the orchestrator.
+const RefsMetadataKey = "referenced"
 
 // TurnBudgetMetadataKey carries, on a delivery, the most the turn it starts
 // may spend, in dollars ("0.2500"). The orchestrator sets it when the turn

@@ -176,3 +176,17 @@ Notes:
   `go test ./internal/bench -run TestReplayDB -v -db <copy> -task <id>`
   replays one of its tasks. The context window is read from
   `modelUsage[*].contextWindow`, which P-09 has not yet confirmed.
+
+Evidence, step 3 after M1 (2026-12-13), every switch on against every
+switch off; the only switch is `communication.shortIds`:
+
+    fixture                   prompt bytes off -> on   median resumed off -> on
+    one-question                 13,329 -> 13,584          4,401 -> 4,486
+    implement-review-decide      31,666 -> 32,261          4,413 -> 4,498
+    three-agent-deliberation     27,180 -> 27,741          3,537 -> 3,622
+    long-session                257,282 -> 262,519         4,261 -> 4,347
+
+Notes: short ids cost about 85 bytes a turn, nearly all of it the
+reply-format line that says how to cite one (long session: reply_format
+25,162 -> 29,981, incoming 10,030 -> 10,448). The fixtures' replies use no
+re= or refs=, so the replay measures the cost and not what the ids save.

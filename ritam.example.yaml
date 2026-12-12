@@ -379,3 +379,13 @@ sandbox:
     # top folder takes no new entries: a command writes inside its folders,
     # not beside them. Only your global settings decide this.
     labelWorkspace: false
+
+# How messages are shown to the agents. These settings change what a prompt
+# costs, not what an agent may do, so a project may set them either way.
+communication:
+  # Show each message's short id (M12) in its frame, ask the agents to cite
+  # one with re= when they answer a specific message, and quote to an agent
+  # the messages a sender referred to with refs= that it was not sent.
+  # false shows messages as they were before short ids; the agents' re=,
+  # refs= and change= are read either way.
+  shortIds: true

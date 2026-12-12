@@ -41,7 +41,9 @@ import (
 //     home, or a low-integrity workspace.
 //
 // What is held back can be set in the global settings file instead, which
-// is the user saying so on this machine.
+// is the user saying so on this machine. The communication settings are
+// not among it: they change what a prompt costs, not what an agent may do,
+// so a project may set them either way (see CommunicationConfig).
 func (c *Config) RestrictProject(global *Config, root string) (held []string) {
 	hold := func(name string) { held = append(held, name) }
 

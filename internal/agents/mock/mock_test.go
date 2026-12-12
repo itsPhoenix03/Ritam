@@ -6,6 +6,7 @@ import (
 
 	mockagent "ritam/internal/agents/mock"
 	"ritam/internal/domain"
+	"ritam/internal/ports"
 )
 
 func drain(t *testing.T, a *mockagent.Adapter) []domain.Message {
@@ -258,5 +259,34 @@ func TestSentRecordsInboundMessages(t *testing.T) {
 	sent := a.Sent()
 	if len(sent) != 2 || sent[0].Content != "one" || sent[1].Content != "two" {
 		t.Fatalf("unexpected sent history: %+v", sent)
+	}
+}
+
+// TestAReplyToACombinedDeliveryNamesNoMessage: a single delivery's id is a
+// message of the task, and the mock's reply names it as the one it
+// answers. A combined delivery's id names no message, so a reply to it
+// names none: the orchestrator would otherwise tell the agent it named a
+// message that does not exist.
+func TestAReplyToACombinedDeliveryNamesNoMessage(t *testing.T) {
+	ctx := context.Background()
+	opus := mockagent.New("opus", domain.AgentKindMock, mockagent.AuthorityBehavior())
+	if err := opus.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	tk := task("opus", "opus", "codex")
+	single := domain.Message{ID: "MSG-1", TaskID: tk.ID, FromAgent: "codex", ToAgent: "opus", Type: domain.MsgAnswer}
+	if err := opus.SendMessage(ctx, tk, single); err != nil {
+		t.Fatal(err)
+	}
+	if out := drain(t, opus); len(out) != 1 || out[0].InReplyTo != "MSG-1" {
+		t.Fatalf("a reply to one message names it: %+v", out)
+	}
+	batch := domain.Message{ID: "BATCH-MSG-3", TaskID: tk.ID, FromAgent: "codex", ToAgent: "opus",
+		Type: domain.MsgImplementationResult, Metadata: map[string]string{ports.BatchMetadataKey: "2"}}
+	if err := opus.SendMessage(ctx, tk, batch); err != nil {
+		t.Fatal(err)
+	}
+	if out := drain(t, opus); len(out) != 1 || out[0].InReplyTo != "" {
+		t.Fatalf("a reply to a combined delivery names nothing: %+v", out)
 	}
 }

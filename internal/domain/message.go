@@ -1,6 +1,7 @@
 package domain
 
 import (
+	"strconv"
 	"strings"
 	"time"
 )
@@ -156,6 +157,13 @@ type Message struct {
 	RequiresResponse bool
 	// InReplyTo links an answer back to the message that prompted it.
 	InReplyTo MessageID
+	// ShortID is the message's number within its task ("M12"), given when
+	// it is recorded. Agents cite it in re= and refs=, at a few tokens a
+	// time. Messages recorded before short ids existed have none.
+	ShortID string
+	// Refs are other messages of the task the reader should know about,
+	// named by the sender's refs= and checked by the orchestrator.
+	Refs []MessageID
 	// Round is the deliberation round in which the message was sent.
 	Round int
 	// Metadata carries adapter- or type-specific extras. It must not contain
@@ -175,7 +183,35 @@ func (m *Message) Clone() *Message {
 			cp.Metadata[k] = v
 		}
 	}
+	if m.Refs != nil {
+		cp.Refs = append([]MessageID(nil), m.Refs...)
+	}
 	return &cp
+}
+
+// MetaChange is the message metadata key carrying the change set a message
+// is about, read from the reply header (`change=CS-7`).
+const MetaChange = "change"
+
+// MaxRefs is how many messages one message may name in refs=. Each one the
+// recipient has not seen is quoted into its prompt, so the list is kept
+// short.
+const MaxRefs = 5
+
+// ShortIDFor is the short id of a task's nth message.
+func ShortIDFor(n int) string { return "M" + strconv.Itoa(n) }
+
+// ParseShortID reads a short id as an agent may write it ("M12", "m12"),
+// returning it in its stored form; ok is false for anything else.
+func ParseShortID(s string) (id string, ok bool) {
+	if len(s) < 2 || s[0] != 'M' && s[0] != 'm' {
+		return "", false
+	}
+	n, err := strconv.Atoi(s[1:])
+	if err != nil || n < 1 || s[1] == '0' || s[1] == '+' {
+		return "", false
+	}
+	return ShortIDFor(n), true
 }
 
 // MetaVerdict is the message metadata key carrying a REVIEW's verdict. It is

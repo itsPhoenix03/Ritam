@@ -85,18 +85,18 @@ func LoadFixtures(dir string) ([]*Fixture, error) {
 }
 
 // Policy is the configuration a replay runs under: the switches the
-// communication changes add, each off in Baseline and on in AllOn. There
-// are none yet, so the two replay the same; a change that adds a switch
-// adds it here and applies it in Replay.
+// communication changes add, each off in Baseline and on in AllOn. A change
+// that adds a switch adds it here and applies it in Replay.
 type Policy struct {
-	Name string
+	Name          string
+	Communication orchestrator.Communication
 }
 
-// Baseline is every switch off: today's behaviour.
+// Baseline is every switch off: the behaviour before any of them.
 var Baseline = Policy{Name: "all switches off"}
 
 // AllOn is every switch on.
-var AllOn = Policy{Name: "all switches on"}
+var AllOn = Policy{Name: "all switches on", Communication: orchestrator.Communication{ShortIDs: true}}
 
 // Result is what one replay measured.
 type Result struct {
@@ -180,6 +180,7 @@ func Replay(ctx context.Context, fx *Fixture, p Policy) (*Result, error) {
 		Limits:             replayLimits,
 		MaxConcurrentTasks: 1,
 		IdleTimeout:        replayTimeout,
+		Communication:      p.Communication,
 	})
 	// The usage report is the last thing a turn sends, and the
 	// orchestrator takes it in on its run loop just before it hands out

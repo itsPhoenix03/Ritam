@@ -59,3 +59,7 @@ func (o *Orchestrator) TurnsHeldForTest(id domain.TaskID) float64 {
 func AttachRecapForTest(o *Orchestrator, ctx context.Context, t *domain.Task, m *domain.Message) {
 	o.attachRecap(ctx, t, m)
 }
+
+// SetCommunicationForTest sets how messages are shown to agents, as
+// Deps.Communication does, before a run starts.
+func SetCommunicationForTest(o *Orchestrator, c Communication) { o.comm = c }

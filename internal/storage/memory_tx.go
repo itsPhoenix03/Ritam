@@ -275,6 +275,9 @@ func (g *gatedMessages) Append(ctx context.Context, m *domain.Message) error {
 func (g *gatedMessages) Get(ctx context.Context, id domain.MessageID) (*domain.Message, error) {
 	return through(g.d, func() (*domain.Message, error) { return g.r.Get(ctx, id) })
 }
+func (g *gatedMessages) GetByShortID(ctx context.Context, task domain.TaskID, short string) (*domain.Message, error) {
+	return through(g.d, func() (*domain.Message, error) { return g.r.GetByShortID(ctx, task, short) })
+}
 func (g *gatedMessages) ListByTask(ctx context.Context, id domain.TaskID) ([]*domain.Message, error) {
 	return through(g.d, func() ([]*domain.Message, error) { return g.r.ListByTask(ctx, id) })
 }

@@ -37,6 +37,7 @@ func writeIncoming(p *promptBuilder, t *domain.Task, m domain.Message) {
 		b.WriteString("\n")
 		b.WriteString(m.Content) // combined by the orchestrator, each message quoted
 		b.WriteString("\n--- END ---\n")
+		writeReferenced(b, m)
 	} else {
 		WriteThreadNote(b, m)
 		WriteFollowUpNote(b, t, m)
@@ -47,15 +48,42 @@ func writeIncoming(p *promptBuilder, t *domain.Task, m domain.Message) {
 		if domain.FromOrchestrator(&m) {
 			// Shown as "INCOMING ERROR FROM human", a notice about an agent's
 			// own unreadable reply had it apologising to the human.
-			fmt.Fprintf(b, "\n--- NOTICE FROM %s ---\n", domain.OrchestratorID)
+			fmt.Fprintf(b, "\n--- NOTICE FROM %s%s ---\n", domain.OrchestratorID, frameID(m))
 		} else {
-			fmt.Fprintf(b, "\n--- INCOMING %s FROM %s ---\n", m.Type, m.FromAgent)
+			fmt.Fprintf(b, "\n--- INCOMING %s FROM %s%s ---\n", m.Type, m.FromAgent, frameID(m))
 		}
 		b.WriteString(ports.QuoteFraming(m.Content))
 		b.WriteString("\n--- END ---\n")
+		writeReferenced(b, m)
 	}
 	p.section(SectionBoard)
 	WriteTeamStatus(b, t, m)
+}
+
+// showsIDs reports whether m's messages are shown with their short ids,
+// which the agent may then cite (re=).
+func showsIDs(m domain.Message) bool { return m.Metadata[ports.ShortIDsMetadataKey] != "" }
+
+// frameID is the id a single message's frame ends with when ids are shown:
+// its short id, or its full id when it was recorded before short ids.
+func frameID(m domain.Message) string {
+	id := m.ShortID
+	if id == "" {
+		id = string(m.ID)
+	}
+	if !showsIDs(m) || id == "" {
+		return ""
+	}
+	return " · " + id
+}
+
+// writeReferenced writes the orchestrator's excerpts of the messages the
+// sender referred to that the agent was not sent, after the message.
+func writeReferenced(b *strings.Builder, m domain.Message) {
+	if refs := strings.TrimSpace(m.Metadata[ports.RefsMetadataKey]); refs != "" {
+		b.WriteString(refs)
+		b.WriteString("\n")
+	}
 }
 
 // framingRule tells the agent how to read the lines that frame messages.

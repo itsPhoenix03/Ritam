@@ -282,6 +282,7 @@ func Build(cfg *config.Config, log *logging.Logger) (*System, error) {
 		MaxDailyCostUSD:      cfg.Orchestrator.MaxDailyCostUSD,
 		MaxDailyTokens:       cfg.Orchestrator.MaxDailyTokens,
 		RateLimitWait:        cfg.Orchestrator.MaxRateLimitWait,
+		Communication:        orchestrator.Communication{ShortIDs: cfg.Communication.ShortIDs},
 	})
 
 	// Who may write and build, for the team roster every delivery carries and

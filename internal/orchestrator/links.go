@@ -1,0 +1,193 @@
+package orchestrator
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+
+	"ritam/internal/domain"
+	"ritam/internal/ports"
+)
+
+// Communication is how messages are shown to agents. Its zero value shows
+// them as they were shown before any of it existed.
+type Communication struct {
+	// ShortIDs shows each message's short id (M12) in its frame, says in
+	// the reply format how to cite one with re=, and quotes to a recipient
+	// the messages a sender referred to (refs=) that it was not sent. An
+	// agent's re=, refs= and change= are read either way.
+	ShortIDs bool
+}
+
+// Communication reports how messages are shown to agents, as configured.
+func (o *Orchestrator) Communication() Communication { return o.comm }
+
+// checkLinks checks what an agent's message says it is linked to -- the
+// message it answers (re=), the messages it refers to (refs=) and the
+// change set it is about (change=) -- before it is recorded, and turns short
+// ids into the ids they stand for. A link that does not hold is dropped,
+// and the agent is told why as a protocol problem: the message itself is
+// still delivered, because the keys are optional and a wrong one says
+// nothing about the rest of the message.
+//
+// re= must name a message the sender was sent: answering anything else
+// would close another agent's request. refs= must name messages the sender
+// sent or was sent, since each is quoted to a recipient that was not:
+// otherwise an agent could have any message of the task, found by guessing
+// its number, put in front of another.
+func (b *MessageBus) checkLinks(ctx context.Context, t *domain.Task, m *domain.Message) {
+	if !t.HasParticipant(m.FromAgent) || domain.FromOrchestrator(m) {
+		return
+	}
+	var problems []string
+	note := func(format string, a ...any) { problems = append(problems, fmt.Sprintf(format, a...)) }
+	if re := m.InReplyTo; re != "" {
+		m.InReplyTo = ""
+		switch prior, err := b.lookup(ctx, t, re); {
+		case err != nil:
+			note("re=%s names no message of this task and was ignored", clip(string(re)))
+		case !sentTo(prior, m.FromAgent):
+			note("re=%s is not a message you were sent and was ignored", clip(string(re)))
+		default:
+			m.InReplyTo = prior.ID
+		}
+	}
+	if len(m.Refs) > 0 {
+		named := m.Refs
+		if len(named) > domain.MaxRefs {
+			note("refs= named %d messages; only the first %d were kept", len(named), domain.MaxRefs)
+			named = named[:domain.MaxRefs]
+		}
+		m.Refs = nil
+		for _, r := range named {
+			switch ref, err := b.lookup(ctx, t, r); {
+			case err != nil:
+				note("refs: %s names no message of this task and was dropped", clip(string(r)))
+			case !seenBy(ref, m.FromAgent):
+				note("refs: %s is not a message you sent or were sent and was dropped", clip(string(r)))
+			case !slices.Contains(m.Refs, ref.ID):
+				m.Refs = append(m.Refs, ref.ID)
+			}
+		}
+	}
+	if c, ok := m.Metadata[domain.MetaChange]; ok {
+		if id, valid := changeSetID(c); valid {
+			m.Metadata[domain.MetaChange] = id
+		} else {
+			delete(m.Metadata, domain.MetaChange)
+			note("change=%s is not a change set id such as CS-7 and was ignored", clip(c))
+		}
+	}
+	if len(problems) == 0 {
+		return
+	}
+	if m.Metadata == nil {
+		m.Metadata = map[string]string{}
+	}
+	all := strings.Join(problems, "; ")
+	if earlier := m.Metadata[ports.ProtocolProblemsMetadataKey]; earlier != "" {
+		all = earlier + "; " + all
+	}
+	m.Metadata[ports.ProtocolProblemsMetadataKey] = all
+}
+
+// lookup finds the message of t an agent named, by its short id or its id.
+func (b *MessageBus) lookup(ctx context.Context, t *domain.Task, id domain.MessageID) (*domain.Message, error) {
+	if short, ok := domain.ParseShortID(string(id)); ok {
+		return b.messages.GetByShortID(ctx, t.ID, short)
+	}
+	m, err := b.messages.Get(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if m.TaskID != t.ID {
+		return nil, fmt.Errorf("%w: message %s of %s", ports.ErrNotFound, id, t.ID)
+	}
+	return m, nil
+}
+
+// sentTo reports whether m was addressed to agent: to it, or to everyone by
+// someone else.
+func sentTo(m *domain.Message, agent domain.AgentID) bool {
+	return m.ToAgent == agent || m.ToAgent == domain.BroadcastAgentID && m.FromAgent != agent
+}
+
+// seenBy reports whether agent has m: it sent it, or was sent it.
+func seenBy(m *domain.Message, agent domain.AgentID) bool {
+	return m.FromAgent == agent || sentTo(m, agent)
+}
+
+// changeSetID reads a change set id as an agent may write it (CS-7, cs-7)
+// and returns it in its usual form. Only the form is checked here; whether
+// the change set exists is for what acts on it to check.
+func changeSetID(s string) (string, bool) {
+	if len(s) < 4 || !strings.EqualFold(s[:3], "CS-") || s[3] == '0' || s[3] == '+' {
+		return "", false
+	}
+	n, err := strconv.Atoi(s[3:])
+	if err != nil || n < 1 {
+		return "", false
+	}
+	return "CS-" + strconv.Itoa(n), true
+}
+
+// clip shortens what an agent wrote, to quote it back in a note.
+func clip(s string) string {
+	const most = 40
+	if r := []rune(s); len(r) > most {
+		return string(r[:most]) + "..."
+	}
+	return s
+}
+
+// attachIDs marks a delivery whose messages are shown with their short ids,
+// and quotes into it each message its sender referred to that the
+// recipient was not sent: a reference then costs the sender an id rather
+// than a paraphrase, and the recipient need not ask what it is.
+func (o *Orchestrator) attachIDs(ctx context.Context, t *domain.Task, m *domain.Message) {
+	if !o.comm.ShortIDs {
+		return
+	}
+	if m.Metadata == nil {
+		m.Metadata = map[string]string{}
+	}
+	m.Metadata[ports.ShortIDsMetadataKey] = "on"
+	var lines []string
+	for _, id := range m.Refs {
+		ref, err := o.storage.Messages.Get(ctx, id)
+		if err != nil {
+			o.log.Warn("read a referenced message", "taskId", string(t.ID), "messageId", string(id), "error", err)
+			continue
+		}
+		if !seenBy(ref, m.ToAgent) {
+			lines = append(lines, referenced(ref))
+		}
+	}
+	if len(lines) > 0 {
+		m.Metadata[ports.RefsMetadataKey] = strings.Join(lines, "\n")
+	}
+}
+
+// excerptChars is how much of a referenced message is quoted.
+const excerptChars = 300
+
+// referenced is the line that quotes ref to a recipient that was not sent
+// it: its id, type, sender and time, then its opening words. It is one
+// line, so nothing in the message can pass for a line of the orchestrator's.
+func referenced(ref *domain.Message) string {
+	id := ref.ShortID
+	if id == "" {
+		id = string(ref.ID)
+	}
+	what, from := string(ref.Type), string(ref.FromAgent)
+	if domain.FromOrchestrator(ref) {
+		what, from = "NOTICE", string(domain.OrchestratorID)
+	}
+	text, more := []rune(strings.Join(strings.Fields(ref.Content), " ")), ""
+	if len(text) > excerptChars {
+		text, more = text[:excerptChars], " ..."
+	}
+	return fmt.Sprintf("Referenced %s (%s from %s, %s): %s%s", id, what, from, ref.Timestamp.Format("15:04"), string(text), more)
+}

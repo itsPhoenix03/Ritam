@@ -111,18 +111,34 @@ func NewMemMessageRepository() *MemMessageRepository {
 	}
 }
 
-// Append stores a message. It fails if the id is already taken, since the
-// message log is append-only and ids must stay unique.
+// Append stores a message with the next short id of its task, which it
+// sets on m. It fails if the id is already taken, since the message log is
+// append-only and ids must stay unique. A task's messages are never removed,
+// so the next number is one more than how many it has; a rolled-back
+// transaction takes its messages back, and with them their numbers.
 func (r *MemMessageRepository) Append(_ context.Context, m *domain.Message) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if _, ok := r.byID[m.ID]; ok {
 		return fmt.Errorf("%w: message %s", ports.ErrAlreadyExists, m.ID)
 	}
+	m.ShortID = domain.ShortIDFor(len(r.byTask[m.TaskID]) + 1)
 	cp := m.Clone()
 	r.byID[m.ID] = cp
 	r.byTask[m.TaskID] = append(r.byTask[m.TaskID], cp)
 	return nil
+}
+
+// GetByShortID returns a deep copy of the task's message with that short id.
+func (r *MemMessageRepository) GetByShortID(_ context.Context, task domain.TaskID, short string) (*domain.Message, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	for _, m := range r.byTask[task] {
+		if short != "" && m.ShortID == short {
+			return m.Clone(), nil
+		}
+	}
+	return nil, fmt.Errorf("%w: message %s of %s", ports.ErrNotFound, short, task)
 }
 
 // Get returns a deep copy of the message with the given id.

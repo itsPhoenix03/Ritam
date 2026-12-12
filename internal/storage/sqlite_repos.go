@@ -138,24 +138,62 @@ type sqlMessages struct{ db dbtx }
 var _ ports.MessageRepository = (*sqlMessages)(nil)
 
 const messageColumns = `id, task_id, from_agent, to_agent, type, content, timestamp,
-	requires_response, in_reply_to, round, metadata`
+	requires_response, in_reply_to, round, metadata, short_id, refs`
 
+// Append records m with the next short id of its task, which it sets on m.
+// The number is taken in the same transaction as the row is written, so a
+// message that is not recorded gives its number back.
 func (r *sqlMessages) Append(ctx context.Context, m *domain.Message) error {
-	return insert(ctx, r.db, "message", string(m.ID),
-		`INSERT INTO messages(`+messageColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+	if db, ok := r.db.(*sql.DB); ok {
+		short := m.ShortID
+		err := (&sqliteTransactor{db}).WithTx(ctx, func(s *ports.Storage) error { return s.Messages.Append(ctx, m) })
+		if err != nil {
+			m.ShortID = short
+		}
+		return err
+	}
+	n, err := nextSequence(ctx, r.db, "msg:"+string(m.TaskID))
+	if err != nil {
+		return err
+	}
+	short := domain.ShortIDFor(n)
+	if err := insert(ctx, r.db, "message", string(m.ID),
+		`INSERT INTO messages(`+messageColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		string(m.ID), string(m.TaskID), string(m.FromAgent), string(m.ToAgent), string(m.Type),
 		m.Content, formatTime(m.Timestamp), boolInt(m.RequiresResponse), string(m.InReplyTo),
-		m.Round, encodeMap(m.Metadata))
+		m.Round, encodeMap(m.Metadata), short, encodeRefs(m.Refs)); err != nil {
+		return err
+	}
+	m.ShortID = short
+	return nil
+}
+
+func encodeRefs(refs []domain.MessageID) string {
+	if len(refs) == 0 {
+		return ""
+	}
+	b, _ := json.Marshal(refs)
+	return string(b)
+}
+
+func decodeRefs(s string) ([]domain.MessageID, error) {
+	if s == "" {
+		return nil, nil
+	}
+	var refs []domain.MessageID
+	err := json.Unmarshal([]byte(s), &refs)
+	return refs, err
 }
 
 func scanMessage(sc interface{ Scan(...any) error }) (*domain.Message, error) {
 	var (
 		m                               domain.Message
 		id, task, from, to, typ, ts, re string
-		meta                            string
+		meta, refs                      string
 		requires                        int
 	)
-	if err := sc.Scan(&id, &task, &from, &to, &typ, &m.Content, &ts, &requires, &re, &m.Round, &meta); err != nil {
+	if err := sc.Scan(&id, &task, &from, &to, &typ, &m.Content, &ts, &requires, &re, &m.Round, &meta,
+		&m.ShortID, &refs); err != nil {
 		return nil, err
 	}
 	m.ID, m.TaskID = domain.MessageID(id), domain.TaskID(task)
@@ -169,6 +207,9 @@ func scanMessage(sc interface{ Scan(...any) error }) (*domain.Message, error) {
 	if m.Metadata, err = decodeMap(meta); err != nil {
 		return nil, fmt.Errorf("sqlite: message %s metadata: %w", id, err)
 	}
+	if m.Refs, err = decodeRefs(refs); err != nil {
+		return nil, fmt.Errorf("sqlite: message %s refs: %w", id, err)
+	}
 	return &m, nil
 }
 
@@ -176,6 +217,18 @@ func (r *sqlMessages) Get(ctx context.Context, id domain.MessageID) (*domain.Mes
 	m, err := scanMessage(r.db.QueryRowContext(ctx, `SELECT `+messageColumns+` FROM messages WHERE id = ?`, string(id)))
 	if err == sql.ErrNoRows {
 		return nil, fmt.Errorf("%w: message %s", ports.ErrNotFound, id)
+	}
+	return m, err
+}
+
+func (r *sqlMessages) GetByShortID(ctx context.Context, task domain.TaskID, short string) (*domain.Message, error) {
+	if short == "" {
+		return nil, fmt.Errorf("%w: message with no short id", ports.ErrNotFound)
+	}
+	m, err := scanMessage(r.db.QueryRowContext(ctx,
+		`SELECT `+messageColumns+` FROM messages WHERE task_id = ? AND short_id = ?`, string(task), short))
+	if err == sql.ErrNoRows {
+		return nil, fmt.Errorf("%w: message %s of %s", ports.ErrNotFound, short, task)
 	}
 	return m, err
 }

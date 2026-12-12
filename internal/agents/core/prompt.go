@@ -242,7 +242,7 @@ func briefBuilder(t *domain.Task, m domain.Message, d Dialect, rules string) *pr
 	WriteRecap(b, m)
 	writeIncoming(p, t, m)
 	writeRuleSection(p, authority, d, rules)
-	writeReplyFormat(p, t, self, d)
+	writeReplyFormat(p, t, self, d, showsIDs(m))
 
 	// Task titles and agent-supplied content are free text; finish sanitizes
 	// them (SanitizePrompt).
@@ -306,7 +306,7 @@ func turnBuilder(t *domain.Task, m domain.Message, d Dialect, rules string) *pro
 	writeKnowledge(b, m)
 	writeIncoming(p, t, m)
 	writeRuleSection(p, authority, d, rules)
-	writeReplyFormat(p, t, self, d)
+	writeReplyFormat(p, t, self, d, showsIDs(m))
 	return p
 }
 
@@ -436,8 +436,9 @@ func WriteRoleGuide(b *strings.Builder, authority bool, d Dialect) {
 // Only the CLI's final message is delivered: Claude's result is its last text
 // block, Codex's reply file its last message. Claude was told its reply "MUST
 // begin with" the header, so a header written before a tool call was lost
-// with everything after it; both now say the same thing.
-func writeReplyFormat(p *promptBuilder, t *domain.Task, self domain.AgentID, d Dialect) {
+// with everything after it; both now say the same thing. ids says whether
+// the messages were shown with ids the agent can cite.
+func writeReplyFormat(p *promptBuilder, t *domain.Task, self domain.AgentID, d Dialect, ids bool) {
 	b := &p.b
 	authority := isAuthority(t, self)
 	p.section(SectionReplyFormat)
@@ -445,6 +446,9 @@ func writeReplyFormat(p *promptBuilder, t *domain.Task, self domain.AgentID, d D
 	b.WriteString("Do all your work first. Then write one final message that starts with the header line\n")
 	fmt.Fprintf(b, "  %s\n", d.Header("<TYPE>", "<agent id>"))
 	b.WriteString("followed by the body. To send several messages, repeat header and body.\n")
+	if ids {
+		fmt.Fprintf(b, "Add %s=<id> when you answer a specific message; ids are in each message frame.\n", d.key("re"))
+	}
 	b.WriteString("Text before your last tool call is not delivered.\n")
 	fmt.Fprintf(b, "If nothing is asked of you and you have nothing new, reply with exactly %s.\n", NoReply)
 	b.WriteString("Do not send thanks or acknowledgements.\n")

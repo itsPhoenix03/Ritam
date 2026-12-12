@@ -23,11 +23,12 @@ import (
 // fences the header, must not be able to smuggle an unroutable message
 // through.
 //
-// Header grammar: `<marker> type=<TYPE> to=<agent-id>` (see
-// ParseHeaderFields). Everything up to the next header line (or end of input)
-// is that message's content. A marker line is a header wherever it is --
-// fenced, bulleted or quoted -- because models routinely decorate it, and
-// refusing those would turn readable replies into paid retries.
+// Header grammar: `<marker> type=<TYPE> to=<agent-id>`, optionally with
+// verdict=, re=, change= and refs= (see ParseHeaderFields). Everything up
+// to the next header line (or end of input) is that message's content. A
+// marker line is a header wherever it is -- fenced, bulleted or quoted --
+// because models routinely decorate it, and refusing those would turn
+// readable replies into paid retries.
 func ParseReply(raw, marker, who string) ([]domain.Message, error) {
 	lines := strings.Split(raw, "\n")
 	var (
@@ -79,6 +80,7 @@ func ParseReply(raw, marker, who string) ([]domain.Message, error) {
 			if v := fields[domain.MetaVerdict]; v != "" {
 				cur.Metadata = map[string]string{domain.MetaVerdict: v}
 			}
+			readLinks(cur, fields)
 			continue
 		}
 		if cur != nil && !skipping {
@@ -103,8 +105,33 @@ func ParseReply(raw, marker, who string) ([]domain.Message, error) {
 	return msgs, nil
 }
 
+// readLinks takes what a header says the message is linked to: the
+// message it answers (re=, or in_reply_to= as it was first named), the
+// change set it is about (change=) and the messages it refers to (refs=,
+// comma-separated). They are passed on as written, short ids and all; the
+// orchestrator checks each against the task's history.
+func readLinks(m *domain.Message, fields map[string]string) {
+	re := fields["re"]
+	if re == "" {
+		re = fields["in_reply_to"]
+	}
+	m.InReplyTo = domain.MessageID(re)
+	if c := fields[domain.MetaChange]; c != "" {
+		if m.Metadata == nil {
+			m.Metadata = map[string]string{}
+		}
+		m.Metadata[domain.MetaChange] = c
+	}
+	for r := range strings.SplitSeq(fields["refs"], ",") {
+		if r = strings.TrimSpace(r); r != "" {
+			m.Refs = append(m.Refs, domain.MessageID(r))
+		}
+	}
+}
+
 // headerKeys are the only fields read from a header line.
-var headerKeys = map[string]bool{"type": true, "to": true, "verdict": true, "item": true, "in_reply_to": true}
+var headerKeys = map[string]bool{"type": true, "to": true, "verdict": true, "item": true, "in_reply_to": true,
+	"re": true, "change": true, "refs": true}
 
 // ParseHeaderFields parses the fields following marker in a header line.
 //

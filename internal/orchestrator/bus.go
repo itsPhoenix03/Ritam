@@ -125,6 +125,7 @@ func (b *MessageBus) Route(ctx context.Context, t *domain.Task, m *domain.Messag
 		return err
 	}
 
+	b.checkLinks(ctx, t, m)
 	held := b.heldFor(ctx, t, m)
 	if err := b.record(ctx, m, held); err != nil {
 		return fmt.Errorf("record message: %w", err)

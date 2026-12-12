@@ -88,8 +88,20 @@ func goldenPrompts() map[string]string {
 	return out
 }
 
-func goldenInputs() map[string]goldenInput {
+// goldenInputs are the golden prompts' inputs as the orchestrator hands
+// them over by default, with short ids shown.
+func goldenInputs() map[string]goldenInput { return goldenInputsWith(true) }
+
+// goldenInputsWith builds the inputs with short ids shown or not. Shown,
+// each message carries its short id and the mark that says so, a combined
+// delivery's frames end with short ids, and the supporting agent's first
+// contact quotes a message its sender referred to.
+func goldenInputsWith(ids bool) map[string]goldenInput {
 	t := goldenTask()
+	frameIDs := [2]string{"MSG-12", "MSG-13"}
+	if ids {
+		frameIDs = [2]string{"M12", "M13"}
+	}
 	assignment := domain.Message{FromAgent: domain.HumanAgentID, ToAgent: "opus-1", Type: domain.MsgTaskAssignment,
 		Content:  "Task TASK-007: Fix the logout cookie bug\n\nThe other participants (sonnet-1, codex-1) have not been briefed.",
 		Metadata: map[string]string{ports.TeamMetadataKey: goldenBoard}}
@@ -100,9 +112,9 @@ func goldenInputs() map[string]goldenInput {
 		Content:  "Clear the cookie with Path=/ in auth/logout.go and add a regression test.",
 		Metadata: map[string]string{ports.TeamMetadataKey: goldenBoard, RecapKey: "(ignored on a resumed turn)"}}
 	combined := domain.Message{FromAgent: domain.BroadcastAgentID, ToAgent: "opus-1", Type: domain.MsgInformation,
-		Content: "=== 1 of 2 · ANSWER from sonnet-1 · 10:04:05 · MSG-12 ===\n" +
+		Content: "=== 1 of 2 · ANSWER from sonnet-1 · 10:04:05 · " + frameIDs[0] + " ===\n" +
 			"The cookie is set with Path=/ but cleared with Path=/api (auth/logout.go:41).\n\n" +
-			"=== 2 of 2 · NOTICE from orchestrator · 10:04:09 · MSG-13 ===\n" +
+			"=== 2 of 2 · NOTICE from orchestrator · 10:04:09 · " + frameIDs[1] + " ===\n" +
 			"Your TEST_RESULT was rejected by the orchestrator (ROUTING_VIOLATION): recipient \"codex\" is not a participant of this task.",
 		Metadata: map[string]string{ports.BatchMetadataKey: "2", ports.TeamMetadataKey: goldenBoard}}
 	rebuilt := domain.Message{FromAgent: "opus-1", ToAgent: "sonnet-1", Type: domain.MsgQuestion,
@@ -116,6 +128,14 @@ func goldenInputs() map[string]goldenInput {
 		Metadata: map[string]string{ports.TeamMetadataKey: goldenBoard,
 			"knowledge": "- [investigation] ANSWER MSG-12\n  The cookie is set with Path=/ but cleared with Path=/api (auth/logout.go:41)."}}
 
+	if ids {
+		for i, m := range []*domain.Message{&assignment, &delegate, &resumed, &combined, &rebuilt, &knowledge} {
+			m.ShortID = domain.ShortIDFor(i + 1)
+			m.Metadata[ports.ShortIDsMetadataKey] = "on"
+		}
+		delegate.Metadata[ports.RefsMetadataKey] = "Referenced M4 (ANSWER from codex-1, 10:02): " +
+			"The cookie is set in auth/login.go:18 with Path=/ and a one-day expiry."
+	}
 	return map[string]goldenInput{
 		"authority_opening":        {false, t, assignment, testDialect, goldenRules("opus-1")},
 		"supporting_first_contact": {false, t, delegate, testDialect, ""},
@@ -134,6 +154,19 @@ func goldenInputs() map[string]goldenInput {
 func TestGoldenPromptsMatchTheirFiles(t *testing.T) {
 	for name, got := range goldenPrompts() {
 		t.Run(name, func(t *testing.T) { checkGolden(t, name, got) })
+	}
+}
+
+// TestShortIDsOffLeavesThePromptsAsTheyWere: with short ids switched off
+// (communication.shortIds: false) the orchestrator marks no delivery, and
+// each golden prompt is word for word what it was before short ids. The
+// files under testdata/prompts/off are those prompts.
+func TestShortIDsOffLeavesThePromptsAsTheyWere(t *testing.T) {
+	for name, in := range goldenInputsWith(false) {
+		t.Run(name, func(t *testing.T) {
+			got, _ := in.render()
+			checkGolden(t, filepath.Join("off", name), got)
+		})
 	}
 }
 

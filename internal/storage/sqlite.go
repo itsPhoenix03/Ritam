@@ -378,6 +378,15 @@ var migrations = []string{
 	ALTER TABLE turns ADD COLUMN wake               INTEGER NOT NULL DEFAULT 1;  -- 0 = started only for passive deliveries
 	ALTER TABLE turns ADD COLUMN reply_kind         TEXT    NOT NULL DEFAULT ''; -- message, no_reply, malformed, failed
 	`,
+
+	// 7: a short id for each message, numbered per task (M12), which agents
+	// can cite in a few tokens, and the messages a message refers to (a
+	// JSON array of ids). Messages recorded before keep no short id.
+	`
+	ALTER TABLE messages ADD COLUMN short_id TEXT NOT NULL DEFAULT '';
+	ALTER TABLE messages ADD COLUMN refs     TEXT NOT NULL DEFAULT '';
+	CREATE INDEX messages_short ON messages(task_id, short_id);
+	`,
 }
 
 func (s *SQLite) migrate(ctx context.Context) error {

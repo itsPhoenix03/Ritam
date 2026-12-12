@@ -298,6 +298,10 @@ type Config struct {
 	Backups      BackupConfig           `yaml:"backups"`
 	Changes      ChangesConfig          `yaml:"changes"`
 
+	// Communication is how messages are shown to agents: what a prompt
+	// costs, not what an agent may do.
+	Communication CommunicationConfig `yaml:"communication"`
+
 	// Runtime is filled in at start, not configured.
 	Runtime Runtime `yaml:"-"`
 }
@@ -348,6 +352,8 @@ func Default() *Config {
 		Review:  ReviewConfig{Mode: ReviewAuto, AskTimeout: DefaultAskTimeout},
 		Changes: defaultChanges(),
 		Sandbox: defaultSandbox(),
+
+		Communication: defaultCommunication(),
 	}
 }
 

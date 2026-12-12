@@ -529,8 +529,8 @@ func combine(msgs []*domain.Message) *domain.Message {
 		Metadata:  map[string]string{ports.BatchMetadataKey: fmt.Sprint(len(msgs))},
 	}
 	var b strings.Builder
-	var knowledge []string
-	seenKnowledge := map[string]bool{}
+	var knowledge, referenced []string
+	seenKnowledge, seenRef := map[string]bool{}, map[string]bool{}
 	for i, m := range msgs {
 		if m.FromAgent != first.FromAgent {
 			env.FromAgent = domain.BroadcastAgentID
@@ -550,8 +550,12 @@ func combine(msgs []*domain.Message) *domain.Message {
 			from = "[HUMAN] human"
 			env.Metadata[ports.BatchHumanMetadataKey] = "true"
 		}
+		id := string(m.ID)
+		if m.Metadata[ports.ShortIDsMetadataKey] != "" && m.ShortID != "" {
+			id = m.ShortID
+		}
 		fmt.Fprintf(&b, "=== %d of %d · %s from %s · %s · %s ===\n", i+1, len(msgs), what, from,
-			m.Timestamp.Format("15:04:05"), m.ID)
+			m.Timestamp.Format("15:04:05"), id)
 		if note := strings.TrimSpace(m.Metadata[ports.ThreadMetadataKey]); note != "" {
 			fmt.Fprintf(&b, "(This is part of a question from the human: %s. If you can answer it, answer the human directly.)\n", note)
 		}
@@ -570,11 +574,23 @@ func combine(msgs []*domain.Message) *domain.Message {
 					seenKnowledge[v] = true
 					knowledge = append(knowledge, v)
 				}
+			case ports.ShortIDsMetadataKey:
+				env.Metadata[k] = v
+			case ports.RefsMetadataKey:
+				for line := range strings.SplitSeq(v, "\n") {
+					if line != "" && !seenRef[line] {
+						seenRef[line] = true
+						referenced = append(referenced, line)
+					}
+				}
 			}
 		}
 	}
 	if len(knowledge) > 0 {
 		env.Metadata["knowledge"] = strings.Join(knowledge, "\n")
+	}
+	if len(referenced) > 0 {
+		env.Metadata[ports.RefsMetadataKey] = strings.Join(referenced, "\n")
 	}
 	env.Content = strings.TrimSpace(b.String())
 	return env
