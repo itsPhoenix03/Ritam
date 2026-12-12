@@ -3,6 +3,8 @@ package tui
 import (
 	"fmt"
 	"math"
+	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -308,4 +310,284 @@ func TestTheCacheKeepsLittle(t *testing.T) {
 	if x, y := m.messageMarkdown(a, 50), m.messageMarkdown(b, 50); plainLines(x) == plainLines(y) {
 		t.Errorf("two messages without an ID share their markdown: %q", plainLines(x))
 	}
+}
+
+// allocated is what one call of f allocates.
+func allocated(f func()) uint64 {
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	f()
+	runtime.ReadMemStats(&after)
+	return after.TotalAlloc - before.TotalAlloc
+}
+
+// TestTheOpenRequestsFollowTheHistory: the ledger kept between frames is
+// the domain ledger of the messages loaded last, and only the requests
+// still waiting count as open. A question you ask shows as waiting until a
+// load brings its answer.
+func TestTheOpenRequestsFollowTheHistory(t *testing.T) {
+	m := realisticModel(12)
+	check := func(step string, open int) {
+		t.Helper()
+		ledger := domain.BuildLedger(m.messages)
+		if got := m.ledger(); !reflect.DeepEqual(got, ledger) {
+			t.Errorf("%s: the kept ledger has %d requests, the messages' %d", step, len(got), len(ledger))
+		}
+		if got := m.openRequests(); len(got) != open || !reflect.DeepEqual(got, domain.OpenRequests(ledger)) {
+			t.Errorf("%s: %d requests open, want %d", step, len(got), open)
+		}
+	}
+	load := func(msg *domain.Message) {
+		n, _ := m.Update(taskDetailMsg{taskID: "TASK-001", messages: append(slices.Clone(m.messages), msg), events: m.events})
+		m = n.(Model)
+	}
+	check("every question answered", 0)
+	if len(m.ledger()) == 0 {
+		t.Fatal("setup: no requests")
+	}
+	last := m.messages[len(m.messages)-1].Timestamp
+	load(&domain.Message{ID: "Q", TaskID: "TASK-001", FromAgent: domain.HumanAgentID, ToAgent: "gemini",
+		Type: domain.MsgQuestion, Content: "is the replay safe?", RequiresResponse: true, Timestamp: last.Add(time.Second)})
+	check("you asked", 1)
+	if screen := stripANSI(m.View()); !strings.Contains(screen, "waiting on gemini") {
+		t.Errorf("your question is not shown as waiting:\n%s", screen)
+	}
+	load(&domain.Message{ID: "A", TaskID: "TASK-001", FromAgent: "gemini", ToAgent: domain.HumanAgentID,
+		Type: domain.MsgAnswer, Content: "yes", InReplyTo: "Q", Timestamp: last.Add(2 * time.Second)})
+	check("answered", 0)
+}
+
+// TestTheThinkingEntriesFollowTheAgents: the entries are built again when
+// the agent at work changes, even when the new one began at the same
+// moment, and when the same agent begins again at another moment.
+func TestTheThinkingEntriesFollowTheAgents(t *testing.T) {
+	m := realisticModel(12)
+	m.liveSince = map[string]time.Time{}
+	since := m.messages[len(m.messages)-1].Timestamp.Add(5 * time.Second)
+	work := func(id domain.AgentID, at time.Time) {
+		agents := slices.Clone(m.agents)
+		for i := range agents {
+			agents[i].State = domain.AgentStateIdle
+			if agents[i].ID == id {
+				agents[i].State = domain.AgentStateWorking
+			}
+		}
+		m.agents = agents
+		m.liveSince[liveKey(m.currentTaskID, id)] = at
+	}
+	check := func(step string, id domain.AgentID, at time.Time) {
+		t.Helper()
+		var got []convItem
+		for _, it := range m.convItems() {
+			if it.working != "" {
+				got = append(got, it)
+			}
+		}
+		if len(got) != 1 || got[0].working != id || !got[0].at.Equal(at) {
+			t.Errorf("%s: the thinking entries are %+v, want %s's since %v", step, got, id, at)
+		}
+	}
+	work("chair", since)
+	check("chair at work", "chair", since)
+	work("codex", since)
+	check("codex at work from the same moment", "codex", since)
+	work("codex", since.Add(3*time.Second))
+	check("codex at work again, later", "codex", since.Add(3*time.Second))
+}
+
+// TestTheKeptLinesAreThoseOfTheText: the cache hands out what laying a
+// message out now would give: when the glyphs change between counting the
+// owners and drawing the lines, for the same message told at more length,
+// and for the inspector at another width.
+func TestTheKeptLinesAreThoseOfTheText(t *testing.T) {
+	saved := asciiOnly
+	t.Cleanup(func() { asciiOnly = saved })
+	m := realisticModel(12)
+	inner, _ := m.paneBox(paneConversation)
+	yours := m.messages[0]
+	if !strings.HasSuffix(youLines(yours, inner)[maxYouLines-1], gl().ellipsis) {
+		t.Fatal("setup: your question fits; it must end in an ellipsis")
+	}
+
+	asciiOnly = true
+	m.convView(inner)
+	asciiOnly = false
+	if got, want := m.shownText(yours, inner), messageShown(yours, inner); !slices.Equal(got, want) {
+		t.Errorf("lines laid out with other glyphs: %q, want %q", got, want)
+	}
+
+	short := &domain.Message{ID: "S", FromAgent: domain.HumanAgentID, ToAgent: "codex", Content: "check the retry path"}
+	longer := *short
+	longer.Content += ", then the dedupe table, and tell me what each of them does with a replayed delivery"
+	m.shownText(short, inner)
+	if got, want := m.shownText(&longer, inner), messageShown(&longer, inner); !slices.Equal(got, want) {
+		t.Errorf("the longer text shows %q, want %q", got, want)
+	}
+
+	report := m.messages[1]
+	m.messageMarkdown(report, 50)
+	if got, want := m.messageMarkdown(report, 80), renderMarkdown(report.Content, 80); plainLines(got) != plainLines(want) {
+		t.Errorf("the inspector at 80 columns shows the report laid out for 50")
+	}
+}
+
+// TestTheOwnersOfAShortReplyMatchTheRender: an agent's reply to you is
+// counted as the prose it is shown as, not as text written by you: a short
+// reply in a few markdown lines takes as many rows as it shows. The long
+// rule in it is dropped from the prose but would wrap over two rows of
+// the raw text, so the two counts differ.
+func TestTheOwnersOfAShortReplyMatchTheRender(t *testing.T) {
+	m := realisticModel(6)
+	m.messages = append(m.messages, &domain.Message{ID: "R", TaskID: "TASK-001", FromAgent: "codex",
+		ToAgent: domain.HumanAgentID, Type: domain.MsgAnswer,
+		Content:   "**yes**, it is\n\n" + strings.Repeat("-", 120) + "\n\n- checked twice\n- replayed once",
+		Timestamp: time.Now()})
+	if n := len(forYouLines(m.messages[len(m.messages)-1], 100)); n != 1 {
+		t.Fatalf("the reply shows %d lines, want 1", n)
+	}
+	items := m.convItems()
+	_, want := m.convLines(items, 100)
+	if got := convOwners(items, 100); !slices.Equal(got, want) {
+		t.Errorf("convOwners counts %d lines, the render %d", len(got), len(want))
+	}
+}
+
+// TestALongTokenOfYoursCostsLittlePerFrame: your own message, laid out
+// once, adds little to each frame after, as a message to you does
+// (TestALongTokenCostsLittlePerFrame).
+func TestALongTokenOfYoursCostsLittlePerFrame(t *testing.T) {
+	m := withToken(200_000)
+	tok := m.messages[len(m.messages)-1]
+	tok.FromAgent, tok.ToAgent, tok.Type = domain.HumanAgentID, m.agents[0].ID, domain.MsgQuestion
+	without, with := bytesPerView(realisticModel(250)), bytesPerView(m)
+	if with > without+256<<10 {
+		t.Errorf("a frame with a 200 KB token of yours allocates %d bytes, %d more than without", with, with-without)
+	}
+}
+
+// TestYourMessagesShowAsYouWroteThem: the conversation shows your own
+// messages as written, markdown markers and all; only an agent's are read
+// as markdown.
+func TestYourMessagesShowAsYouWroteThem(t *testing.T) {
+	m := populatedModel(newFakeService())
+	m.messages = append(m.messages, &domain.Message{ID: "Y", TaskID: "TASK-001", FromAgent: domain.HumanAgentID,
+		ToAgent: "opus", Type: domain.MsgQuestion, Content: "keep **v2** and `retry`", Timestamp: time.Now()})
+	if screen := stripANSI(m.View()); !strings.Contains(screen, "keep **v2** and `retry`") {
+		t.Errorf("your message is not shown as you wrote it:\n%s", screen)
+	}
+}
+
+// TestAReloadLaysOutOnlyTheNewMessages: a load brings new pointers for the
+// messages already shown, and the lines kept for them are used again, so
+// the first frame after it lays out only the message it added.
+func TestAReloadLaysOutOnlyTheNewMessages(t *testing.T) {
+	m := realisticModel(1000)
+	_ = m.View()
+	msgs := make([]*domain.Message, 0, len(m.messages)+1)
+	for _, msg := range m.messages {
+		c := *msg
+		msgs = append(msgs, &c)
+	}
+	msgs = append(msgs, &domain.Message{ID: "NEW", TaskID: "TASK-001", FromAgent: "codex", ToAgent: domain.HumanAgentID,
+		Type: domain.MsgAnswer, Content: "done", Timestamp: time.Now()})
+	n, _ := m.Update(taskDetailMsg{taskID: "TASK-001", messages: msgs, events: m.events})
+	reloaded := n.(Model)
+	fresh := reloaded
+	fresh.cache = newViewCache()
+	again, anew := allocated(func() { _ = reloaded.View() }), allocated(func() { _ = fresh.View() })
+	if again > anew/2 {
+		t.Errorf("the first frame after a reload allocates %d bytes, %.0f%% of the %d of a frame laid out anew",
+			again, 100*float64(again)/float64(anew), anew)
+	}
+}
+
+// TestTheEventsTabFollowsTheAgentsColours: the events tab colours an agent
+// by its place in the team, so a load that reorders the team draws the
+// lines again.
+func TestTheEventsTabFollowsTheAgentsColours(t *testing.T) {
+	t.Cleanup(withColourProfile(termenv.ANSI256))
+	m := handPaced(realisticModel(60))
+	m.center = tabEvents
+	sameAsFresh(t, m, "events")
+	agents := slices.Clone(m.agents)
+	// Neither is the chair, which always takes the first colour.
+	agents[1], agents[2] = agents[2], agents[1]
+	n, _ := m.Update(agentsLoadedMsg{taskID: "TASK-001", agents: agents})
+	m = n.(Model)
+	sameAsFresh(t, m, "codex and gemini swapped")
+}
+
+// TestTheInspectorKeepsTheLastMessagesRead: the inspector keeps the
+// markdown of the messages read last, and the oldest goes first.
+func TestTheInspectorKeepsTheLastMessagesRead(t *testing.T) {
+	m := realisticModel(30)
+	for _, msg := range m.messages[:mdEntries+2] {
+		m.messageMarkdown(msg, 50)
+	}
+	var kept, want []domain.MessageID
+	for _, e := range m.cache.md {
+		kept = append(kept, e.key.id)
+	}
+	for _, msg := range m.messages[2 : mdEntries+2] {
+		want = append(want, msg.ID)
+	}
+	if !slices.Equal(kept, want) {
+		t.Errorf("the inspector keeps %v, want %v", kept, want)
+	}
+}
+
+// TestMovingTheSelectionCostDoesNotGrowWithHistory: j and a click in the
+// conversation take the line owners from the cache, so, like a frame, they
+// cost about the same in a long task as in a short one.
+func TestMovingTheSelectionCostDoesNotGrowWithHistory(t *testing.T) {
+	acts := []struct {
+		name string
+		act  func(Model)
+	}{
+		{"j", func(m Model) { m.moveConvSelection(1) }},
+		{"a click", func(m Model) { m.clickCenter(2) }},
+	}
+	for _, a := range acts {
+		cost := func(n int) uint64 {
+			m := realisticModel(n)
+			m.follow, m.convSel = false, len(m.convItems())/2
+			_ = m.View()
+			a.act(m)
+			return allocated(func() { a.act(m) })
+		}
+		if small, large := cost(250), cost(2000); large > 2*small+64<<10 {
+			t.Errorf("%s in 2000 messages allocates %d bytes, %.1f times the %d of 250",
+				a.name, large, float64(large)/float64(small), small)
+		}
+	}
+}
+
+// TestAFrameCostsTheSameWhateverTheHistory: once the cache is filled, a
+// frame of a long task allocates about what a frame of a short one does,
+// whichever inspector it shows. What grows with the history (the entries,
+// their owners, the request ledger) is built once per load, not per frame,
+// and that holds for the header's and the inspectors' open requests too.
+func TestAFrameCostsTheSameWhateverTheHistory(t *testing.T) {
+	for _, s := range []inspectSubject{inspectMessage, inspectTask, inspectAgent} {
+		cost := func(n int) uint64 { return bytesPerView(realisticModel(n).inspectNow(s)) }
+		small, large := cost(250), cost(2000)
+		t.Logf("inspector %v: %d bytes at 250 messages, %d at 2000", s, small, large)
+		if large > small+64<<10 {
+			t.Errorf("inspector %v: a frame of 2000 messages allocates %d bytes, %d more than one of 250",
+				s, large, large-small)
+		}
+	}
+}
+
+// TestAMoreRowDoesNotWriteIntoTheKeptEvents: the events tab scrolled up ends
+// with a "more" row, which must not land in the lines kept for the next
+// frame: scrolled back down, the tab shows its events.
+func TestAMoreRowDoesNotWriteIntoTheKeptEvents(t *testing.T) {
+	m := handPaced(realisticModel(60))
+	m.center = tabEvents
+	m.setScroll(paneConversation, 3)
+	_ = m.View()
+	m.setScroll(paneConversation, 0)
+	sameAsFresh(t, m, "scrolled back down")
 }
