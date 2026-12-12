@@ -22,12 +22,12 @@ design. P2 and P3 are not in scope for now.
 
 ## Progress
 
-About 58% of the agreed scope is done by effort. Waves 0 to 2 of the
+About 59% of the agreed scope is done by effort. Waves 0 to 2 of the
 review fixes are done, apart from the steps that need a paid live run
 or a manual check by the owner (below). The design, which is most of
 what remains, has started: S-A1 to S-A4, S-B1 to S-B3, S-B5, M0, M1,
-R-A1 and R-B1 are on `dev`, and the next work packages are being built
-in their own worktrees.
+R-A1, R-A2 and R-B1 are on `dev`, and the next work packages are being
+built in their own worktrees.
 
 | Part | State |
 |---|---|
@@ -36,7 +36,7 @@ in their own worktrees.
 | Wave 2 (P1), lanes A to G | done |
 | Wave 2, lane H (review engine) | done |
 | Wave 2, lane I (TUI) | done; TUI-06 step 2 is P2 and waits on STO-17 |
-| Design, 48 work packages (12 L, 28 M, 7 S) | S-A1 to S-A4, S-B1 to S-B3, S-B5, M0, M1, R-A1 and R-B1 done; R-A2, R-C1 and R-D1 in progress |
+| Design, 48 work packages (12 L, 28 M, 7 S) | S-A1 to S-A4, S-B1 to S-B3, S-B5, M0, M1, R-A1, R-A2 and R-B1 done; R-C1, R-D1 and R-A3 in progress |
 
 ## Done: one commit per item, on `dev`
 
@@ -147,6 +147,7 @@ M0 and M1 were written as 5 and 6 and renumbered when merged.
 | dde285f | R-A1 | Check a change set's added lines for secrets through the review rules |
 | d4f97f4 | R-B1 | Limit what reviewers and observers send, and keep them read-only |
 | 01759ae | S-B5 | Finish the sandbox environment and stop agents sending planted secrets |
+| 2fed02a | R-A2 | Add the catalogue of automated checks on a change set |
 
 ## Still to do in wave 2
 
@@ -257,6 +258,23 @@ on STO-17's incremental reads; P2 is not in the agreed scope.
       off; the global setting is the switch for a false alarm;
     - a planting that fails is left to S-B4, since `Plant` returns the
       error and nothing plants yet.
+16. R-A2 chose these for the catalogue of change checks:
+    - the review's path rules are reported by the check they are about,
+      at its severity: protected files by CC-PROTECTED, lock files by
+      CC-DEPS, files that run on their own by CC-SENSITIVE. CC-SECRET
+      reports them only when that check is not run;
+    - the default `sensitive` and `tests` lists are the longer ones in
+      §5.1 and §5.3 (with `.git/**`, `**/test/**/*.cpp` and
+      `**/tests/*.rs`), not §10's shorter ones;
+    - a project's lists are added to the global ones; dropping a global
+      entry or raising a limit is held back and named. A list key with
+      no value (`tests:` alone, which YAML reads as null) is refused,
+      and `[]` means none;
+    - a folder needs at least 2 deletions before the 30% rule counts;
+    - to keep false alarms down: a test-skip marker must be a whole
+      word in the framework's own spelling, `|| true` counts only in
+      scripts, `=======` counts only next to another conflict marker,
+      and a mixed-script name means Latin with Cyrillic or Greek.
 
 ## Live checks the owner runs (paid, `RITAM_LIVE=1`)
 
@@ -402,17 +420,22 @@ repository or a real project.
     exercise capture; its tests drive it directly;
   - if an adapter stops just after a change set is stored, its
     ChangeCaptured event can be lost; the change set itself is kept.
-- Change checks (R-A1):
+- Change checks (R-A1 and R-A2):
   - nothing runs the checks on a captured change set until R-A3, which
     must run them off the run loop: they take about 1.5 s per MB of
-    added text, mostly regular expressions;
-  - CC-SECRET also reports the review's path rules, so a lockfile
-    change gets a harmful `supply.lockfile-edit` finding, and a
-    protected file a harmful one where CC-PROTECTED will say critical.
-    R-A2 decides which check owns them;
+    added text, mostly regular expressions. R-A3 must also fill
+    `Input.FolderFiles` from the snapshot before the change, or
+    CC-DELETE's file count for a folder is only a lower bound;
+  - CC-PROTECTED is critical for every change set in the shared
+    workspace, the ones found between turns included, which may be the
+    human's own edits. R-A3 decides whether those pause the task;
   - secrets in binary files are not looked for;
   - a match over several lines is not placed on its own line when
-    another line of the same piece matches that rule alone.
+    another line of the same piece matches that rule alone;
+  - a zero-width joiner (U+200D) inside an emoji is a harmful
+    CC-UNICODE finding;
+  - a script without an extension is known only by its `#!` line;
+  - a lowered coverage threshold is found only within one hunk.
 - Roles (R-B1):
   - each adapter now sets a turn's write mode (tools, permission mode,
     sandbox, write rules, change capture) through `core.TurnWrites`,
