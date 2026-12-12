@@ -22,10 +22,11 @@ design. P2 and P3 are not in scope for now.
 
 ## Progress
 
-About 45% of the agreed scope is done by effort. The review fixes are
-about 97% done. The design, which is most of what remains, has started:
-S-A1 and S-A2 are on `dev`, and the next work packages are being built
-in their own worktrees.
+About 46% of the agreed scope is done by effort. Waves 0 to 2 of the
+review fixes are done, apart from the steps that need a paid live run
+or a manual check by the owner (below). The design, which is most of
+what remains, has started: S-A1 and S-A2 are on `dev`, and the next
+work packages are being built in their own worktrees.
 
 | Part | State |
 |---|---|
@@ -33,7 +34,7 @@ in their own worktrees.
 | Wave 1 (P0), lanes A to G | done |
 | Wave 2 (P1), lanes A to G | done |
 | Wave 2, lane H (review engine) | done |
-| Wave 2, lane I (TUI) | TUI-03 and TUI-02 with TUI-11 step 4 done; TUI-03 steps 3 to 6 owe their mutation check; TUI-06 step 1 and TUI-05 in progress |
+| Wave 2, lane I (TUI) | done; TUI-06 step 2 is P2 and waits on STO-17 |
 | Design, 48 work packages (12 L, 28 M, 7 S) | S-A1 and S-A2 done; S-A3 and S-A4, and S-B1 and S-B3, in progress |
 
 ## Done: one commit per item, on `dev`
@@ -115,9 +116,13 @@ line (tests, race, vet on Windows, Linux and macOS, mutants killed).
 | 6df0eac | REV-12, mutation check | Test the folder cases the working-folder mutation check let through |
 | 53f0bcb | new, decision 6 | Take the word after a PowerShell "-Name:" as the parameter's value |
 | 45b470f | new, decision 6 | Read curl.exe in PowerShell as curl, not the Invoke-WebRequest alias |
+| 1fd92e8 | TUI-03, steps 3-6, mutation check | Test each decision the TUI's view cache makes |
+| 3aae9c9 | TUI-06, step 1 | Load the task at most once at a time for events |
+| af60df3 | TUI-05 | Queue the TUI's events so publishing never waits for it |
 
 REV-12's mutation check ran all 92 mutants: 89 were killed and 3 are
-argued equivalent in 6df0eac's body.
+argued equivalent in 6df0eac's body. TUI-03 steps 3 to 6 had 59
+mutants, all killed after 1fd92e8 added the tests that were missing.
 
 ## Design work packages on `dev`
 
@@ -131,10 +136,8 @@ and a `Verify:` line. The design is in the `design/design/` folder.
 
 ## Still to do in wave 2
 
-- TUI-06 step 1, then TUI-05 (lane I). In progress.
-- TUI-03 steps 3 to 6 (8ac516c) stopped at a deadline and was taken
-  onto `dev` after the full checks passed there. Its mutation check is
-  in progress.
+Nothing. TUI-06 step 2, which reads only the new rows, is P2 and waits
+on STO-17's incremental reads; P2 is not in the agreed scope.
 
 ## Waiting on a decision from the owner
 
@@ -263,7 +266,10 @@ repository or a real project.
     `workdir` or Claude's `run_in_background`, `timeout` and
     `dangerouslyDisableSandbox`;
   - lookalike or blank letters are not escaped;
-  - the manual key check from TUI-11 step 5 has not been run.
+  - the manual key check from TUI-11 step 5 has not been run;
+  - the last events of a burst reach the screen up to 100 ms later,
+    and each load still reads the task's whole history until TUI-06
+    step 2.
 - MCP content inside a list (`edits[].newText`) has no path, and the
   verb heuristic has not been checked against real payloads.
 - The Unix-only guard tests were only vetted locally, so CI must run
