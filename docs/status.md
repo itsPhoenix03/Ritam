@@ -22,12 +22,12 @@ design. P2 and P3 are not in scope for now.
 
 ## Progress
 
-About 59% of the agreed scope is done by effort. Waves 0 to 2 of the
+About 60% of the agreed scope is done by effort. Waves 0 to 2 of the
 review fixes are done, apart from the steps that need a paid live run
 or a manual check by the owner (below). The design, which is most of
 what remains, has started: S-A1 to S-A4, S-B1 to S-B3, S-B5, M0, M1,
-R-A1, R-A2 and R-B1 are on `dev`, and the next work packages are being
-built in their own worktrees.
+R-A1, R-A2, R-B1 and R-C1 are on `dev`, and the next work packages are
+being built in their own worktrees.
 
 | Part | State |
 |---|---|
@@ -36,7 +36,7 @@ built in their own worktrees.
 | Wave 2 (P1), lanes A to G | done |
 | Wave 2, lane H (review engine) | done |
 | Wave 2, lane I (TUI) | done; TUI-06 step 2 is P2 and waits on STO-17 |
-| Design, 48 work packages (12 L, 28 M, 7 S) | S-A1 to S-A4, S-B1 to S-B3, S-B5, M0, M1, R-A1, R-A2 and R-B1 done; R-C1, R-D1 and R-A3 in progress |
+| Design, 48 work packages (12 L, 28 M, 7 S) | S-A1 to S-A4, S-B1 to S-B3, S-B5, M0, M1, R-A1, R-A2, R-B1 and R-C1 done; R-D1, R-A3 and R-B2 in progress |
 
 ## Done: one commit per item, on `dev`
 
@@ -148,6 +148,7 @@ M0 and M1 were written as 5 and 6 and renumbered when merged.
 | d4f97f4 | R-B1 | Limit what reviewers and observers send, and keep them read-only |
 | 01759ae | S-B5 | Finish the sandbox environment and stop agents sending planted secrets |
 | 2fed02a | R-A2 | Add the catalogue of automated checks on a change set |
+| 36341b8 | R-C1 | Configure verification commands and hold a project's until approved |
 
 ## Still to do in wave 2
 
@@ -193,10 +194,10 @@ on STO-17's incremental reads; P2 is not in the agreed scope.
      The same flaw leaves `-WhatIf: $false` only suspicious.
    - In PowerShell, `curl.exe -o C:\Users\me\.bashrc URL` resolves to
      the Invoke-WebRequest alias, so the write is only info.
-7. For the design phase, STO-04 needs R-C1's handling of
-   `sandbox: preferred` decided. The recommendation is to hold
-   `preferred` the way `off` is held in a project's verify commands, or
-   to refuse to approve one whose sandbox is not `required`.
+7. R-C1 took the recommended default for `sandbox: preferred`: a
+   project's verification command may only use `sandbox: required`.
+   `preferred` is held the way `off` is, cannot be approved, and the
+   notice says why. Say if a project should be allowed `preferred`.
 8. `Remove-Item -WhatIf: $true C:\Users\me`, with a space after the
    colon, is still read as the delete, though PowerShell only previews
    it. 53f0bcb kept REV-16's choice because it fails closed. Making it
@@ -275,6 +276,15 @@ on STO-17's incremental reads; P2 is not in the agreed scope.
       word in the framework's own spelling, `|| true` counts only in
       scripts, `=======` counts only next to another conflict marker,
       and a mixed-script name means Latin with Cyrillic or Greek.
+17. R-C1 chose these for verification commands:
+    - a `timeout` of 0 means 10 minutes, an unset `required` means
+      true, an empty `when` runs only on request, at most 3 retries,
+      and a name of at most 64 characters;
+    - a project's command may not reuse a global command's name;
+    - no file a command runs is pinned: that code changes every turn
+      and runs in the sandbox, so pinning it would hold the command
+      again after every change. The approval pins the command line;
+    - `ksh`, `ash`, `fish`, `csh` and `tcsh` are refused as shells too.
 
 ## Live checks the owner runs (paid, `RITAM_LIVE=1`)
 
@@ -475,6 +485,20 @@ repository or a real project.
     compiled once for all tasks and would fire on reads. So CC-SECRET
     finds no planted value, and R-A3 must check added lines through
     the `ports.SecretScanner` seam.
+- Verification commands (R-C1):
+  - only `run[0]` is checked for a shell, so a wrapper (`env bash`,
+    `busybox sh`, `wsl`, `nice`) is not seen as one;
+  - `writes: ["."]`, the whole root, is allowed. R-C2 decides;
+  - a project's `allowShell: false` stops ritam loading when the global
+    settings hold shell commands;
+  - old approvals pile up in the approvals file, as hook approvals do;
+  - the change checks' `Config.VerifyProtect` is not yet filled from
+    `verify.protect`: R-A3 started before R-C1 was on `dev`, so it is
+    wired once R-A3 lands;
+  - R-C2 must take commands only from `verifyControl.command(name)`,
+    which refuses held ones and holds a changed project command again,
+    choose the isolation for `auto`, and run `.bat` and `.cmd`
+    programs properly.
 - Prompt metrics and short ids (M0 and M1):
   - a turn whose usage report never comes (Codex failing before
     `turn.completed`) keeps waiting for one, so the agent's next
