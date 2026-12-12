@@ -24,8 +24,9 @@
 # A project's files may tighten anything but not loosen limits (the idle
 # timeout and the rate-limit wait included), choose the programs run or their
 # arguments, give agents write access, switch the mock agents off, keep tasks
-# only in memory, or change backups or the proxy; what they ask for beyond
-# that is held back and you are told at start.
+# only in memory, change backups or the proxy, or make change capture see or
+# keep less; what they ask for beyond that is held back and you are told at
+# start.
 #
 # Keys are read exactly as written here, capitals included: a key ritam does
 # not know (maxDailyCostUsd for maxDailyCostUSD) stops it starting, with the
@@ -290,3 +291,33 @@ review:
   #    input: ritam
   #    timeout: 10s
   #    onFailure: block
+
+# Change capture: what each turn of an agent that may write changed in the
+# workspace, with the content of the files it changed kept, compressed and
+# each content once, in .ritam/blobs, so that a change can be shown and
+# undone. Not running yet: these settings are checked now and take effect
+# once capture is built. A project's settings may make capture see or keep
+# more, never less.
+changes:
+  # Turning it off is for your global settings only.
+  enabled: true
+  # Leave out what .gitignore files ignore: an ignored folder is not looked
+  # into, and an ignored file is noted by its hash only, with no copy of its
+  # content kept. A project may turn this off, not on.
+  respectGitignore: true
+  # More paths to leave out, as globs relative to the workspace, written as
+  # review.rules.protect is: "dist/**", "**/*.log". .ritam, .git,
+  # node_modules, __pycache__, .venv, .gradle, .idea and .vs, at any depth,
+  # and each agent's build folder (build/<agent>) are always left out. A
+  # project may drop a glob listed here, not add one.
+  exclude: []
+  # The largest file whose content is kept, in bytes. A larger file's change
+  # is seen, by its hash, but cannot be shown or undone. A project may lower
+  # this, not raise it.
+  maxFileBytes: 4194304
+  # One turn of an agent that may write runs at a time in this workspace,
+  # so each change is told apart. A project may not turn this off.
+  serializeWriters: true
+  # How long kept content that no recorded change needs any more stays
+  # before it is removed. A project may lengthen this, not shorten it.
+  keepBlobs: 720h

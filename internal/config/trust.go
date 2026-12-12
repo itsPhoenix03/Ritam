@@ -32,7 +32,10 @@ import (
 //   - drop a provider the global settings configure, or keep the tasks only
 //     in memory (lost at exit, with no backups and no lock);
 //   - touch the backups (they act on every project's, in the app home) or
-//     the proxy.
+//     the proxy;
+//   - make change capture see or keep less: turn it off, leave out more,
+//     let writing turns overlap, keep larger files, or keep contents for
+//     less time (see ChangesConfig).
 //
 // What is held back can be set in the global settings file instead, which
 // is the user saying so on this machine.
@@ -264,6 +267,7 @@ func (c *Config) RestrictProject(global *Config, root string) (held []string) {
 		hold("proxy")
 		c.Proxy = global.Proxy
 	}
+	c.restrictChanges(global.Changes, hold)
 	return held
 }
 
@@ -275,7 +279,7 @@ func HeldNotice(held []string, globalPath string) string {
 	return fmt.Sprintf("this project's settings files ask for things only your own settings may decide, "+
 		"so these were ignored: %v. A cloned or copied project cannot choose the programs ritam runs, "+
 		"their arguments, write access, real agents instead of the scripted ones, places outside the project, "+
-		"or looser limits; set them in %s if you mean them",
+		"looser limits, or less change capture; set them in %s if you mean them",
 		held, globalPath)
 }
 

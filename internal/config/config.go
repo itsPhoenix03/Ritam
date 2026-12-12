@@ -295,6 +295,7 @@ type Config struct {
 	Access       AccessConfig           `yaml:"access"`
 	Review       ReviewConfig           `yaml:"review"`
 	Backups      BackupConfig           `yaml:"backups"`
+	Changes      ChangesConfig          `yaml:"changes"`
 
 	// Runtime is filled in at start, not configured.
 	Runtime Runtime `yaml:"-"`
@@ -343,7 +344,8 @@ func Default() *Config {
 		TUI:       TUIConfig{DemoOnStart: false, UseMockAgents: true},
 		Backups: BackupConfig{Enabled: true, Keep: 5, Interval: 10 * time.Minute,
 			WhenProjectDeleted: "ask", DeleteAfterDays: 30},
-		Review: ReviewConfig{Mode: ReviewAuto, AskTimeout: DefaultAskTimeout},
+		Review:  ReviewConfig{Mode: ReviewAuto, AskTimeout: DefaultAskTimeout},
+		Changes: defaultChanges(),
 	}
 }
 
@@ -624,6 +626,7 @@ func (c *Config) Validate() error {
 		bad("proxy.port must be 1 to 65535, got %d", c.Proxy.Port)
 	}
 	errs = append(errs, c.Review.validate()...)
+	errs = append(errs, c.Changes.validate()...)
 	return errors.Join(errs...)
 }
 
