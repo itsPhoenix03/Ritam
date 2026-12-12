@@ -1,4 +1,4 @@
-# Review fixes and design: status on 2026-12-07
+# Review fixes and design: status on 2026-12-13
 
 A snapshot for picking the work up later. Nothing below changes how
 Ritam works; it records where the work stands.
@@ -22,18 +22,18 @@ design. P2 and P3 are not in scope for now.
 
 ## Progress
 
-About 42% of the agreed scope is done by effort. The review fixes are
-about 95% done, and the design, which is most of what remains, has not
-started.
+About 43% of the agreed scope is done by effort. The review fixes are
+about 97% done. The design, which is most of what remains, has started:
+its first work packages are being built and are not on `dev` yet.
 
 | Part | State |
 |---|---|
 | Wave 0 (G) | done |
 | Wave 1 (P0), lanes A to G | done |
 | Wave 2 (P1), lanes A to G | done |
-| Wave 2, lane H (review engine) | done; REV-12 still owes its mutation check |
-| Wave 2, lane I (TUI) | TUI-03 and TUI-02 with TUI-11 step 4 done; TUI-03 steps 3 to 6 owe their mutation check; TUI-06 step 1 and TUI-05 not started |
-| Design, 48 work packages (12 L, 28 M, 7 S) | not started |
+| Wave 2, lane H (review engine) | done |
+| Wave 2, lane I (TUI) | TUI-03 and TUI-02 with TUI-11 step 4 done; TUI-03 steps 3 to 6 owe their mutation check; TUI-06 step 1 and TUI-05 in progress |
+| Design, 48 work packages (12 L, 28 M, 7 S) | S-A1 and S-A2 in progress |
 
 ## Done: one commit per item, on `dev`
 
@@ -111,18 +111,19 @@ line (tests, race, vet on Windows, Linux and macOS, mutants killed).
 | 2ddd99b | TUI-02 | Show the human the whole tool call before y can allow it |
 | 8ac516c | TUI-03, steps 3-6 | Keep what the TUI derives from history between frames |
 | d31b5d9 | REV-12 | Follow env -C, sudo -D, chroot and CDPATH to where a command runs |
+| 6df0eac | REV-12, mutation check | Test the folder cases the working-folder mutation check let through |
+| 53f0bcb | new, decision 6 | Take the word after a PowerShell "-Name:" as the parameter's value |
+| 45b470f | new, decision 6 | Read curl.exe in PowerShell as curl, not the Invoke-WebRequest alias |
+
+REV-12's mutation check ran all 92 mutants: 89 were killed and 3 are
+argued equivalent in 6df0eac's body.
 
 ## Still to do in wave 2
 
-- TUI-06 step 1, then TUI-05 (lane I). Not started.
-- Two commits stopped at a deadline and were taken onto `dev` after
-  the full checks passed there. Each still owes its mutation check:
-  - REV-12 (d31b5d9) stopped after 20 of 92 mutants. #5 and #8
-    survived and need a test or an equivalence argument, and #11 did
-    not build.
-  - TUI-03 steps 3 to 6 (8ac516c) has not had a run.
-- The WIP branches `wave2-rev09` and `wave2-lane-i` on origin are now
-  fully on `dev` and can be deleted.
+- TUI-06 step 1, then TUI-05 (lane I). In progress.
+- TUI-03 steps 3 to 6 (8ac516c) stopped at a deadline and was taken
+  onto `dev` after the full checks passed there. Its mutation check is
+  in progress.
 
 ## Waiting on a decision from the owner
 
@@ -154,8 +155,9 @@ line (tests, race, vet on Windows, Linux and macOS, mutants killed).
    - `rsync --remove-source-files` or `robocopy /MOV` is critical when
      either side is outside the workspace;
    - `rimraf dist` asks, as `rm -rf dist` does.
-6. Two holes found while fixing REV-16 were there before and are not
-   review items. They are proposed as new items:
+6. Done in 53f0bcb and 45b470f. Two holes found while fixing REV-16
+   were there before and are not review items. They were taken as new
+   items:
    - `Remove-Item -Path: C:\Users\me -Recurse -Force`, with a space
      after the colon, records no path and raises nothing. PowerShell
      binds the next word to any `-Param:`, but the parser drops it.
@@ -166,6 +168,10 @@ line (tests, race, vet on Windows, Linux and macOS, mutants killed).
    `sandbox: preferred` decided. The recommendation is to hold
    `preferred` the way `off` is held in a project's verify commands, or
    to refuse to approve one whose sandbox is not `required`.
+8. `Remove-Item -WhatIf: $true C:\Users\me`, with a space after the
+   colon, is still read as the delete, though PowerShell only previews
+   it. 53f0bcb kept REV-16's choice because it fails closed. Making it
+   a preview is a one-line change in `whatIf`.
 
 ## Live checks the owner runs (paid, `RITAM_LIVE=1`)
 
@@ -214,6 +220,18 @@ repository or a real project.
   but the review does not count it: `Get-Content ~\*` misses
   `.git-credentials`. A recursive read of an ancestor
   (`grep -r . ~`) is info only.
+- Found while fixing the decision 6 items:
+  - `x[0]= rm -rf ~` hides the rm. bash runs the command after an
+    array element assignment, but the parser takes `x[0]=` for the
+    program.
+  - `Remove-Item -Recurse:$r C:\Users\me` raises nothing. A value only
+    known at run time glued to the colon makes the whole word take
+    -Path's place; the fix needs the value kept apart from its
+    parameter.
+  - `Start-Process curl ...` is still read as Invoke-WebRequest, though
+    Start-Process never resolves aliases.
+  - `Set-Alias -Name: x -Value: y` is not followed, because Set-Alias's
+    own parameter reading ignores the colon forms.
 - Orchestrator:
   - an agent can look idle before its reply is read (ORC-14 would
     close it);
