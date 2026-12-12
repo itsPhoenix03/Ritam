@@ -80,7 +80,8 @@ func convShowsEvent(e domain.Event) bool {
 		domain.EvtDecisionCreated, domain.EvtDecisionAccepted, domain.EvtDecisionRejected,
 		domain.EvtAuthorityViolation, domain.EvtValidationRejected, domain.EvtAgentFailed,
 		domain.EvtProtectedFileRestored, domain.EvtProtectedFileNotRestored, domain.EvtProtectedFileChangedBetweenTurns,
-		domain.EvtHookMissed, domain.EvtHookFailed, domain.EvtToolBlocked, domain.EvtToolApproval, domain.EvtReviewMode:
+		domain.EvtHookMissed, domain.EvtHookFailed, domain.EvtToolBlocked, domain.EvtToolApproval, domain.EvtReviewMode,
+		domain.EvtSandboxUnavailable:
 		return true
 	}
 	return false

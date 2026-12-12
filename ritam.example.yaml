@@ -321,3 +321,44 @@ changes:
   # How long kept content that no recorded change needs any more stays
   # before it is removed. A project may lengthen this, not shorten it.
   keepBlobs: 720h
+
+# Ritam's own sandbox for the commands agents run. It is being built: only
+# the "none" backend exists, which confines nothing, and no agent's
+# commands run in it yet. `ritam sandbox status` shows each backend, what it
+# claims to enforce and what was verified on this machine.
+sandbox:
+  # auto chooses the strongest backend available here whose capabilities
+  # were verified on this machine. Or name one: none, windows-lowil,
+  # windows-appcontainer, linux-bwrap, macos-seatbelt. A named backend is
+  # never swapped for another: when it is unavailable, agents that need a
+  # sandbox do not build. A project's settings may only name a backend
+  # that confines at least as much as yours could.
+  backend: auto
+  # Builders need a backend whose capabilities passed the sandbox check on
+  # this machine. Only your global settings may turn this off.
+  requireVerified: true
+  # Make "no network" a capability builders need while network.mode is off.
+  requireNetworkIsolation: false
+  network:
+    # off, proxy (only through ritam's egress proxy, not built yet) or on.
+    # A project's settings may only make it stricter; only your global
+    # settings may choose on.
+    mode: off
+  env:
+    # Commands get a private home of their own. true gives them your real
+    # HOME and USERPROFILE instead. Only your global settings decide this.
+    realHome: false
+  # Bounds on each sandboxed command; 0 means no limit. A project's
+  # settings may only lower them, and not to 0 where yours set one.
+  limits:
+    timeout: 0s
+    memoryMB: 4096
+    processes: 256
+    cpuPercent: 0
+    outputMB: 16
+    diskMB: 0
+  windows:
+    # Label the whole workspace low integrity, which agents at level 3 need
+    # to write it without lanes. Any other low-integrity process on this
+    # machine could then write it too. Only your global settings decide this.
+    labelWorkspace: false

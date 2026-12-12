@@ -41,7 +41,37 @@ type Command struct {
 	// MaxOutput is how many bytes of standard output, and of standard
 	// error, are kept; 0 keeps all. OnLine still gets every line.
 	MaxOutput int
+	// Stdout and Stderr, when set, get the program's standard output and
+	// standard error as they arrive, unchanged and in the pieces they
+	// arrive in, and nothing of that output is kept in the Result: a
+	// sandboxed command's output goes straight on to the CLI that asked for
+	// it. OnLine and MaxOutput apply only to output that is kept.
+	Stdout, Stderr io.Writer
+	// Confine, when set, confines the program beyond what every run gets.
+	// A sandbox sets it; see Confinement.
+	Confine *Confinement
 }
+
+// Confinement is what a sandbox adds to how a program is started. Both
+// steps come before the program has run any code of its own, and one that
+// fails ends it unrun: a program that could not be confined must not run
+// unconfined.
+type Confinement struct {
+	// BeforeStart is given the command once the launcher has set what it
+	// needs, to add to it: a restricted token, say. It must keep what is
+	// there, above all the suspended start on Windows, which is what lets
+	// the program be put in its job object before it runs.
+	BeforeStart func(cmd *exec.Cmd) error
+	// InJob is given the job object the program was put in, before the
+	// program is resumed, so the job's limits can be tightened while
+	// nothing in it has run. Only Windows has job objects; elsewhere a run
+	// that sets InJob is refused, never started without it.
+	InJob func(job uintptr) error
+}
+
+// ErrNoJobObjects is a run that asked for a job object's limits
+// (Confinement.InJob) where there are none.
+var ErrNoJobObjects = errors.New("proc: this platform has no job objects to confine a program in")
 
 // Result is what a run left.
 type Result struct {
@@ -111,18 +141,59 @@ func (e *UnsafeArgError) Is(target error) bool { return target == ErrUnsafeArg }
 // was not found, an argument was unsafe (*UnsafeArgError), it could not be
 // put in its job object, or ErrCancelled before it ran.
 func Run(ctx context.Context, c Command) (*Result, error) {
+	r, err := Start(ctx, c)
+	if err != nil {
+		return nil, err
+	}
+	return r.Wait()
+}
+
+// Running is a program Start started. Wait must be called, once the
+// caller is done with it, to learn how it ended and to release what the
+// run holds.
+type Running struct {
+	cmd    *exec.Cmd
+	parent context.Context
+	runCtx context.Context
+	// kill ends runCtx, which kills the tree; release frees the contexts
+	// once the run is over.
+	kill, release context.CancelFunc
+	timeout       time.Duration
+	start         time.Time
+	tree          *processTree
+	killed        *atomic.Bool
+	stdout        *outputReader
+	stderr        *outputReader
+
+	once sync.Once
+	res  *Result
+	err  error
+}
+
+// Start starts c's program as Run does and returns at once: Run is Start
+// then Wait. The errors before anything ran are Run's.
+func Start(ctx context.Context, c Command) (*Running, error) {
+	// Checked before anything starts: a program that asked for a job's
+	// limits must not run without them.
+	if c.Confine != nil && c.Confine.InJob != nil && !hasJobObjects {
+		return nil, ErrNoJobObjects
+	}
 	target, err := ResolveIn(c.Dir, c.Name)
 	if err != nil {
 		return nil, err
 	}
-	runCtx, cancel := ctx, func() {}
+	// Kill cancels killCtx; the timeout, when there is one, sits on top of
+	// it, so both reach the program through the same cancel.
+	killCtx, kill := context.WithCancel(ctx)
+	runCtx, cancel := killCtx, func() {}
 	if c.Timeout > 0 {
-		runCtx, cancel = context.WithTimeout(ctx, c.Timeout)
+		runCtx, cancel = context.WithTimeout(killCtx, c.Timeout)
 	}
-	defer cancel()
+	release := func() { cancel(); kill() }
 
 	cmd, err := target.command(runCtx, c.Args)
 	if err != nil {
+		release()
 		return nil, err
 	}
 	cmd.Dir, cmd.Env, cmd.Stdin = c.Dir, c.Env, c.Stdin
@@ -132,16 +203,31 @@ func Run(ctx context.Context, c Command) (*Result, error) {
 	// process that inherited the pipes closes them.
 	outR, outW, err := os.Pipe()
 	if err != nil {
+		release()
 		return nil, fmt.Errorf("stdout pipe: %w", err)
 	}
 	errR, errW, err := os.Pipe()
 	if err != nil {
 		_ = outR.Close()
 		_ = outW.Close()
+		release()
 		return nil, fmt.Errorf("stderr pipe: %w", err)
 	}
 	cmd.Stdout, cmd.Stderr = outW, errW
 	tree, killed := killWholeTreeOnCancel(cmd)
+	if c.Confine != nil && c.Confine.BeforeStart != nil {
+		if err := c.Confine.BeforeStart(cmd); err != nil {
+			for _, f := range []*os.File{outR, outW, errR, errW} {
+				_ = f.Close()
+			}
+			release()
+			return nil, fmt.Errorf("cannot confine the program: %w", err)
+		}
+	}
+	var inJob func(uintptr) error
+	if c.Confine != nil {
+		inJob = c.Confine.InJob
+	}
 
 	start := time.Now()
 	startErr := cmd.Start()
@@ -152,48 +238,80 @@ func Run(ctx context.Context, c Command) (*Result, error) {
 	if startErr != nil {
 		_ = outR.Close()
 		_ = errR.Close()
+		release()
 		if ctx.Err() != nil {
 			return nil, ErrCancelled
 		}
 		return nil, startErr
 	}
-	pt, err := startTree(cmd)
+	pt, err := startTree(cmd, inJob)
 	if err != nil {
 		// startTree killed the program before it ran: reap it, and say why.
 		_ = cmd.Wait()
 		_ = outR.Close()
 		_ = errR.Close()
+		release()
 		if ctx.Err() != nil {
 			return nil, ErrCancelled
 		}
 		return nil, err
 	}
 	tree.Store(pt)
-	stdout := readLines(outR, c.OnLine, c.MaxOutput)
-	stderr := readAll(errR, c.MaxOutput)
-
-	runErr := cmd.Wait()
-	drained := waitForAll(drainGrace, stdout, stderr)
-	pt.end() // before Run returns: nothing left running may write after it
-	if !drained {
-		waitForAll(killWait, stdout, stderr)
+	r := &Running{cmd: cmd, parent: ctx, runCtx: runCtx, kill: kill, release: release, timeout: c.Timeout,
+		start: start, tree: pt, killed: killed}
+	if c.Stdout != nil {
+		r.stdout = passOn(outR, c.Stdout)
+	} else {
+		r.stdout = readLines(outR, c.OnLine, c.MaxOutput)
 	}
-	stdoutText, dropped, readErr := stdout.stop()
-	stderrText, _, _ := stderr.stop()
+	if c.Stderr != nil {
+		r.stderr = passOn(errR, c.Stderr)
+	} else {
+		r.stderr = readAll(errR, c.MaxOutput)
+	}
+	return r, nil
+}
+
+// Pid is the program's process id, for the record only: by the time it is
+// read the program may have exited and the id gone to another process.
+func (r *Running) Pid() int { return r.cmd.Process.Pid }
+
+// Kill ends the program and everything it started, as a cancel of the
+// run's context does: Wait then returns ErrCancelled, unless the program
+// had already exited 0 by itself.
+func (r *Running) Kill() { r.kill() }
+
+// Wait waits for the program to exit and returns what it wrote, as Run
+// does. Every call returns the first call's answer.
+func (r *Running) Wait() (*Result, error) {
+	r.once.Do(func() { r.res, r.err = r.wait() })
+	return r.res, r.err
+}
+
+func (r *Running) wait() (*Result, error) {
+	defer r.release()
+	runErr := r.cmd.Wait()
+	drained := waitForAll(drainGrace, r.stdout, r.stderr)
+	r.tree.end() // before Wait returns: nothing left running may write after it
+	if !drained {
+		waitForAll(killWait, r.stdout, r.stderr)
+	}
+	stdoutText, dropped, readErr := r.stdout.stop()
+	stderrText, _, _ := r.stderr.stop()
 	res := &Result{
 		Stdout:       stdoutText,
 		Stderr:       stderrText,
-		Duration:     time.Since(start),
+		Duration:     time.Since(r.start),
 		DroppedLines: dropped,
 	}
-	state := cmd.ProcessState
+	state := r.cmd.ProcessState
 	if state != nil {
 		res.ExitCode = state.ExitCode()
 		// A clean exit counts as one even if the kill came at the same
 		// moment; a signal from elsewhere (Unix) is not an exit.
-		res.Exited = state.Exited() && (state.Success() || !killed.Load())
+		res.Exited = state.Exited() && (state.Success() || !r.killed.Load())
 	}
-	if err := classify(ctx, runCtx, state, runErr, c.Timeout); err != nil {
+	if err := classify(r.parent, r.runCtx, state, runErr, r.timeout); err != nil {
 		return res, err
 	}
 	if readErr != nil {
@@ -348,6 +466,38 @@ func readAll(r io.ReadCloser, max int) *outputReader {
 	return o
 }
 
+// passOn hands one of the program's outputs to w as it arrives, in the
+// pieces it arrives in (32 KB at most), and keeps none of it. Each write is
+// made under the lock and only until the reader is stopped, so nothing
+// reaches w once Wait has returned. A write that fails is not tried again,
+// but the pipe is still drained, so the program is never left blocked on a
+// full pipe; the failure is the reader's error.
+func passOn(r io.ReadCloser, w io.Writer) *outputReader {
+	o := &outputReader{done: make(chan struct{})}
+	go func() {
+		defer close(o.done)
+		defer r.Close()
+		buf := make([]byte, 32<<10)
+		for {
+			n, err := r.Read(buf)
+			if n > 0 {
+				o.mu.Lock()
+				if !o.stopped && o.err == nil {
+					if _, werr := w.Write(buf[:n]); werr != nil {
+						o.err = fmt.Errorf("passing output on: %w", werr)
+					}
+				}
+				o.mu.Unlock()
+			}
+			if err != nil {
+				o.end(err)
+				return
+			}
+		}
+	}()
+	return o
+}
+
 // keepLine keeps a line and hands it to onLine, unless the reader was
 // stopped. onLine runs under the lock, so none runs once stop has returned
 // and the caller reads what it gathered.
@@ -381,14 +531,15 @@ func (o *outputReader) drop() {
 	}
 }
 
-// end records why the reading ended: nothing for the end of the pipe.
+// end records why the reading ended: nothing for the end of the pipe, and
+// nothing over an error already recorded.
 func (o *outputReader) end(err error) {
 	if errors.Is(err, io.EOF) {
 		return
 	}
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	if !o.stopped {
+	if !o.stopped && o.err == nil {
 		o.err = err
 	}
 }

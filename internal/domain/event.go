@@ -145,6 +145,13 @@ const (
 	// queued messages wait for the next run. The summary says what was being
 	// done ("resume failed: ...").
 	EvtRunFailed EventType = "RunFailed"
+	// EvtSandboxUnavailable records that an agent's commands could not be
+	// confined as the settings ask: no available backend has a capability
+	// the agent needs, so it is not a builder, or a backend could not set
+	// up the sandbox for a command, which then did not run. The summary
+	// says why. Details: agent, backend, need (the capabilities missing,
+	// joined by ", "), ticket (when a command was refused).
+	EvtSandboxUnavailable EventType = "SandboxUnavailable"
 )
 
 // Event is one entry in a task's chronological log. Events are append-only.

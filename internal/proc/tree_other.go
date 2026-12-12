@@ -31,6 +31,10 @@ func prepareTree(cmd *exec.Cmd) {
 	cmd.Env = append(cmd.Env, treeEnv+"="+hex.EncodeToString(id[:]))
 }
 
+// hasJobObjects says a run can be confined by its job object's limits: not
+// here, so Start refuses a run that asks (Confinement.InJob).
+const hasJobObjects = false
+
 // processTree is one run's process group and environment mark.
 type processTree struct {
 	pid  int
@@ -38,8 +42,10 @@ type processTree struct {
 }
 
 // startTree records the just-started cmd's group and mark. It cannot fail:
-// the group and the mark were set before the program started.
-func startTree(cmd *exec.Cmd) (*processTree, error) {
+// the group and the mark were set before the program started. inJob is
+// always nil here, since Start refuses a run that sets it.
+func startTree(cmd *exec.Cmd, inJob func(job uintptr) error) (*processTree, error) {
+	_ = inJob
 	t := &processTree{pid: cmd.Process.Pid}
 	for _, kv := range cmd.Env {
 		if strings.HasPrefix(kv, treeEnv+"=") {

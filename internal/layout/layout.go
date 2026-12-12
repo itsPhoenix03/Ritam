@@ -53,15 +53,27 @@ func ResolveHome() (Home, error) {
 
 // homeFor is where the app home is for a given app name.
 func homeFor(name string) (string, error) {
-	if v := strings.TrimSpace(os.Getenv(brand.HomeEnvFor(name))); v != "" {
+	return homeIn(name, os.Getenv, os.UserHomeDir)
+}
+
+// HomeFrom is where the app home is for a process whose environment
+// getenv reads and whose home folder userHome gives, without creating it:
+// the sandbox works out from a command's environment which folder it must
+// never let that command write.
+func HomeFrom(getenv func(string) string, userHome func() (string, error)) (string, error) {
+	return homeIn(brand.Name, getenv, userHome)
+}
+
+func homeIn(name string, getenv func(string) string, userHome func() (string, error)) (string, error) {
+	if v := strings.TrimSpace(getenv(brand.HomeEnvFor(name))); v != "" {
 		return filepath.Abs(v)
 	}
 	if runtime.GOOS == "windows" {
-		if v := os.Getenv("LOCALAPPDATA"); v != "" {
+		if v := getenv("LOCALAPPDATA"); v != "" {
 			return filepath.Join(v, name), nil
 		}
 	}
-	h, err := os.UserHomeDir()
+	h, err := userHome()
 	if err != nil {
 		return "", fmt.Errorf("app home: %w", err)
 	}

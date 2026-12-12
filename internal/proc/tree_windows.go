@@ -28,16 +28,21 @@ var ntResumeProcess = windows.NewLazySystemDLL("ntdll.dll").NewProc("NtResumePro
 // make putting the program in its job fail.
 var assignToJob = windows.AssignProcessToJobObject
 
+// hasJobObjects says a run can be confined by its job object's limits
+// (Confinement.InJob).
+const hasJobObjects = true
+
 // processTree is one run's program and everything it starts: a job object
 // that ends every process still in it when closed.
 type processTree struct{ job windows.Handle }
 
-// startTree puts the just-started, suspended cmd in a job object and lets
-// it run. A program that cannot be put in the job, or resumed, is killed
-// before it runs, and the error says why: outside the job, what it started
-// could not be ended with it, and would go on changing files after the
-// caller had checked them.
-func startTree(cmd *exec.Cmd) (*processTree, error) {
+// startTree puts the just-started, suspended cmd in a job object, gives the
+// job to inJob when there is one, and lets the program run. A program that
+// cannot be put in the job, confined by inJob, or resumed, is killed before
+// it runs, and the error says why: outside the job, what it started could
+// not be ended with it, and would go on changing files after the caller had
+// checked them; unconfined, it would run with more than it was given.
+func startTree(cmd *exec.Cmd, inJob func(job uintptr) error) (*processTree, error) {
 	// By id, but safely: exec holds the suspended process's handle, so the
 	// id cannot have gone to another process.
 	h, err := windows.OpenProcess(windows.PROCESS_SET_QUOTA|windows.PROCESS_TERMINATE|windows.PROCESS_SUSPEND_RESUME,
@@ -68,6 +73,15 @@ func startTree(cmd *exec.Cmd) (*processTree, error) {
 		return nil, fmt.Errorf("cannot put the program in a job object, so the processes it starts could not be ended with it: %w", err)
 	}
 	t := &processTree{job: job}
+	if inJob != nil {
+		if err := inJob(uintptr(job)); err != nil {
+			// Killed by its handle as well as by the job: inJob may have
+			// replaced the job's limits, kill-on-close among them.
+			_ = cmd.Process.Kill()
+			t.end()
+			return nil, fmt.Errorf("cannot confine the program in its job object: %w", err)
+		}
+	}
 	if status, _, _ := ntResumeProcess.Call(uintptr(h)); status != 0 {
 		// Left suspended, it would only wait for the timeout. Closing the
 		// job ends it, since it is in the job.

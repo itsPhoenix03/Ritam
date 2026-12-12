@@ -294,6 +294,7 @@ type Config struct {
 	Workspace    WorkspaceConfig        `yaml:"workspace"`
 	Access       AccessConfig           `yaml:"access"`
 	Review       ReviewConfig           `yaml:"review"`
+	Sandbox      SandboxConfig          `yaml:"sandbox"`
 	Backups      BackupConfig           `yaml:"backups"`
 	Changes      ChangesConfig          `yaml:"changes"`
 
@@ -346,6 +347,7 @@ func Default() *Config {
 			WhenProjectDeleted: "ask", DeleteAfterDays: 30},
 		Review:  ReviewConfig{Mode: ReviewAuto, AskTimeout: DefaultAskTimeout},
 		Changes: defaultChanges(),
+		Sandbox: defaultSandbox(),
 	}
 }
 
@@ -627,6 +629,7 @@ func (c *Config) Validate() error {
 	}
 	errs = append(errs, c.Review.validate()...)
 	errs = append(errs, c.Changes.validate()...)
+	errs = append(errs, c.Sandbox.validate()...)
 	return errors.Join(errs...)
 }
 

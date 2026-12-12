@@ -1,6 +1,7 @@
 package proc
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -44,6 +45,8 @@ func helper(mode string, args []string) {
 	case "pwd":
 		wd, _ := os.Getwd()
 		_, _ = os.Stdout.WriteString(wd)
+	case "env":
+		_, _ = os.Stdout.WriteString(os.Getenv(args[0]))
 	case "fail":
 		_, _ = os.Stderr.WriteString("deliberate failure\n")
 		os.Exit(3)
@@ -468,5 +471,130 @@ func copyFile(t *testing.T, from, to string) {
 	}
 	if err := out.Close(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// TestPassedOnOutputArrivesUnchanged: given writers, the program's output
+// goes to them byte for byte, with no newline added and no line taken
+// apart, and none of it is kept in the Result.
+func TestPassedOnOutputArrivesUnchanged(t *testing.T) {
+	c := helperCommand(t, "both", 30*time.Second, "3", "5")
+	var out, errOut bytes.Buffer
+	c.Stdout, c.Stderr = &out, &errOut
+	lines := 0
+	c.OnLine = func(string) { lines++ }
+	res, err := Run(context.Background(), c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := strings.Repeat("zzzzz\n", 3)
+	if out.String() != want || errOut.String() != want {
+		t.Errorf("passed on: stdout %q, stderr %q; want %q each", out.String(), errOut.String(), want)
+	}
+	if res.Stdout != "" || res.Stderr != "" || lines != 0 {
+		t.Errorf("output passed on is not kept or split into lines: %+v, %d lines", res, lines)
+	}
+
+	c = helperCommand(t, "echo", 30*time.Second, "no", "newline")
+	out.Reset()
+	c.Stdout = &out
+	if _, err := Run(context.Background(), c); err != nil {
+		t.Fatal(err)
+	}
+	if out.String() != "no newline" {
+		t.Errorf("a last line without a newline gets none added: %q", out.String())
+	}
+}
+
+// failingWriter refuses every write.
+type failingWriter struct{}
+
+func (failingWriter) Write([]byte) (int, error) { return 0, errors.New("the reader went away") }
+
+// TestAWriterThatFailsDoesNotBlockTheProgram: once the writer fails, the
+// pipe is still drained, so the program runs to its end, and the failure
+// is said.
+func TestAWriterThatFailsDoesNotBlockTheProgram(t *testing.T) {
+	c := helperCommand(t, "both", 30*time.Second, "2000", "200")
+	c.Stdout = failingWriter{}
+	res, err := Run(context.Background(), c)
+	if err == nil || !strings.Contains(err.Error(), "the reader went away") {
+		t.Errorf("the failed write is the run's error: %v", err)
+	}
+	if res == nil || !res.Exited || res.ExitCode != 0 {
+		t.Errorf("the program wrote all it had and exited: %+v", res)
+	}
+}
+
+// TestKillEndsAStartedRun: a started program can be ended without a
+// context, and Wait then says it was cancelled, every time it is asked.
+func TestKillEndsAStartedRun(t *testing.T) {
+	r, err := Start(context.Background(), helperCommand(t, "hang", time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Pid() <= 0 {
+		t.Errorf("a started program has a process id: %d", r.Pid())
+	}
+	time.Sleep(200 * time.Millisecond)
+	begin := time.Now()
+	r.Kill()
+	res, err := r.Wait()
+	if !errors.Is(err, ErrCancelled) || res == nil || res.Exited {
+		t.Errorf("a killed program was cancelled and did not exit by itself: %+v, %v", res, err)
+	}
+	if d := time.Since(begin); d > 5*time.Second {
+		t.Errorf("took %s to end", d)
+	}
+	again, err2 := r.Wait()
+	if again != res || err2 != err {
+		t.Errorf("a second Wait gives the first answer: %+v %v", again, err2)
+	}
+}
+
+// TestBeforeStartAddsToTheCommand: a confinement's first step is given the
+// command before it starts and may add to it.
+func TestBeforeStartAddsToTheCommand(t *testing.T) {
+	c := helperCommand(t, "env", 30*time.Second, "RITAM_PROC_CONFINED")
+	c.Confine = &Confinement{BeforeStart: func(cmd *exec.Cmd) error {
+		cmd.Env = append(cmd.Env, "RITAM_PROC_CONFINED=yes")
+		return nil
+	}}
+	res, err := Run(context.Background(), c)
+	if err != nil || res.Stdout != "yes\n" {
+		t.Errorf("the program runs as BeforeStart left it: %+v, %v", res, err)
+	}
+}
+
+// TestAFailedBeforeStartStartsNothing: a program that could not be
+// confined never runs.
+func TestAFailedBeforeStartStartsNothing(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "it ran")
+	c := helperCommand(t, "touch", 30*time.Second, marker)
+	c.Confine = &Confinement{BeforeStart: func(*exec.Cmd) error { return errors.New("no token") }}
+	res, err := Run(context.Background(), c)
+	if res != nil || err == nil || !strings.Contains(err.Error(), "no token") {
+		t.Errorf("want no result and the reason, got %+v, %v", res, err)
+	}
+	time.Sleep(200 * time.Millisecond)
+	if _, err := os.Stat(marker); err == nil {
+		t.Error("the program ran")
+	}
+}
+
+// TestInJobIsRefusedWhereThereAreNoJobObjects: a run that asks for a job's
+// limits is refused, never started without them.
+func TestInJobIsRefusedWhereThereAreNoJobObjects(t *testing.T) {
+	if hasJobObjects {
+		t.Skip("this platform has job objects")
+	}
+	marker := filepath.Join(t.TempDir(), "it ran")
+	c := helperCommand(t, "touch", 30*time.Second, marker)
+	c.Confine = &Confinement{InJob: func(uintptr) error { return nil }}
+	if res, err := Run(context.Background(), c); res != nil || !errors.Is(err, ErrNoJobObjects) {
+		t.Errorf("want no result and ErrNoJobObjects, got %+v, %v", res, err)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Error("the program ran")
 	}
 }
