@@ -749,30 +749,55 @@ func newModel(ctx context.Context, svc ports.Service, opts Options) Model {
 
 // Run starts the TUI and blocks until the user quits (or ctx is done).
 //
-// It wires svc.Subscribe to forward every domain.Event into the running
-// Bubble Tea program as a tea.Msg, so the UI updates live as the
-// orchestrator makes progress -- the TUI never polls.
+// It subscribes to svc's events so that the UI updates live as the
+// orchestrator makes progress -- the TUI never polls. The events are
+// queued and handed to the running Bubble Tea program in batches
+// (eventForwarder), so publishing an event never waits for the screen.
+// It returns once the goroutines it started have ended.
 func Run(ctx context.Context, svc ports.Service, opts Options) error {
+	return runProgram(ctx, svc, opts)
+}
+
+// runProgram is Run with extra options for the program, added after its
+// own, so that a test can run it without a terminal.
+func runProgram(ctx context.Context, svc ports.Service, opts Options, extra ...tea.ProgramOption) error {
 	m := newModel(ctx, svc, opts)
 
 	// Mouse reporting makes the wheel scroll the pane under the pointer and a
 	// click focus it. The cost is that the terminal no longer selects text on
 	// a plain drag: hold Shift while dragging to copy (Windows Terminal and
 	// most others honour that).
-	p := tea.NewProgram(m, tea.WithAltScreen(), tea.WithMouseCellMotion())
+	p := tea.NewProgram(m, append([]tea.ProgramOption{tea.WithAltScreen(), tea.WithMouseCellMotion()}, extra...)...)
 
-	unsubscribe := svc.Subscribe(func(e domain.Event) {
-		p.Send(domainEventMsg(e))
-	})
-	defer unsubscribe()
-
+	// The bus calls its handlers on the publisher's goroutine, and Send
+	// waits until the program takes the message. The forwarder queues the
+	// events instead and sends them from its own goroutine, so publishing
+	// never waits for the screen.
+	fwd := newEventForwarder()
+	stop := make(chan struct{})
+	unsubscribe := svc.Subscribe(fwd.push)
+	go fwd.run(p.Send, stop)
 	// If the caller's context is cancelled, quit the program rather than
 	// leaving the terminal in alt-screen mode.
+	watched := make(chan struct{})
 	go func() {
-		<-ctx.Done()
-		p.Quit()
+		defer close(watched)
+		select {
+		case <-ctx.Done():
+			p.Quit()
+		case <-stop:
+		}
 	}()
 
 	_, err := p.Run()
+	// Stop taking events, drop what is queued, then stop the sender and the
+	// watcher, and wait for both: the caller may tear down what they use
+	// once this returns. Run has cancelled the program's context, so a Send
+	// in flight returns at once.
+	unsubscribe()
+	fwd.close()
+	close(stop)
+	<-fwd.done
+	<-watched
 	return err
 }

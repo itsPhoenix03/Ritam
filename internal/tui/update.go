@@ -243,70 +243,151 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m, detail := m.reloadDetail()
 		return m, tea.Batch(loadTasksCmd(m.ctx, m.svc), detail)
 
+	case eventBatchMsg:
+		return m.applyBatch(msg)
+
 	case domainEventMsg:
-		ev := domain.Event(msg)
-
-		// AgentActivity is the one event type that is never persisted (see
-		// ports.AgentActivity's doc comment) and arrives roughly every
-		// 80ms per active agent. It must not flow into the durable event
-		// log, and it must not trigger a task-detail reload -- doing either
-		// would mean hitting Service on every text fragment of every
-		// streaming agent, for data that TaskEvents/TaskMessages do not
-		// even contain.
-		if ev.Type == domain.EvtAgentActivity {
-			return m.applyAgentActivity(ev)
-		}
-
-		m.globalEvents = append(m.globalEvents, ev)
-		if len(m.globalEvents) > maxGlobalEvents {
-			m.globalEvents = m.globalEvents[len(m.globalEvents)-maxGlobalEvents:]
-		}
-		if isFailureEvent(ev.Type) {
-			m.met.recordError(eventTime(ev))
-		}
-		var cmds []tea.Cmd
-		if ev.TaskID == m.currentTaskID && m.currentTaskID != "" {
-			var detail tea.Cmd
-			m, detail = m.reloadDetailSoon()
-			cmds = append(cmds, detail)
-		}
-		switch ev.Type {
-		case domain.EvtTaskCreated, domain.EvtTaskStateChanged, domain.EvtTaskPaused,
-			domain.EvtTaskResumed, domain.EvtTaskCancelled, domain.EvtTaskCompleted,
-			domain.EvtTaskFailed, domain.EvtRunFailed, domain.EvtTaskReopened:
-			cmds = append(cmds, loadTasksCmd(m.ctx, m.svc))
-		case domain.EvtAgentRegistered, domain.EvtAgentStarted, domain.EvtAgentStopped,
-			domain.EvtAgentStateChanged, domain.EvtAgentFailed:
-			// The agent pane's state dot and the spinner both read
-			// m.agents, so a lifecycle change needs a fresh copy.
-			if ev.TaskID == "" || ev.TaskID == m.currentTaskID {
-				cmds = append(cmds, loadAgentsCmd(m.ctx, m.svc, m.currentTaskID))
-			}
-		case domain.EvtAccessLevel:
-			cmds = append(cmds, loadAccessCmd(m.ctx, m.svc))
-		case domain.EvtReviewMode:
-			cmds = append(cmds, loadReviewCmd(m.ctx, m.svc))
-		case domain.EvtToolApproval, domain.EvtToolCall, domain.EvtToolBlocked:
-			if reviewEvent(ev) {
-				cmds = append(cmds, loadApprovalsCmd(m.ctx, m.svc))
-			}
-		case domain.EvtAgentUsage, domain.EvtLimitReached:
-			cmds = append(cmds, loadSpendCmd(m.ctx, m.svc))
-		case domain.EvtRunQueued:
-			m = m.markQueued(ev.TaskID, true)
-			if ev.TaskID == m.currentTaskID {
-				m.setStatus("%s is queued: it starts when a running task ends (p pauses it)", ev.TaskID)
-			}
-		case domain.EvtRunStarted, domain.EvtRunUnqueued:
-			m = m.markQueued(ev.TaskID, false)
-		}
-		if len(cmds) == 0 {
-			return m, nil
-		}
-		return m, tea.Batch(cmds...)
+		next, asked, cmd := m.applyEvent(domain.Event(msg))
+		next, load := next.startLoads(asked)
+		return next, tea.Batch(cmd, load)
 	}
 
 	return m, nil
+}
+
+// loads names what events ask to read again. A batch of events is applied
+// first and read after, so that it reads each thing once (startLoads).
+type loads uint8
+
+const (
+	readTasks loads = 1 << iota
+	readAgents
+	readAccess
+	readReview
+	readApprovals
+	readSpend
+	readDetail
+)
+
+// applyEvent applies one event to the model and reports what it asks to
+// read again. Live output starts the screen's clock itself (cmd).
+func (m Model) applyEvent(ev domain.Event) (Model, loads, tea.Cmd) {
+	// AgentActivity is the one event type that is never persisted (see
+	// ports.AgentActivity's doc comment) and arrives roughly every
+	// 80ms per active agent. It must not flow into the durable event
+	// log, and it must not trigger a task-detail reload -- doing either
+	// would mean hitting Service on every text fragment of every
+	// streaming agent, for data that TaskEvents/TaskMessages do not
+	// even contain.
+	if ev.Type == domain.EvtAgentActivity {
+		next, cmd := m.applyAgentActivity(ev)
+		return next.(Model), 0, cmd
+	}
+
+	m.globalEvents = append(m.globalEvents, ev)
+	if len(m.globalEvents) > maxGlobalEvents {
+		m.globalEvents = m.globalEvents[len(m.globalEvents)-maxGlobalEvents:]
+	}
+	if isFailureEvent(ev.Type) {
+		m.met.recordError(eventTime(ev))
+	}
+	var asked loads
+	if ev.TaskID == m.currentTaskID && m.currentTaskID != "" {
+		asked |= readDetail
+	}
+	switch ev.Type {
+	case domain.EvtTaskCreated, domain.EvtTaskStateChanged, domain.EvtTaskPaused,
+		domain.EvtTaskResumed, domain.EvtTaskCancelled, domain.EvtTaskCompleted,
+		domain.EvtTaskFailed, domain.EvtRunFailed, domain.EvtTaskReopened:
+		asked |= readTasks
+	case domain.EvtAgentRegistered, domain.EvtAgentStarted, domain.EvtAgentStopped,
+		domain.EvtAgentStateChanged, domain.EvtAgentFailed:
+		// The agent pane's state dot and the spinner both read
+		// m.agents, so a lifecycle change needs a fresh copy.
+		if ev.TaskID == "" || ev.TaskID == m.currentTaskID {
+			asked |= readAgents
+		}
+	case domain.EvtAccessLevel:
+		asked |= readAccess
+	case domain.EvtReviewMode:
+		asked |= readReview
+	case domain.EvtToolApproval, domain.EvtToolCall, domain.EvtToolBlocked:
+		if reviewEvent(ev) {
+			asked |= readApprovals
+		}
+	case domain.EvtAgentUsage, domain.EvtLimitReached:
+		asked |= readSpend
+	case domain.EvtRunQueued:
+		m = m.markQueued(ev.TaskID, true)
+		if ev.TaskID == m.currentTaskID {
+			m.setStatus("%s is queued: it starts when a running task ends (p pauses it)", ev.TaskID)
+		}
+	case domain.EvtRunStarted, domain.EvtRunUnqueued:
+		m = m.markQueued(ev.TaskID, false)
+	}
+	return m, asked, nil
+}
+
+// startLoads starts each load asked for once. The current task is read
+// through reloadDetailSoon: events that come while it is read cost one
+// more read, not one each.
+func (m Model) startLoads(asked loads) (Model, tea.Cmd) {
+	var cmds []tea.Cmd
+	if asked&readDetail != 0 {
+		var detail tea.Cmd
+		m, detail = m.reloadDetailSoon()
+		cmds = append(cmds, detail)
+	}
+	if asked&readTasks != 0 {
+		cmds = append(cmds, loadTasksCmd(m.ctx, m.svc))
+	}
+	if asked&readAgents != 0 {
+		cmds = append(cmds, loadAgentsCmd(m.ctx, m.svc, m.currentTaskID))
+	}
+	if asked&readAccess != 0 {
+		cmds = append(cmds, loadAccessCmd(m.ctx, m.svc))
+	}
+	if asked&readReview != 0 {
+		cmds = append(cmds, loadReviewCmd(m.ctx, m.svc))
+	}
+	if asked&readApprovals != 0 {
+		cmds = append(cmds, loadApprovalsCmd(m.ctx, m.svc))
+	}
+	if asked&readSpend != 0 {
+		cmds = append(cmds, loadSpendCmd(m.ctx, m.svc))
+	}
+	return m, tea.Batch(cmds...)
+}
+
+// applyBatch applies the events the forwarder queued, in order, and starts
+// each load they ask for once. A batch that lost stored events reads
+// everything shown again, which brings them back from the store; the task
+// at once, since a load already running may have read it before the lost
+// events were stored.
+func (m Model) applyBatch(b eventBatchMsg) (Model, tea.Cmd) {
+	var asked loads
+	var cmds []tea.Cmd
+	for _, ev := range b.events {
+		var more loads
+		var cmd tea.Cmd
+		m, more, cmd = m.applyEvent(ev)
+		asked |= more
+		cmds = append(cmds, cmd)
+	}
+	switch {
+	case b.resync:
+		m.setStatus("the screen fell behind and dropped %d events; reloaded", b.dropped+b.lost)
+		asked = readTasks | readAgents | readAccess | readReview | readApprovals | readSpend
+		if m.currentTaskID != "" {
+			var detail tea.Cmd
+			m, detail = m.reloadDetail()
+			cmds = append(cmds, detail)
+		}
+	case b.dropped > 0:
+		m.setStatus("%d lines of live output were dropped while the screen was busy", b.dropped)
+	}
+	m, load := m.startLoads(asked)
+	return m, tea.Batch(append(cmds, load)...)
 }
 
 // applyTaskDetail takes a loaded task in: its messages, events, decisions

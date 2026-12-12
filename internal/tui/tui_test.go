@@ -286,7 +286,9 @@ func (f *fakeService) Subscribe(h domain.EventHandler) (unsubscribe func()) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.handlers = append(f.handlers, h)
-	return func() {}
+	// The handler stays, so that a test can still publish to a program that
+	// has left; leaving is only counted.
+	return func() { f.record("Unsubscribe") }
 }
 
 func (f *fakeService) Access(ctx context.Context) (ports.AccessInfo, error) {

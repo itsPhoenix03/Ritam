@@ -21,7 +21,7 @@ storage    agents/*       knowledge, decisions     logging, layout, backup, fsut
 ```
 
 - `internal/orchestrator` imports only `domain`, `ports`, `knowledge`, `decisions` and `logging`. It reaches storage through `ports.Storage` and agents through its own `AgentGateway` interface, which `core.Manager` satisfies.
-- `internal/tui` talks only to `ports.Service`; every action is `key -> Action -> tea.Cmd -> ports.Service call -> result message -> Model`, and live updates come from `Service.Subscribe`.
+- `internal/tui` talks only to `ports.Service`; every action is `key -> Action -> tea.Cmd -> ports.Service call -> result message -> Model`, and live updates come from `Service.Subscribe`. The bus calls its handlers on the publisher's goroutine, so the TUI's handler only queues the event; a forwarder (`internal/tui/forward.go`) hands the queue to the program in batches from its own goroutine, and publishing never waits for the screen. When the screen falls far behind, the queue drops live output first; if it must drop a stored event, the screen reads everything again.
 - `internal/app/wire.go`'s `Build` is the one place that knows which adapter backs which agent and which storage backend is used.
 - Provider details (the `@@ORCH` / `##CODEX` headers' markers, CLI flags, stream formats) stay inside `internal/agents/claude` and `internal/agents/codex`.
 
