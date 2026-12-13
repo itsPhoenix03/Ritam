@@ -62,6 +62,12 @@ func TestReplay(t *testing.T) {
 			t.Errorf("%s: %s with %d replies unused; the fixture does not play as recorded",
 				fx.Name, off.State, off.UnusedReplies)
 		}
+		// The switches save prompts and turns; none may leave a task that
+		// completed without them standing still, or cost it a turn.
+		if on.State != off.State || on.Turns > off.Turns {
+			t.Errorf("%s: %s in %d turns with every switch on, %s in %d with none",
+				fx.Name, on.State, on.Turns, off.State, off.Turns)
+		}
 		sum := 0
 		for _, n := range off.Sections {
 			sum += n

@@ -387,6 +387,13 @@ var migrations = []string{
 	ALTER TABLE messages ADD COLUMN refs     TEXT NOT NULL DEFAULT '';
 	CREATE INDEX messages_short ON messages(task_id, short_id);
 	`,
+
+	// 8: whether a delivery should start its recipient's turn or wait for
+	// the next one. Every delivery woke its recipient before, so those
+	// already queued keep waking it.
+	`
+	ALTER TABLE deliveries ADD COLUMN mode TEXT NOT NULL DEFAULT 'wake'; -- wake, passive
+	`,
 }
 
 func (s *SQLite) migrate(ctx context.Context) error {

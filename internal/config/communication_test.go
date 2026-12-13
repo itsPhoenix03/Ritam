@@ -5,12 +5,14 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
-// TestCommunicationDefaults: short ids are shown, and ritam.example.yaml
-// says so.
+// TestCommunicationDefaults: short ids are shown, a message that asks
+// nothing waits for its recipient's next turn for up to ten minutes, and
+// ritam.example.yaml says so.
 func TestCommunicationDefaults(t *testing.T) {
-	if c := Default().Communication; !c.ShortIDs {
+	if c := Default().Communication; !c.ShortIDs || !c.Passive || c.MaxPassiveAge != 10*time.Minute {
 		t.Errorf("defaults %+v", c)
 	}
 	example, err := Load(filepath.Join("..", "..", "ritam.example.yaml"))
@@ -23,11 +25,16 @@ func TestCommunicationDefaults(t *testing.T) {
 }
 
 // TestCommunicationInvalidValuesAreRefused: a value that is not a switch,
-// or the key misspelt, stops the start with the key named.
+// a wait that is not a positive duration, or the key misspelt, stops the
+// start with the key named.
 func TestCommunicationInvalidValuesAreRefused(t *testing.T) {
 	for _, tc := range []struct{ yaml, want string }{
 		{"communication: {shortIds: maybe}", "cannot unmarshal"},
 		{"communication: {shortIDs: false}", "shortIds"},
+		{"communication: {passive: maybe}", "cannot unmarshal"},
+		{"communication: {maxPassiveAge: 0s}", "communication.maxPassiveAge"},
+		{"communication: {maxPassiveAge: -1m}", "communication.maxPassiveAge"},
+		{"communication: {maxPassiveAge: soon}", "soon"},
 	} {
 		p := filepath.Join(t.TempDir(), "ritam.yaml")
 		if err := os.WriteFile(p, []byte(tc.yaml+"\n"), 0o600); err != nil {
@@ -43,6 +50,7 @@ func TestCommunicationInvalidValuesAreRefused(t *testing.T) {
 // TestAProjectMaySetCommunicationEitherWay: the communication settings are
 // not limits. A project turning short ids off where the global settings
 // have them on is kept, as is the other way round, and nothing is held.
+// The same goes for passive deliveries and how long one may wait.
 func TestAProjectMaySetCommunicationEitherWay(t *testing.T) {
 	for _, tc := range []struct {
 		global, project string
@@ -56,17 +64,30 @@ func TestAProjectMaySetCommunicationEitherWay(t *testing.T) {
 			t.Errorf("%s then %s: held %v, shortIds %v", tc.global, tc.project, held, cfg.Communication.ShortIDs)
 		}
 	}
+	for _, tc := range []struct {
+		global, project string
+		passive         bool
+		age             time.Duration
+	}{
+		{"communication: {passive: true, maxPassiveAge: 10m}\n", "communication: {passive: false, maxPassiveAge: 1h}\n", false, time.Hour},
+		{"communication: {passive: false, maxPassiveAge: 10m}\n", "communication: {passive: true, maxPassiveAge: 1m}\n", true, time.Minute},
+	} {
+		cfg, held := restrictChangesFrom(t, tc.global, tc.project)
+		if c := cfg.Communication; len(held) != 0 || c.Passive != tc.passive || c.MaxPassiveAge != tc.age {
+			t.Errorf("%s then %s: held %v, communication %+v", tc.global, tc.project, held, c)
+		}
+	}
 }
 
-// TestExplainShowsCommunication: config check lists communication.shortIds
-// with its value and where it came from.
+// TestExplainShowsCommunication: config check lists the communication
+// settings with their values and where they came from.
 func TestExplainShowsCommunication(t *testing.T) {
 	dir := t.TempDir()
 	root := filepath.Join(dir, "project")
 	_ = os.MkdirAll(root, 0o700)
 	global, project := filepath.Join(dir, "global.yaml"), filepath.Join(root, "ritam.yaml")
 	_ = os.WriteFile(global, []byte("communication: {shortIds: true}\n"), 0o600)
-	_ = os.WriteFile(project, []byte("communication: {shortIds: false}\n"), 0o600)
+	_ = os.WriteFile(project, []byte("communication: {shortIds: false, passive: false, maxPassiveAge: 5m}\n"), 0o600)
 	g, err := LoadLayers(global)
 	if err != nil {
 		t.Fatal(err)
@@ -80,13 +101,20 @@ func TestExplainShowsCommunication(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	want := map[string]string{
+		"communication.shortIds":      "false",
+		"communication.passive":       "false",
+		"communication.maxPassiveAge": "5m0s",
+	}
 	for _, s := range settings {
-		if s.Key == "communication.shortIds" {
-			if s.Value != "false" || s.Source != "project ("+project+")" {
-				t.Errorf("communication.shortIds = %q from %q", s.Value, s.Source)
+		if v, ok := want[s.Key]; ok {
+			if s.Value != v || s.Source != "project ("+project+")" {
+				t.Errorf("%s = %q from %q, want %q from the project", s.Key, s.Value, s.Source, v)
 			}
-			return
+			delete(want, s.Key)
 		}
 	}
-	t.Error("communication.shortIds is not listed")
+	for k := range want {
+		t.Errorf("%s is not listed", k)
+	}
 }

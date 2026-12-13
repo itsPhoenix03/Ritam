@@ -509,8 +509,9 @@ verify:
   #    required: true             # false: report only, never block
   #    retries: 1                 # 0 to 3; a pass on a retry is flaky
 
-# How messages are shown to the agents. These settings change what a prompt
-# costs, not what an agent may do, so a project may set them either way.
+# How and when messages are shown to the agents. These settings change what
+# a task costs in prompts and turns, not what an agent may do, so a project
+# may set them either way.
 communication:
   # Show each message's short id (M12) in its frame, ask the agents to cite
   # one with re= when they answer a specific message, and quote to an agent
@@ -518,3 +519,12 @@ communication:
   # false shows messages as they were before short ids; the agents' re=,
   # refs= and change= are read either way.
   shortIds: true
+  # Let a message that asks nothing of its recipient (an INFORMATION, a
+  # STATUS_UPDATE, a copy of a broadcast) wait for the recipient's next turn
+  # instead of starting one; it is shown there under FYI. A task left with
+  # only such messages waiting gives them a turn, so none is lost. false
+  # wakes the recipient for every message, as before.
+  passive: true
+  # The longest a passive message waits before it wakes its recipient
+  # anyway. An observer is never woken by one.
+  maxPassiveAge: 10m

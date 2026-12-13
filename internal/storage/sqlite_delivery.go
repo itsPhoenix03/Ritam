@@ -28,10 +28,19 @@ func (r *sqlDeliveries) Enqueue(ctx context.Context, d *domain.Delivery) error {
 		sent = formatTime(*d.SentAt)
 	}
 	return insert(ctx, r.db, "delivery", string(d.MessageID)+" to "+string(d.Recipient),
-		`INSERT INTO deliveries(message_id, recipient, task_id, status, turn_id, queued_at, sent_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		`INSERT INTO deliveries(message_id, recipient, task_id, status, turn_id, queued_at, sent_at, mode)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
 		string(d.MessageID), string(d.Recipient), string(d.TaskID), string(status), string(d.TurnID),
-		formatTime(d.QueuedAt), sent)
+		formatTime(d.QueuedAt), sent, string(storedMode(d.Mode)))
+}
+
+// storedMode is the mode a delivery is kept with: passive, or wake for
+// anything else, so a delivery whose mode was never decided wakes.
+func storedMode(m domain.DeliveryMode) domain.DeliveryMode {
+	if m == domain.DeliveryPassive {
+		return domain.DeliveryPassive
+	}
+	return domain.DeliveryWake
 }
 
 func (r *sqlDeliveries) MarkSent(ctx context.Context, task domain.TaskID, to domain.AgentID, ids []domain.MessageID, turn domain.TurnID, at time.Time) error {
@@ -62,7 +71,7 @@ func (r *sqlDeliveries) SettleTurn(ctx context.Context, turn domain.TurnID, stat
 
 func (r *sqlDeliveries) ListByTask(ctx context.Context, task domain.TaskID) ([]*domain.Delivery, error) {
 	rows, err := r.db.QueryContext(ctx,
-		`SELECT message_id, recipient, task_id, status, turn_id, queued_at, sent_at
+		`SELECT message_id, recipient, task_id, status, turn_id, queued_at, sent_at, mode
 		 FROM deliveries WHERE task_id = ? ORDER BY seq`, string(task))
 	if err != nil {
 		return nil, fmt.Errorf("sqlite: list deliveries: %w", err)
@@ -71,14 +80,14 @@ func (r *sqlDeliveries) ListByTask(ctx context.Context, task domain.TaskID) ([]*
 	out := []*domain.Delivery{}
 	for rows.Next() {
 		var (
-			d                                   domain.Delivery
-			msg, to, tid, status, turn, qa, sat string
+			d                                         domain.Delivery
+			msg, to, tid, status, turn, qa, sat, mode string
 		)
-		if err := rows.Scan(&msg, &to, &tid, &status, &turn, &qa, &sat); err != nil {
+		if err := rows.Scan(&msg, &to, &tid, &status, &turn, &qa, &sat, &mode); err != nil {
 			return nil, err
 		}
 		d.MessageID, d.Recipient, d.TaskID = domain.MessageID(msg), domain.AgentID(to), domain.TaskID(tid)
-		d.Status, d.TurnID = domain.DeliveryStatus(status), domain.TurnID(turn)
+		d.Status, d.TurnID, d.Mode = domain.DeliveryStatus(status), domain.TurnID(turn), storedMode(domain.DeliveryMode(mode))
 		if d.QueuedAt, err = parseTime(qa); err != nil {
 			return nil, fmt.Errorf("sqlite: delivery of %s queued_at: %w", msg, err)
 		}

@@ -40,6 +40,7 @@ RULES:
   agent -- answer the human directly (to=human) and tell that agent in one line.
   If someone has already answered the human, do not repeat it.
 - A NOTICE FROM orchestrator is about the protocol or the state of the task: act on it and continue; do not reply to it unless it asks for something.
+- Messages under FYI are for your information; reply only if they change what you are doing, otherwise reply NO_REPLY.
 - You have write access to the project folder, under these WRITE RULES:
 
 WRITE RULES (enforced by the orchestrator; access level 2 (Build and test)):

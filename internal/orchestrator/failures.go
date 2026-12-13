@@ -206,7 +206,7 @@ func (o *Orchestrator) retryTurn(ctx context.Context, t *domain.Task, agent doma
 		fmt.Sprintf("retrying %s's turn %s (attempt %d%s) after %s: %s", agent, when, attempt, of, f.Kind, excerpt(f.Detail, 160)),
 		map[string]string{"kind": string(f.Kind), "attempt": fmt.Sprint(attempt), "delay": delay.String()})
 	if agent != t.AuthorityAgent {
-		o.notice(ctx, t, t.AuthorityAgent, "retrying", fmt.Sprintf(
+		o.notice(ctx, t, t.AuthorityAgent, domain.NoticeRetrying, fmt.Sprintf(
 			"Note from the orchestrator: %s's turn failed (%s: %s). It is being tried again %s (attempt %d%s); "+
 				"no action is needed, its answer will follow.", agent, f.Kind, excerpt(f.Detail, 160), when, attempt, of))
 	}
@@ -257,7 +257,7 @@ func (o *Orchestrator) retryTurn(ctx context.Context, t *domain.Task, agent doma
 		// are sent again with it, not queued again beside it (see settle).
 		// What it retries goes with it without the note, for a retry of the
 		// retry.
-		if err := o.sendTurn(ctx, cur, agent, m, ft.msg, ft.carried); err != nil {
+		if err := o.sendTurn(ctx, cur, agent, m, ft.msg, ft.carried, false); err != nil {
 			o.log.Warn("retry turn", "taskId", string(t.ID), "agentId", string(agent), "error", err)
 		}
 	}()

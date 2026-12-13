@@ -293,9 +293,10 @@ func Build(cfg *config.Config, log *logging.Logger) (*System, error) {
 		MaxDailyCostUSD:      cfg.Orchestrator.MaxDailyCostUSD,
 		MaxDailyTokens:       cfg.Orchestrator.MaxDailyTokens,
 		RateLimitWait:        cfg.Orchestrator.MaxRateLimitWait,
-		Communication:        orchestrator.Communication{ShortIDs: cfg.Communication.ShortIDs},
-		Secrets:              honey.scanner(),
-		Checker:              checker.checker(),
+		Communication: orchestrator.Communication{ShortIDs: cfg.Communication.ShortIDs,
+			Passive: cfg.Communication.Passive, MaxPassiveAge: cfg.Communication.MaxPassiveAge},
+		Secrets: honey.scanner(),
+		Checker: checker.checker(),
 	})
 	honey.follow(orch)
 

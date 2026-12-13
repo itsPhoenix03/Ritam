@@ -72,3 +72,33 @@ func (o *Orchestrator) ApplyCheckForTest(ctx context.Context, id domain.TaskID, 
 	rc := &runChecks{ctx: ctx, out: make(chan checkOutcome), pending: map[domain.ChangeSetID]bool{}}
 	return o.applyCheck(ctx, id, rc, checkOutcome{id: cs, hash: hash, findings: found, err: err})
 }
+
+// SetDispatchInterval sets how often a running task's inboxes are handed
+// over, for tests; it returns the interval it replaced.
+func SetDispatchInterval(d time.Duration) time.Duration {
+	old := dispatchInterval
+	dispatchInterval = d
+	return old
+}
+
+// FlushPassiveIfQuiet applies the quiescence rule to task id, as the run
+// loop does on its dispatch tick (idle false) or before an idle pause
+// (idle true), and reports whether it started a turn.
+func (o *Orchestrator) FlushPassiveIfQuiet(ctx context.Context, id domain.TaskID, idle bool) bool {
+	return o.flushPassiveIfQuiet(ctx, id, idle)
+}
+
+// FlushTurnForTest hands agent's inbox over as flush does, or as the
+// quiescence rule does when quiet is set, and reports whether it started a
+// turn.
+func (o *Orchestrator) FlushTurnForTest(ctx context.Context, id domain.TaskID, agent domain.AgentID, quiet bool) bool {
+	t, err := o.Tasks.Get(ctx, id)
+	if err != nil {
+		return false
+	}
+	ledger, err := o.ledger(ctx, id)
+	if err != nil {
+		return false
+	}
+	return o.flushTurn(ctx, t, ledger, o.inbox(id), agent, quiet)
+}

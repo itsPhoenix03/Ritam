@@ -43,6 +43,7 @@ func (r *MemDeliveryRepository) Enqueue(_ context.Context, d *domain.Delivery) e
 	if cp.Status == "" {
 		cp.Status = domain.DeliveryQueued
 	}
+	cp.Mode = storedMode(cp.Mode)
 	r.rows = append(slices.Clip(r.rows), cp)
 	return nil
 }

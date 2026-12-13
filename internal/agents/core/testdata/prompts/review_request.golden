@@ -59,6 +59,7 @@ RULES:
   agent -- answer the human directly (to=human) and tell that agent in one line.
   If someone has already answered the human, do not repeat it.
 - A NOTICE FROM orchestrator is about the protocol or the state of the task: act on it and continue; do not reply to it unless it asks for something.
+- Messages under FYI are for your information; reply only if they change what you are doing, otherwise reply NO_REPLY.
 - You are READ-ONLY: you can read, grep and glob files, but you cannot edit anything or run shell commands.
   Asked to change something, describe the change precisely (file, function, what to change).
   A write-enabled agent will make it.

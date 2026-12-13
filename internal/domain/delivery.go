@@ -37,7 +37,24 @@ type Delivery struct {
 	TurnID   TurnID
 	QueuedAt time.Time
 	SentAt   *time.Time
+	// Mode says whether the delivery starts its recipient's turn or waits
+	// for the next one (DeliveryModeFor). Unset, it wakes.
+	Mode DeliveryMode
 }
+
+// DeliveryMode says whether a delivery starts its recipient's turn.
+type DeliveryMode string
+
+const (
+	// DeliveryWake starts the recipient's turn as soon as it is free. A
+	// delivery whose mode is not set wakes, as every delivery did before
+	// passive ones existed.
+	DeliveryWake DeliveryMode = "wake"
+	// DeliveryPassive asks nothing of its recipient. It waits to ride along
+	// with the recipient's next turn, and starts one only when the task
+	// would otherwise stand still or it has waited too long.
+	DeliveryPassive DeliveryMode = "passive"
+)
 
 // Clone returns a copy of the delivery.
 func (d *Delivery) Clone() *Delivery {

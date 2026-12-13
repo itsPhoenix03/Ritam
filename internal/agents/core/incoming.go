@@ -35,7 +35,16 @@ func writeIncoming(p *promptBuilder, t *domain.Task, m domain.Message) {
 		b.WriteString(framingRule)
 		p.section(SectionIncoming)
 		b.WriteString("\n")
-		b.WriteString(m.Content) // combined by the orchestrator, each message quoted
+		// Combined by the orchestrator, each message quoted, those that need
+		// no reply last under the FYI heading.
+		if at := fyiStart(m.Content); at >= 0 {
+			b.WriteString(m.Content[:at])
+			p.section(SectionFYI)
+			b.WriteString(m.Content[at:])
+			p.section(SectionIncoming)
+		} else {
+			b.WriteString(m.Content)
+		}
 		b.WriteString("\n--- END ---\n")
 		writeReferenced(b, m)
 	} else {
@@ -45,6 +54,12 @@ func writeIncoming(p *promptBuilder, t *domain.Task, m domain.Message) {
 		p.section(SectionFraming)
 		b.WriteString(framingRule)
 		p.section(SectionIncoming)
+		if m.Metadata[ports.FYIMetadataKey] != "" {
+			// Handed over alone, a message that needs no reply is headed as
+			// it would be among others.
+			p.section(SectionFYI)
+			fmt.Fprintf(b, "\n%s", ports.FYIHeading)
+		}
 		if cs, ok := domain.ReviewRequestOf(&m); ok {
 			// A request for a review asks for a reply, so it is framed as a
 			// message, not as a notice that needs none, and the frame
@@ -64,6 +79,28 @@ func writeIncoming(p *promptBuilder, t *domain.Task, m domain.Message) {
 	p.section(SectionBoard)
 	WriteTeamStatus(b, t, m)
 }
+
+// fyiStart is where the messages under the FYI heading begin in a combined
+// delivery's content, or -1 when there are none. The heading is a framing
+// line, so one quoted from a message never matches.
+func fyiStart(content string) int {
+	if strings.HasPrefix(content, ports.FYIHeading) {
+		return 0
+	}
+	if i := strings.Index(content, "\n"+ports.FYIHeading); i >= 0 {
+		return i + 1
+	}
+	return -1
+}
+
+// showsFYI reports whether messages may reach the agent under the FYI
+// heading, so that its rules say how to read them.
+func showsFYI(m domain.Message) bool { return m.Metadata[ports.PassiveMetadataKey] != "" }
+
+// FYIRule tells the agent what to do with the messages under the FYI
+// heading: they ask nothing of it.
+const FYIRule = "Messages under FYI are for your information; reply only if they change what you are doing, " +
+	"otherwise reply " + NoReply + ".\n"
 
 // showsIDs reports whether m's messages are shown with their short ids,
 // which the agent may then cite (re=).

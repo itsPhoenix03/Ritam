@@ -35,6 +35,10 @@ import (
 //     acts on them together and on the same footing as everyone else. The
 //     human's messages and requests addressed to the agent always go
 //     through, and a hold never outlasts maxHold.
+//   - Passive when they ask nothing (passive.go). A message that needs
+//     nothing from its recipient does not start its turn: it rides along
+//     with the next one, under FYI, and a turn is started for it alone only
+//     when the task would otherwise stand still or it has waited too long.
 //   - With the team in view. Every delivery carries a status board: who is
 //     working, how much each has unread, who is waiting on whom. Every agent
 //     can read it; only the authority may act on it.
@@ -227,6 +231,9 @@ func (o *Orchestrator) refillInbox(ctx context.Context, t *domain.Task, rows []*
 		if o.Bus.Enrich != nil {
 			o.Bus.Enrich(ctx, t, m)
 		}
+		// Passive as it was queued, unless passive deliveries have been
+		// switched off since: then everything wakes, as before them.
+		markPassive(m, o.comm.Passive && d.Mode == domain.DeliveryPassive)
 		if m.FromAgent == domain.HumanAgentID {
 			fromHuman = true
 		}
@@ -341,29 +348,38 @@ func (o *Orchestrator) dispatch(ctx context.Context, id domain.TaskID) {
 	}
 }
 
-// flush hands agent its inbox if it is free and not held.
+// flush hands agent its inbox if it is free, something in it wakes the
+// agent, and that is not held.
 func (o *Orchestrator) flush(ctx context.Context, t *domain.Task, ledger []domain.Request, ib *taskInbox, agent domain.AgentID) {
+	o.flushTurn(ctx, t, ledger, ib, agent, false)
+}
+
+// flushTurn is flush. quiet asks for the quiescence rule's turn
+// (passive.go): when nothing in the inbox wakes the agent, its passive
+// deliveries are handed over as a turn of their own instead of waiting. It
+// reports whether a turn was handed over.
+func (o *Orchestrator) flushTurn(ctx context.Context, t *domain.Task, ledger []domain.Request, ib *taskInbox, agent domain.AgentID, quiet bool) bool {
 	if t.IsDropped(agent) {
 		// Taken off the task: what waits for it is never delivered.
 		o.discardInbox(t.ID, agent)
-		return
+		return false
 	}
 	ad, ok := o.Agents.AdapterFor(t.ID, agent)
 	// An agent waiting to have a failed turn sent again takes nothing else
 	// first: the retry is its next turn, after the backoff, and a turn handed
 	// over meanwhile would run against the server that just failed.
 	if !ok || ad.Status() == domain.AgentStateWorking || o.isRetrying(t.ID, agent) {
-		return
+		return false
 	}
 	// With the decision accepted and only the human's questions left, only
 	// the agents that owe the human a reply take another turn.
 	if t.Closing && !owesHuman(ledger, agent) {
-		return
+		return false
 	}
 	ib.mu.Lock()
 	if ib.flushing[agent] || len(ib.pending[agent]) == 0 {
 		ib.mu.Unlock()
-		return
+		return false
 	}
 	waiting := append([]*domain.Message(nil), ib.pending[agent]...)
 	since := ib.heldSince[agent]
@@ -375,22 +391,34 @@ func (o *Orchestrator) flush(ctx context.Context, t *domain.Task, ledger []domai
 		ib.mu.Unlock()
 	}()
 
-	if on := o.holdFor(t, ledger, agent, waiting, since); len(on) > 0 {
-		ib.mu.Lock()
-		if ib.heldSince[agent].IsZero() {
-			ib.heldSince[agent] = time.Now()
-			ib.mu.Unlock()
-			o.Events.emit(ctx, domain.EvtDeliveryHeld, t.ID, agent,
-				fmt.Sprintf("%s's %d message(s) wait until %s answer%s", agent, len(waiting),
-					listAgents(on), plural(len(on) == 1, "s", "")),
-				map[string]string{"waitingOn": listAgents(on)})
-		} else {
-			ib.mu.Unlock()
+	// Only what wakes the agent decides whether it takes a turn, and only
+	// that is held: a passive delivery rides along with whatever turn comes.
+	switch wake := o.wakeOnes(t, agent, waiting); {
+	case len(wake) > 0:
+		// A delivery that wakes the agent makes this the usual turn,
+		// whoever asked for it.
+		quiet = false
+		if on := o.holdFor(t, ledger, agent, wake, since); len(on) > 0 {
+			ib.mu.Lock()
+			if ib.heldSince[agent].IsZero() {
+				ib.heldSince[agent] = time.Now()
+				ib.mu.Unlock()
+				o.Events.emit(ctx, domain.EvtDeliveryHeld, t.ID, agent,
+					fmt.Sprintf("%s's %d message(s) wait until %s answer%s", agent, len(waiting),
+						listAgents(on), plural(len(on) == 1, "s", "")),
+					map[string]string{"waitingOn": listAgents(on)})
+			} else {
+				ib.mu.Unlock()
+			}
+			return false
 		}
-		return
+	case !quiet:
+		// Only passive deliveries wait: they ride along with the agent's
+		// next turn, or the quiescence rule starts one for them.
+		return false
 	}
 	if !o.admitTurn(ctx, t.ID, agent) {
-		return // no money for the turn yet, or the task paused for it (turnbudget.go)
+		return false // no money for the turn yet, or the task paused for it (turnbudget.go)
 	}
 
 	ib.mu.Lock()
@@ -400,7 +428,8 @@ func (o *Orchestrator) flush(ctx context.Context, t *domain.Task, ledger []domai
 	ib.mu.Unlock()
 
 	board := o.teamBoard(t, ledger, ib, agent)
-	o.deliverInbox(ctx, t, ad, agent, msgs, board)
+	o.deliverInbox(ctx, t, ad, agent, msgs, board, quiet)
+	return true
 }
 
 // holdFor returns the co-workers agent's messages wait for, or nothing when
@@ -463,8 +492,11 @@ func waitsOn(ledger []domain.Request, t *domain.Task, agent domain.AgentID) []do
 }
 
 // deliverInbox hands msgs to agent: as one combined turn when the adapter
-// reads a prompt and there is more than one, otherwise one by one.
-func (o *Orchestrator) deliverInbox(ctx context.Context, t *domain.Task, ad ports.AgentAdapter, agent domain.AgentID, msgs []*domain.Message, board string) {
+// reads a prompt and there is more than one, otherwise one by one. Passive
+// ones go last, under FYI. passive says the turn is the quiescence rule's,
+// started for passive deliveries alone (domain.Turn.Passive).
+func (o *Orchestrator) deliverInbox(ctx context.Context, t *domain.Task, ad ports.AgentAdapter, agent domain.AgentID, msgs []*domain.Message, board string, passive bool) {
+	msgs = passiveLast(msgs)
 	batch := len(msgs) > 1
 	if bc, ok := ad.(ports.BatchCapable); !ok || !bc.AcceptsBatches() {
 		batch = false
@@ -498,7 +530,7 @@ func (o *Orchestrator) deliverInbox(ctx context.Context, t *domain.Task, ad port
 		o.stampTurnBudget(t.ID, agent, d)
 		// A send that fails leaves the messages queued in the store, for the
 		// next run; they used to be lost with it.
-		if err := o.sendTurn(ctx, t, agent, d, nil, carries[i]); err != nil {
+		if err := o.sendTurn(ctx, t, agent, d, nil, carries[i], passive); err != nil {
 			o.log.Error("deliver message", "taskId", string(t.ID), "agentId", string(agent), "error", err)
 			o.Events.emit(ctx, domain.EvtAgentFailed, t.ID, agent, fmt.Sprintf("delivery to %s failed: %v", agent, err), nil)
 			return
@@ -511,12 +543,17 @@ func (o *Orchestrator) deliverInbox(ctx context.Context, t *domain.Task, ad port
 			details["batch"] = fmt.Sprint(len(msgs))
 			summary += fmt.Sprintf(" (one of %d in one turn)", len(msgs))
 		}
+		if isPassive(m) {
+			details["mode"] = string(domain.DeliveryPassive)
+			summary += " (FYI)"
+		}
 		o.Events.emit(ctx, domain.EvtAgentMessageReceived, t.ID, agent, summary, details)
 	}
 }
 
-// combine lays several messages out as one delivery, oldest first. The
-// result is never recorded: each message is already in the history.
+// combine lays several messages out as one delivery, oldest first, and the
+// passive ones, which come last (passiveLast), under FYIHeading. The result
+// is never recorded: each message is already in the history.
 func combine(msgs []*domain.Message) *domain.Message {
 	first, last := msgs[0], msgs[len(msgs)-1]
 	env := &domain.Message{
@@ -531,6 +568,7 @@ func combine(msgs []*domain.Message) *domain.Message {
 	var b strings.Builder
 	var knowledge, referenced []string
 	seenKnowledge, seenRef := map[string]bool{}, map[string]bool{}
+	fyi := false
 	for i, m := range msgs {
 		if m.FromAgent != first.FromAgent {
 			env.FromAgent = domain.BroadcastAgentID
@@ -559,6 +597,10 @@ func combine(msgs []*domain.Message) *domain.Message {
 		if m.Metadata[ports.ShortIDsMetadataKey] != "" && m.ShortID != "" {
 			id = m.ShortID
 		}
+		if isPassive(m) && !fyi {
+			fyi = true
+			b.WriteString(ports.FYIHeading + "\n")
+		}
 		fmt.Fprintf(&b, "=== %d of %d · %s from %s · %s · %s ===\n", i+1, len(msgs), what, from,
 			m.Timestamp.Format("15:04:05"), id)
 		if note := strings.TrimSpace(m.Metadata[ports.ThreadMetadataKey]); note != "" {
@@ -579,7 +621,7 @@ func combine(msgs []*domain.Message) *domain.Message {
 					seenKnowledge[v] = true
 					knowledge = append(knowledge, v)
 				}
-			case ports.ShortIDsMetadataKey:
+			case ports.ShortIDsMetadataKey, ports.PassiveMetadataKey:
 				env.Metadata[k] = v
 			case ports.RefsMetadataKey:
 				for line := range strings.SplitSeq(v, "\n") {
@@ -837,8 +879,8 @@ func (o *Orchestrator) saveTurn(ctx context.Context, rec *turnRec, create bool) 
 // turn, and records it. The deliveries are marked sent only once the adapter
 // has taken it: a send that fails leaves them queued. orig is what a retry
 // of this turn sends again: the message a retry retries, without its note;
-// nil when that is d.
-func (o *Orchestrator) sendTurn(ctx context.Context, t *domain.Task, agent domain.AgentID, d, orig *domain.Message, ids []domain.MessageID) error {
+// nil when that is d. passive marks the turn as the quiescence rule's.
+func (o *Orchestrator) sendTurn(ctx context.Context, t *domain.Task, agent domain.AgentID, d, orig *domain.Message, ids []domain.MessageID, passive bool) error {
 	// What is sent names the turn (ports.TurnIDMetadataKey), so the change
 	// set the turn makes names it too. It is a copy: what a retry sends again
 	// is d, and the retry is a turn of its own.
@@ -875,7 +917,7 @@ func (o *Orchestrator) sendTurn(ctx context.Context, t *domain.Task, agent domai
 	ib.tmu.Lock()
 	defer ib.tmu.Unlock()
 	rec := &turnRec{Turn: domain.Turn{ID: domain.NewTurnID(), TaskID: t.ID, AgentID: agent,
-		Messages: append([]domain.MessageID(nil), ids...), StartedAt: time.Now()},
+		Messages: append([]domain.MessageID(nil), ids...), StartedAt: time.Now(), Passive: passive},
 		expectUsage: expectUsage, delivered: orig.Clone()}
 	// Opened before the send, so a turn that ends at once still finds it;
 	// tmu keeps its end waiting until it is recorded and marked sent.

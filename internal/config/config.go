@@ -311,8 +311,8 @@ type Config struct {
 	// pass.
 	Verify VerifyConfig `yaml:"verify"`
 
-	// Communication is how messages are shown to agents: what a prompt
-	// costs, not what an agent may do.
+	// Communication is how and when messages are shown to agents: what a
+	// task costs in prompts and turns, not what an agent may do.
 	Communication CommunicationConfig `yaml:"communication"`
 
 	// Runtime is filled in at start, not configured.
@@ -653,6 +653,7 @@ func (c *Config) Validate() error {
 	errs = append(errs, c.Changes.validate()...)
 	errs = append(errs, c.Sandbox.validate()...)
 	errs = append(errs, c.Verify.validate()...)
+	errs = append(errs, c.Communication.validate()...)
 	return errors.Join(errs...)
 }
 

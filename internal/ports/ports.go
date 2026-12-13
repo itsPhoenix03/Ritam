@@ -112,8 +112,9 @@ type ArtifactRepository interface {
 // well. It is what lets an inbox outlive the run, and the process, that
 // filled it.
 type DeliveryRepository interface {
-	// Enqueue records d as waiting. A message already recorded for that
-	// recipient is ErrAlreadyExists.
+	// Enqueue records d as waiting, with its mode: a mode that is not
+	// passive is stored, and read back, as wake. A message already recorded
+	// for that recipient is ErrAlreadyExists.
 	Enqueue(ctx context.Context, d *domain.Delivery) error
 	// MarkSent records that turn carried ids to recipient.
 	MarkSent(ctx context.Context, task domain.TaskID, recipient domain.AgentID, ids []domain.MessageID, turn domain.TurnID, at time.Time) error
@@ -406,6 +407,26 @@ const ShortIDsMetadataKey = "shortIds"
 // sender referred to (refs=) that the recipient was not sent, one line
 // each, written by the orchestrator.
 const RefsMetadataKey = "referenced"
+
+// PassiveMetadataKey is set on a delivery when messages that ask nothing
+// of their recipient may reach it under FYIHeading: the prompt's rules then
+// say how to read them. Absent, the prompt reads as it did before passive
+// deliveries existed.
+const PassiveMetadataKey = "passive"
+
+// FYIMetadataKey marks a message that asks nothing of its recipient
+// (domain.DeliveryPassive): it rides along with the recipient's next turn,
+// or has one of its own when the task is quiet. The orchestrator sets it on
+// what waits in an inbox, and a message handed over alone with it is shown
+// under FYIHeading. An agent cannot set it: the orchestrator writes or
+// removes it on every message it puts in an inbox.
+const FYIMetadataKey = "fyi"
+
+// FYIHeading heads the messages of a delivery that need no reply, after
+// those that may. It is written as a framing line, so no message can forge
+// it: a line in a message that starts the same way is quoted
+// (QuoteFraming).
+const FYIHeading = "=== FYI (no reply needed unless it changes your work) ==="
 
 // TurnBudgetMetadataKey carries, on a delivery, the most the turn it starts
 // may spend, in dollars ("0.2500"). The orchestrator sets it when the turn

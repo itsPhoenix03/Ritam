@@ -1,8 +1,11 @@
 package storage
 
 import (
+	"database/sql"
 	"errors"
+	"fmt"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -136,5 +139,79 @@ func TestSQLiteKeepsQueuedDeliveriesAcrossARestart(t *testing.T) {
 	defer db.Close()
 	if got := statuses(t, db.Storage(), "T"); got["M1>codex"] != domain.DeliveryQueued {
 		t.Fatalf("a queued delivery must survive a restart: %v", got)
+	}
+}
+
+// TestConformance_ADeliveryKeepsItsMode: a passive delivery reads back
+// passive, through a turn that carried it and back to the queue; anything
+// else, an unset mode included, reads back as wake.
+func TestConformance_ADeliveryKeepsItsMode(t *testing.T) {
+	backends(t, func(t *testing.T, s *ports.Storage) {
+		c := ctx()
+		passive, wake, unset := queuedFor("M1", "codex"), queuedFor("M2", "codex"), queuedFor("M3", "codex")
+		passive.Mode, wake.Mode = domain.DeliveryPassive, domain.DeliveryWake
+		odd := queuedFor("M4", "codex")
+		odd.Mode = "later"
+		for _, d := range []*domain.Delivery{passive, wake, unset, odd} {
+			if err := s.Deliveries.Enqueue(c, d); err != nil {
+				t.Fatal(err)
+			}
+		}
+		modes := func() []domain.DeliveryMode {
+			list, err := s.Deliveries.ListByTask(c, "T")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var out []domain.DeliveryMode
+			for _, d := range list {
+				out = append(out, d.Mode)
+			}
+			return out
+		}
+		want := []domain.DeliveryMode{domain.DeliveryPassive, domain.DeliveryWake, domain.DeliveryWake, domain.DeliveryWake}
+		if got := modes(); !slices.Equal(got, want) {
+			t.Fatalf("modes %v, want %v", got, want)
+		}
+		_ = s.Deliveries.MarkSent(c, "T", "codex", []domain.MessageID{"M1", "M2"}, "TURN-1", time.Now())
+		_ = s.Deliveries.SettleTurn(c, "TURN-1", domain.DeliveryQueued)
+		if got := modes(); !slices.Equal(got, want) {
+			t.Fatalf("after a failed turn, modes %v, want %v", got, want)
+		}
+	})
+}
+
+// beforeDeliveryModes is the schema version before deliveries had a mode.
+const beforeDeliveryModes = 7
+
+// TestSQLiteUpgradesDeliveriesQueuedBeforeModes: a delivery queued before
+// the upgrade wakes its recipient, as every delivery did then.
+func TestSQLiteUpgradesDeliveriesQueuedBeforeModes(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "ritam.db")
+	raw, err := sql.Open("sqlite", "file:"+filepath.ToSlash(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range migrations[:beforeDeliveryModes] {
+		if _, err := raw.Exec(m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := raw.Exec(fmt.Sprintf(`PRAGMA user_version = %d`, beforeDeliveryModes)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`INSERT INTO deliveries(message_id, recipient, task_id, status, turn_id, queued_at, sent_at)
+		VALUES ('M1', 'codex', 'T', 'queued', '', '2026-12-01T10:00:00Z', '')`); err != nil {
+		t.Fatal(err)
+	}
+	_ = raw.Close()
+
+	db, err := OpenSQLite(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	list, err := db.Storage().Deliveries.ListByTask(ctx(), "T")
+	if err != nil || len(list) != 1 || list[0].Mode != domain.DeliveryWake || list[0].Status != domain.DeliveryQueued {
+		t.Fatalf("a delivery queued before the upgrade: %v %+v", err, list)
 	}
 }

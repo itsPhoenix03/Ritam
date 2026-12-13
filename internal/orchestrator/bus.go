@@ -84,6 +84,14 @@ type MessageBus struct {
 	// dropped, and the agent was told to carry on without it.
 	Holds func(ctx context.Context, t *domain.Task, to domain.AgentID) bool
 	Store *ports.Storage
+
+	// Modes optionally decides, for the recipients m waits for in an inbox
+	// (Holds), whether each delivery starts the recipient's turn or waits
+	// for its next one (domain.DeliveryModeFor). The mode is queued with the
+	// delivery and handed to Handoff with the message (ports.FYIMetadataKey).
+	// Without it, or for a recipient it leaves out, a delivery wakes, as
+	// every delivery did before passive ones existed.
+	Modes func(ctx context.Context, t *domain.Task, m *domain.Message, to []domain.AgentID) map[domain.AgentID]domain.DeliveryMode
 }
 
 // NewMessageBus builds a MessageBus.
@@ -129,7 +137,11 @@ func (b *MessageBus) Route(ctx context.Context, t *domain.Task, m *domain.Messag
 
 	b.checkLinks(ctx, t, m)
 	held := b.heldFor(ctx, t, m)
-	if err := b.record(ctx, m, held); err != nil {
+	var modes map[domain.AgentID]domain.DeliveryMode
+	if b.Modes != nil && len(held) > 0 {
+		modes = b.Modes(ctx, t, m, sortedKeys(held))
+	}
+	if err := b.record(ctx, m, held, modes); err != nil {
 		return fmt.Errorf("record message: %w", err)
 	}
 
@@ -146,7 +158,7 @@ func (b *MessageBus) Route(ctx context.Context, t *domain.Task, m *domain.Messag
 			fmt.Sprintf("%s challenged %s", m.FromAgent, m.ToAgent), nil)
 	}
 
-	return b.deliver(ctx, t, m, held)
+	return b.deliver(ctx, t, m, held, modes)
 }
 
 // targets lists who m is for: its recipient, or every other participant of
@@ -184,10 +196,11 @@ func (b *MessageBus) heldFor(ctx context.Context, t *domain.Task, m *domain.Mess
 	return held
 }
 
-// record appends m and queues its deliveries to held in one transaction, so
-// a crash never leaves a recorded message that no inbox will hand over. The
-// events about it are published by the caller, after the commit.
-func (b *MessageBus) record(ctx context.Context, m *domain.Message, held map[domain.AgentID]bool) error {
+// record appends m and queues its deliveries to held, each with its mode,
+// in one transaction, so a crash never leaves a recorded message that no
+// inbox will hand over. The events about it are published by the caller,
+// after the commit.
+func (b *MessageBus) record(ctx context.Context, m *domain.Message, held map[domain.AgentID]bool, modes map[domain.AgentID]domain.DeliveryMode) error {
 	if len(held) == 0 {
 		return b.messages.Append(ctx, m)
 	}
@@ -198,6 +211,7 @@ func (b *MessageBus) record(ctx context.Context, m *domain.Message, held map[dom
 		for _, to := range sortedKeys(held) {
 			if err := s.Deliveries.Enqueue(ctx, &domain.Delivery{
 				MessageID: m.ID, Recipient: to, TaskID: m.TaskID, Status: domain.DeliveryQueued, QueuedAt: m.Timestamp,
+				Mode: modeOf(modes, to),
 			}); err != nil {
 				return err
 			}
@@ -208,6 +222,14 @@ func (b *MessageBus) record(ctx context.Context, m *domain.Message, held map[dom
 		return write(b.Store)
 	}
 	return b.Store.WithTx(ctx, write)
+}
+
+// modeOf is the mode of the delivery to to: what modes decided, or wake.
+func modeOf(modes map[domain.AgentID]domain.DeliveryMode, to domain.AgentID) domain.DeliveryMode {
+	if modes[to] == domain.DeliveryPassive {
+		return domain.DeliveryPassive
+	}
+	return domain.DeliveryWake
 }
 
 func sortedKeys(set map[domain.AgentID]bool) []domain.AgentID {
@@ -221,7 +243,7 @@ func sortedKeys(set map[domain.AgentID]bool) []domain.AgentID {
 
 // deliver hands the message to the recipient's adapter. Messages addressed to
 // the human are not delivered to any runtime: the TUI reads them from history.
-func (b *MessageBus) deliver(ctx context.Context, t *domain.Task, m *domain.Message, held map[domain.AgentID]bool) error {
+func (b *MessageBus) deliver(ctx context.Context, t *domain.Task, m *domain.Message, held map[domain.AgentID]bool, modes map[domain.AgentID]domain.DeliveryMode) error {
 	recordOnly := b.RecordOnly != nil && b.RecordOnly(t, m)
 
 	var firstErr error
@@ -251,6 +273,9 @@ func (b *MessageBus) deliver(ctx context.Context, t *domain.Task, m *domain.Mess
 		if b.Enrich != nil {
 			b.Enrich(ctx, t, delivered)
 		}
+		// Only a delivery queued as passive is marked so; whatever mark a
+		// message came in with is not the orchestrator's.
+		markPassive(delivered, held[to] && modeOf(modes, to) == domain.DeliveryPassive)
 		if held[to] {
 			// Queued for to with the message: an inbox hands it over, now
 			// or in the next run.

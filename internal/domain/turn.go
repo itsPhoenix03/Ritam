@@ -54,7 +54,9 @@ type Turn struct {
 	ContextTokens int64
 	ContextWindow int64
 	// Passive marks a turn started only for messages that asked nothing of
-	// the agent. Every turn wakes its agent for now, so it is never set yet.
+	// the agent: the one the orchestrator starts when the task would
+	// otherwise stand still with passive deliveries waiting. Every other
+	// turn, a retry of that one included, woke its agent.
 	Passive bool
 	// ReplyKind is what the turn's reply amounted to, once it has ended.
 	ReplyKind ReplyKind

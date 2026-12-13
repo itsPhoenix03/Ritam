@@ -96,7 +96,7 @@ type Policy struct {
 var Baseline = Policy{Name: "all switches off"}
 
 // AllOn is every switch on.
-var AllOn = Policy{Name: "all switches on", Communication: orchestrator.Communication{ShortIDs: true}}
+var AllOn = Policy{Name: "all switches on", Communication: orchestrator.Communication{ShortIDs: true, Passive: true}}
 
 // Result is what one replay measured.
 type Result struct {

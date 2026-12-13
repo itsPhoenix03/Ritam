@@ -171,11 +171,14 @@ func goldenInputsWith(ids bool) map[string]goldenInput {
 			&reviewRequest} {
 			m.ShortID = domain.ShortIDFor(i + 1)
 			m.Metadata[ports.ShortIDsMetadataKey] = "on"
+			// Passive deliveries are on by default too, so every prompt
+			// says how to read what comes under FYI.
+			m.Metadata[ports.PassiveMetadataKey] = "on"
 		}
 		delegate.Metadata[ports.RefsMetadataKey] = "Referenced M4 (ANSWER from codex-1, 10:02): " +
 			"The cookie is set in auth/login.go:18 with Path=/ and a one-day expiry."
 	}
-	return map[string]goldenInput{
+	inputs := map[string]goldenInput{
 		"authority_opening":        {false, t, assignment, testDialect, goldenRules("opus-1"), domain.RoleAuthority},
 		"supporting_first_contact": {false, t, delegate, testDialect, "", domain.RoleImplementer},
 		"resumed_turn":             {true, t, resumed, codexDialect, goldenRules("codex-1"), domain.RoleImplementer},
@@ -189,6 +192,38 @@ func goldenInputsWith(ids bool) map[string]goldenInput {
 		// says how to answer one.
 		"review_request": {false, t, reviewRequest, testDialect, "", domain.RoleReviewer},
 	}
+	if ids {
+		// What needs no reply reaches an agent only with passive
+		// deliveries on, so there is no such prompt with every switch off.
+		inputs["combined_turn_fyi"] = goldenInput{true, t, fyiCombined(), codexDialect, goldenRules("codex-1"), domain.RoleImplementer}
+		inputs["single_fyi"] = goldenInput{true, t, fyiSingle(), testDialect, goldenRules("opus-1"), domain.RoleAuthority}
+	}
+	return inputs
+}
+
+// fyiCombined is a combined turn woken by a question, carrying two
+// messages that need no reply under the FYI heading after it, as the
+// orchestrator lays them out.
+func fyiCombined() domain.Message {
+	return domain.Message{FromAgent: "opus-1", ToAgent: "codex-1", Type: domain.MsgInformation,
+		Content: "=== 1 of 3 · QUESTION from opus-1 · 10:06:12 · M15 ===\n" +
+			"Does the regression test cover the admin logout too?\n\n" +
+			ports.FYIHeading + "\n" +
+			"=== 2 of 3 · STATUS_UPDATE from sonnet-1 · 10:05:40 · M14 ===\n" +
+			"Still reading auth/admin.go; nothing found yet.\n\n" +
+			"=== 3 of 3 · INFORMATION from opus-1 · 10:06:01 · M16 ===\n" +
+			"The admin pages share the session cookie.",
+		Metadata: map[string]string{ports.BatchMetadataKey: "3", ports.TeamMetadataKey: goldenBoard,
+			ports.ShortIDsMetadataKey: "on", ports.PassiveMetadataKey: "on"}}
+}
+
+// fyiSingle is a turn the quiescence rule started for one message that
+// needs no reply.
+func fyiSingle() domain.Message {
+	return domain.Message{FromAgent: "sonnet-1", ToAgent: "opus-1", Type: domain.MsgStatusUpdate,
+		Content: "Still reading auth/admin.go; nothing found yet.", ShortID: "M14",
+		Metadata: map[string]string{ports.TeamMetadataKey: goldenBoard, ports.ShortIDsMetadataKey: "on",
+			ports.PassiveMetadataKey: "on", ports.FYIMetadataKey: "true"}}
 }
 
 // TestGoldenPromptsMatchTheirFiles: the situations an agent's prompt is
@@ -205,7 +240,9 @@ func TestGoldenPromptsMatchTheirFiles(t *testing.T) {
 // TestShortIDsOffLeavesThePromptsAsTheyWere: with short ids switched off
 // (communication.shortIds: false) the orchestrator marks no delivery, and
 // each golden prompt is word for word what it was before short ids. The
-// files under testdata/prompts/off are those prompts.
+// files under testdata/prompts/off are those prompts. Passive deliveries
+// are off there too (communication.passive: false), so they are also the
+// prompts as they were before FYI.
 func TestShortIDsOffLeavesThePromptsAsTheyWere(t *testing.T) {
 	for name, in := range goldenInputsWith(false) {
 		t.Run(name, func(t *testing.T) {
@@ -356,16 +393,18 @@ func TestPromptStatsSectionsSumToTotal(t *testing.T) {
 	known := map[string]bool{SectionOpening: true, SectionIdentity: true, SectionTask: true,
 		SectionAddress: true, SectionFraming: true, SectionKnowledge: true, SectionRecap: true,
 		SectionIncoming: true, SectionBoard: true, SectionRules: true, SectionWriteRules: true,
-		SectionReplyFormat: true, SectionTypeGuide: true, SectionExample: true}
+		SectionReplyFormat: true, SectionTypeGuide: true, SectionExample: true, SectionFYI: true}
 	want := map[string][]string{
-		"authority_opening":        {SectionRecap, SectionKnowledge},
-		"supporting_first_contact": {SectionRecap, SectionKnowledge, SectionWriteRules},
-		"resumed_turn":             {SectionRecap, SectionKnowledge},
-		"combined_turn_notice":     {SectionRecap, SectionKnowledge},
-		"rebuilt_session":          {SectionKnowledge, SectionWriteRules},
-		"knowledge_turn":           {SectionRecap},
-		"reviewer_turn":            {SectionRecap, SectionKnowledge, SectionWriteRules},
-		"review_request":           {SectionRecap, SectionKnowledge, SectionWriteRules},
+		"authority_opening":        {SectionRecap, SectionKnowledge, SectionFYI},
+		"supporting_first_contact": {SectionRecap, SectionKnowledge, SectionWriteRules, SectionFYI},
+		"resumed_turn":             {SectionRecap, SectionKnowledge, SectionFYI},
+		"combined_turn_notice":     {SectionRecap, SectionKnowledge, SectionFYI},
+		"rebuilt_session":          {SectionKnowledge, SectionWriteRules, SectionFYI},
+		"knowledge_turn":           {SectionRecap, SectionFYI},
+		"reviewer_turn":            {SectionRecap, SectionKnowledge, SectionWriteRules, SectionFYI},
+		"review_request":           {SectionRecap, SectionKnowledge, SectionWriteRules, SectionFYI},
+		"combined_turn_fyi":        {SectionRecap, SectionKnowledge},
+		"single_fyi":               {SectionRecap, SectionKnowledge},
 	}
 	golden := goldenPrompts()
 	for name, in := range goldenInputs() {

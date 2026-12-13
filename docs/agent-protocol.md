@@ -120,6 +120,23 @@ A valid message is recorded together with a queued delivery for each recipient t
 
 A message to `human` is never delivered to an agent; a message to a dropped agent is recorded and its sender told it was not delivered; a `FINAL_DECISION` that completes the task at once is recorded without waking the recipients.
 
+### Wake and passive deliveries (FYI)
+
+With `communication.passive` on (the default), each delivery is queued as **wake** or **passive** (`domain.DeliveryModeFor`, stored as the delivery's mode). The first rule that matches decides:
+
+1. to an observer: passive (an observer is never woken);
+2. from the human: wake;
+3. a request to the recipient (`RequiresResponse`, or `DELEGATE`, `QUESTION`, `IMPLEMENT`, `REQUEST_CHANGE`), to it or to everyone: wake;
+4. `TASK_ASSIGNMENT`, `DELEGATE`, `IMPLEMENT`, `REQUEST_CHANGE`, `APPROVE`, `REJECT` or `CHALLENGE`, to it or to everyone: wake;
+5. a message the request ledger takes as the answer to a request the recipient asked (by `re=`, or by its matching), whatever its type: wake;
+6. a `REVIEW` to it with verdict `changes` or `reject`: wake;
+7. an orchestrator notice: wake, but for the ones that only inform (`retrying`);
+8. anything else: passive. That is an `INFORMATION`, a `STATUS_UPDATE`, a `PROPOSAL`, a copy of a `FINAL_DECISION`, a broadcast note, an acknowledgement, and every copy of a message addressed to someone else.
+
+A passive delivery does not start a turn. It waits in the inbox and rides along with the recipient's next turn, after what woke it, under the framing line `=== FYI (no reply needed unless it changes your work) ===` (a passive message handed over alone is headed the same way). Every prompt then carries the rule `Messages under FYI are for your information; reply only if they change what you are doing, otherwise reply NO_REPLY.` An agent answers what woke it as usual, and replies about an FYI message only when it changes its work; a turn of nothing but FYI is answered with `NO_REPLY` unless something in it calls for a reply. The heading is a framing line, so one written in a message's text is quoted (`> === FYI ...`) and cannot hide the rest of a message.
+
+No passive delivery is left behind. When the task is quiet (no turn running, about to be retried or still owing output, and no wake delivery waiting for anyone, held or not), the run loop starts one turn for what is passive: the authority's, if anything waits for it, otherwise the agent's whose passive delivery has waited longest. That turn is recorded with `Passive` set; every other turn, a retry of it included, without. A passive delivery older than `communication.maxPassiveAge` (10 minutes) wakes its agent, an observer's excepted, and the idle timer hands over what is passive before it pauses a task. A turn that fails puts its passive deliveries back in the queue as passive. With `communication.passive` off every delivery wakes, as before, and one stored as passive wakes too (`TestDeliveryModeTable`, `TestPassiveRidesAlongWithWake`, `TestQuiescenceFlushesPassiveToAuthority`, `TestPassiveAgesIntoWake`, `TestIdleTimerFlushesPassiveBeforePause`, `TestObserverNeverWoken`, `TestPassiveSwitchOff`).
+
 ## 8. The reply format
 
 Each prompt ends with the reply format. The agent does its work, then writes one final message that starts with a header line, followed by the body; several messages are several header-and-body blocks:

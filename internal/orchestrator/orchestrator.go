@@ -215,8 +215,10 @@ func New(d Deps) *Orchestrator {
 		o.attachRecap(ctx, t, m)
 		o.attachThread(ctx, t, m)
 		o.attachIDs(ctx, t, m)
+		o.attachPassive(m)
 	}
 	o.Bus.Handoff = o.handoff
+	o.Bus.Modes = o.deliveryModes
 	o.Bus.RecordOnly = func(t *domain.Task, m *domain.Message) bool {
 		// A closing note that needs no action is history, not a turn: waking
 		// an agent just to tell it a reply it no longer needs is not coming
@@ -687,6 +689,9 @@ func (o *Orchestrator) RunTask(ctx context.Context, id domain.TaskID) (err error
 
 		case <-deliver.C:
 			o.dispatch(runCtx, id)
+			// What only waits as passive gets a turn once nothing else
+			// will happen without it (passive.go).
+			o.flushPassiveIfQuiet(runCtx, id, false)
 
 		case res := <-checks.results():
 			if done, err := o.applyCheck(runCtx, id, checks, res); err != nil || done {
@@ -716,6 +721,13 @@ func (o *Orchestrator) RunTask(ctx context.Context, id domain.TaskID) (err error
 			// its own policy; the idle timer used to pause such a task
 			// mid-turn as "no agent activity".
 			if cur, err := o.Tasks.Get(runCtx, id); err == nil && o.busy(id, cur) {
+				resetIdle()
+				continue
+			}
+			// Nothing is happening, but what waits as passive has not been
+			// seen: it is handed over first, and the task paused only if
+			// that turn too comes to nothing.
+			if o.flushPassiveIfQuiet(runCtx, id, true) {
 				resetIdle()
 				continue
 			}

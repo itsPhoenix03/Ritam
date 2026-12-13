@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"ritam/internal/domain"
 	"ritam/internal/ports"
@@ -19,6 +20,13 @@ type Communication struct {
 	// the messages a sender referred to (refs=) that it was not sent. An
 	// agent's re=, refs= and change= are read either way.
 	ShortIDs bool
+	// Passive lets a message that asks nothing of its recipient wait for
+	// the recipient's next turn instead of starting one, and shows it there
+	// under FYI (passive.go). Off, every message wakes its recipient.
+	Passive bool
+	// MaxPassiveAge is how long a passive message may wait before it wakes
+	// its recipient anyway; zero is defaultMaxPassiveAge.
+	MaxPassiveAge time.Duration
 }
 
 // Communication reports how messages are shown to agents, as configured.

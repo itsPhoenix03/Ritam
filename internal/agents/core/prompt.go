@@ -66,11 +66,11 @@ const (
 	SectionReplyFormat = "reply_format" // how to write the reply
 	SectionTypeGuide   = "type_guide"   // the types the agent may send
 	SectionExample     = "example"      // a reply the agent could send as it is
+	SectionFYI         = "fyi"          // the messages that need no reply
 
 	// Sections the later prompt changes add; nothing renders them yet.
 	SectionBriefUpdate  = "brief_update"
 	SectionStateRefresh = "state_refresh"
-	SectionFYI          = "fyi"
 )
 
 // promptBuilder writes a prompt and records where each section starts, so
@@ -256,7 +256,7 @@ func briefBuilder(t *domain.Task, m domain.Message, d Dialect, rules string, reg
 	p.section(SectionRecap)
 	WriteRecap(b, m)
 	writeIncoming(p, t, m)
-	writeRuleSection(p, role, authority, d, rules)
+	writeRuleSection(p, role, authority, d, rules, showsFYI(m))
 	writeReplyFormat(p, t, self, role, d, showsIDs(m))
 
 	// Task titles and agent-supplied content are free text; finish sanitizes
@@ -328,7 +328,7 @@ func turnBuilder(t *domain.Task, m domain.Message, d Dialect, rules string, regi
 	p.section(SectionKnowledge)
 	writeKnowledge(b, m)
 	writeIncoming(p, t, m)
-	writeRuleSection(p, role, authority, d, rules)
+	writeRuleSection(p, role, authority, d, rules, showsFYI(m))
 	writeReplyFormat(p, t, self, role, d, showsIDs(m))
 	return p
 }
@@ -405,12 +405,16 @@ func writeKnowledge(b *strings.Builder, m domain.Message) {
 }
 
 // writeRuleSection writes how the agent works with the others, then what it may do
-// to the project: read-only, or the write rules it was granted.
-func writeRuleSection(p *promptBuilder, role domain.AgentRole, authority bool, d Dialect, rules string) {
+// to the project: read-only, or the write rules it was granted. fyi says
+// whether messages may reach the agent under the FYI heading.
+func writeRuleSection(p *promptBuilder, role domain.AgentRole, authority bool, d Dialect, rules string, fyi bool) {
 	b := &p.b
 	p.section(SectionRules)
 	b.WriteString("\nRULES:\n")
 	WriteRoleGuide(b, role, authority, d)
+	if fyi {
+		b.WriteString("- " + FYIRule)
+	}
 	if rules == "" {
 		fmt.Fprintf(b, "- %s\n", d.ReadOnly)
 		// "Supply a patch" was the old advice; nothing ever applied one.

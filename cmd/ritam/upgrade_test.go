@@ -16,8 +16,8 @@ import (
 )
 
 // olderSchema is the schema version an older ritam left: before deliveries
-// (3), turns (4), change sets (5), the turns' prompt figures (6) and the
-// messages' short ids (7).
+// (3), turns (4), change sets (5), the turns' prompt figures (6), the
+// messages' short ids (7) and the deliveries' modes (8).
 const olderSchema = 2
 
 // downgrade makes the database at path look as an older ritam left it.
