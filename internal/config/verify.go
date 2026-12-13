@@ -40,6 +40,11 @@ type VerifyConfig struct {
 	// needs an independent review or the human's: the tests that guard
 	// the work. A project's globs join the global ones.
 	Protect []string `yaml:"protect"`
+	// SummaryBytes caps the condensed summary of a run, the part of its
+	// output the agents and the human are shown, from MinVerifySummaryBytes
+	// to MaxVerifySummaryBytes. A project may only lower it: the summary is
+	// output of the project's code, and goes into the agents' prompts.
+	SummaryBytes int `yaml:"summaryBytes"`
 	// Commands are the verification commands.
 	Commands []VerifyCommand `yaml:"commands"`
 }
@@ -106,6 +111,15 @@ const (
 	maxVerifyName        = 64
 )
 
+// The size of a run's summary: 6 KB holds the failures and the last lines
+// of output; 1 KB still holds the headline and a few lines, and 64 KB is
+// as much as one prompt should carry.
+const (
+	DefaultVerifySummaryBytes = 6 << 10
+	MinVerifySummaryBytes     = 1 << 10
+	MaxVerifySummaryBytes     = 64 << 10
+)
+
 // VerifyApprovalNote is what the human is told an approval of a project's
 // verification command covers.
 const VerifyApprovalNote = "its command line is pinned; the code it runs is the project's, which runs in the sandbox"
@@ -125,7 +139,7 @@ var (
 
 func defaultVerify() VerifyConfig {
 	return VerifyConfig{Enabled: true, Isolation: "auto", Network: "off",
-		Protect: []string{"**/*_test.go", "**/testdata/**"}}
+		Protect: []string{"**/*_test.go", "**/testdata/**"}, SummaryBytes: DefaultVerifySummaryBytes}
 }
 
 // Wait is how long one run may take, the default when unset.
@@ -209,6 +223,9 @@ func (v VerifyConfig) validate() []error {
 		}
 	}
 	globs("verify.protect", v.Protect)
+	if v.SummaryBytes < MinVerifySummaryBytes || v.SummaryBytes > MaxVerifySummaryBytes {
+		bad("verify.summaryBytes must be %d to %d, got %d", MinVerifySummaryBytes, MaxVerifySummaryBytes, v.SummaryBytes)
+	}
 	names := map[string]bool{}
 	for i, c := range v.Commands {
 		where := fmt.Sprintf("verify.commands[%d] (%s)", i, c.Name)
@@ -289,7 +306,8 @@ func insidePath(p string) bool {
 }
 
 // restrictVerify holds back what a project's settings may not decide about
-// verification: turning it off, shells, less isolation or more network.
+// verification: turning it off, shells, less isolation, more network or a
+// larger summary.
 // Its globs to protect join the global ones. The global settings' commands
 // are kept whatever the project's list says (a list in a settings file
 // replaces the one before it). Each of the project's own commands runs only
@@ -317,6 +335,10 @@ func (c *Config) restrictVerify(global *Config, root string, hold func(string)) 
 		v.Network = g.Network
 	}
 	v.Protect = unionStrings(g.Protect, v.Protect)
+	if v.SummaryBytes > g.SummaryBytes {
+		hold("verify.summaryBytes")
+		v.SummaryBytes = g.SummaryBytes
+	}
 
 	commands := slices.Clone(g.Commands)
 	c.Runtime.HeldVerify, c.Runtime.ProjectVerify = nil, nil

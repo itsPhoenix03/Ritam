@@ -484,6 +484,10 @@ verify:
   # independent review or yours: the tests that guard the work. A project's
   # globs join these.
   protect: ["**/*_test.go", "**/testdata/**"]
+  # The most bytes of a run's condensed summary, the part of its output you
+  # and the agents are shown (the full log is kept beside it): 1024 to
+  # 65536. A project's settings may only lower it.
+  summaryBytes: 6144
   commands: []
   # for example:
   #  - name: unit                 # lowercase letters, digits and hyphens

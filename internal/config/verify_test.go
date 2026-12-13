@@ -690,3 +690,70 @@ func TestConfigCheckListsTheVerifySettings(t *testing.T) {
 		t.Errorf("commands, one line each, the project's held: %+v", s)
 	}
 }
+
+// TestVerifySummaryBytes: a summary is capped at 6 KB by default, and
+// ritam.example.yaml shows it; 1 KB to 64 KB are allowed; a project may
+// lower it, not raise it; and config check shows it with where it came
+// from.
+func TestVerifySummaryBytes(t *testing.T) {
+	if got := Default().Verify.SummaryBytes; got != 6144 {
+		t.Errorf("the default is 6 KB: %d", got)
+	}
+	example, err := Load(filepath.Join("..", "..", "ritam.example.yaml"))
+	if err != nil || example.Verify.SummaryBytes != DefaultVerifySummaryBytes {
+		t.Errorf("ritam.example.yaml shows the default: %d %v", example.Verify.SummaryBytes, err)
+	}
+	for _, n := range []int{0, -1, 1023, 65537, 1 << 20} {
+		c := Default()
+		c.Verify.SummaryBytes = n
+		if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "verify.summaryBytes must be 1024 to 65536") {
+			t.Errorf("%d is refused, naming the key: %v", n, err)
+		}
+	}
+	for _, n := range []int{1024, 65536} {
+		c := Default()
+		c.Verify.SummaryBytes = n
+		if err := c.Validate(); err != nil {
+			t.Errorf("%d is allowed: %v", n, err)
+		}
+	}
+
+	cfg, held := loadRestricted(t, "verify: {summaryBytes: 4096}\n", "verify: {summaryBytes: 65536}\n")
+	if cfg.Verify.SummaryBytes != 4096 || !slices.Contains(held, "verify.summaryBytes") {
+		t.Errorf("a project's raise is held back: %d, held %v", cfg.Verify.SummaryBytes, held)
+	}
+	cfg, held = loadRestricted(t, "verify: {summaryBytes: 4096}\n", "verify: {summaryBytes: 2048}\n")
+	if cfg.Verify.SummaryBytes != 2048 || len(held) != 0 {
+		t.Errorf("a project may lower it: %d, held %v", cfg.Verify.SummaryBytes, held)
+	}
+	cfg, held = loadRestricted(t, "verify: {summaryBytes: 4096}\n", "verify: {summaryBytes: 4096}\n")
+	if cfg.Verify.SummaryBytes != 4096 || len(held) != 0 {
+		t.Errorf("the same value is kept: %d, held %v", cfg.Verify.SummaryBytes, held)
+	}
+
+	dir := t.TempDir()
+	global, project := filepath.Join(dir, "global.yaml"), filepath.Join(dir, "project.yaml")
+	if err := os.WriteFile(global, []byte("verify: {summaryBytes: 8192}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(project, []byte("verify: {summaryBytes: 2048}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	g, err := LoadLayers(global)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := LoadLayers(global, project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	held = c.RestrictProject(g, dir)
+	settings, err := Explain(c, []Layer{{"global", global}, {"project", project}}, held, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := slices.IndexFunc(settings, func(s Setting) bool { return s.Key == "verify.summaryBytes" })
+	if i < 0 || settings[i].Value != "2048" || settings[i].Source != "project ("+project+")" {
+		t.Errorf("config check shows the value and its source: %+v", settings)
+	}
+}
