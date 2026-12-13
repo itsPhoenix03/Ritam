@@ -2,7 +2,9 @@ package orchestrator_test
 
 import (
 	"context"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -16,13 +18,26 @@ import (
 // unavailability is recorded. Before, the failure looked like a malformed
 // reply and the agent was asked to "reply again", which fails again.
 func TestASupportingAgentThatCannotRunDropsOut(t *testing.T) {
-	var told []domain.Message
+	// The authority's behaviour runs on the mock agent's goroutine while
+	// the test waits on its own, so what the authority was told is kept
+	// under a lock and read as a copy.
+	var (
+		mu   sync.Mutex
+		told []domain.Message
+	)
+	toldSoFar := func() []domain.Message {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(told)
+	}
 	authority := func(self domain.AgentID, tk *domain.Task, in domain.Message) []domain.Message {
 		switch {
 		case in.Type == domain.MsgTaskAssignment:
 			return []domain.Message{{ToAgent: "codex", Type: domain.MsgDelegate, Content: "Review the ledger."}}
 		case in.Metadata["orchestrator"] == "unavailable":
+			mu.Lock()
 			told = append(told, in)
+			mu.Unlock()
 		}
 		return nil
 	}
@@ -40,10 +55,11 @@ func TestASupportingAgentThatCannotRunDropsOut(t *testing.T) {
 	codex.finish()
 	codex.out <- ports.Outbound{AgentID: "codex", Err: domain.NewFailure(domain.FailureBilling, "codex adapter: exit status 1: insufficient_quota: You exceeded your current quota", nil)}
 	waitFor(t, func() bool { return h.hasEvent(domain.EvtModelUnavailable) })
-	waitFor(t, func() bool { return len(told) == 1 })
+	waitFor(t, func() bool { return len(toldSoFar()) == 1 })
 
-	if !strings.Contains(told[0].Content, "codex cannot work on this task") || !strings.Contains(told[0].Content, "out of credits") {
-		t.Errorf("the authority should be told plainly: %q", told[0].Content)
+	notice := toldSoFar()[0]
+	if !strings.Contains(notice.Content, "codex cannot work on this task") || !strings.Contains(notice.Content, "out of credits") {
+		t.Errorf("the authority should be told plainly: %q", notice.Content)
 	}
 	if got, _ := h.orch.Tasks.Get(context.Background(), task.ID); got.State == domain.TaskPaused || got.State == domain.TaskFailed {
 		t.Errorf("one supporting agent dropping out must not stop the task: %s (%s)", got.State, got.PauseReason)

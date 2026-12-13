@@ -388,9 +388,7 @@ repository or a real project.
     60 runs with one CPU (`-cpu 1`), on the same scale before and after
     S-A3, and failed once in a full run while other builds ran. Its
     follow-up completes without codex's reply to the retried turn,
-    which looks like the first gap above;
-  - `TestASupportingAgentThatCannotRunDropsOut` reads its `told` list
-    without a lock, so a race run can fail on the test itself.
+    which looks like the first gap above.
 - A put-back restores the guard's last-seen version, so another
   ritam's write under an agent's change is lost.
 - In a git worktree `.git` is a file, so the file guard watches nothing
