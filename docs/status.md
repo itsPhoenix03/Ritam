@@ -22,12 +22,12 @@ design. P2 and P3 are not in scope for now.
 
 ## Progress
 
-About 63% of the agreed scope is done by effort. Waves 0 to 2 of the
+About 64% of the agreed scope is done by effort. Waves 0 to 2 of the
 review fixes are done, apart from the steps that need a paid live run
 or a manual check by the owner (below). The design, which is most of
 what remains, has started: S-A1 to S-A4, S-B1 to S-B3, S-B5, M0, M1,
-R-A1 to R-A3, R-B1, R-B2, R-C1 and R-D1 are on `dev`, and the next
-work packages are being built in their own worktrees.
+R-A1 to R-A3, R-B1, R-B2, R-C1, R-C2 and R-D1 are on `dev`, and the
+next work packages are being built in their own worktrees.
 
 | Part | State |
 |---|---|
@@ -36,7 +36,7 @@ work packages are being built in their own worktrees.
 | Wave 2 (P1), lanes A to G | done |
 | Wave 2, lane H (review engine) | done |
 | Wave 2, lane I (TUI) | done; TUI-06 step 2 is P2 and waits on STO-17 |
-| Design, 48 work packages (12 L, 28 M, 7 S) | S-A1 to S-A4, S-B1 to S-B3, S-B5, M0, M1, R-A1 to R-A3, R-B1, R-B2, R-C1 and R-D1 done; R-C2, R-B3 and M2 in progress |
+| Design, 48 work packages (12 L, 28 M, 7 S) | S-A1 to S-A4, S-B1 to S-B3, S-B5, M0, M1, R-A1 to R-A3, R-B1, R-B2, R-C1, R-C2 and R-D1 done; R-B3, M2 and R-C3 in progress |
 
 ## Done: one commit per item, on `dev`
 
@@ -153,6 +153,7 @@ M0 and M1 were written as 5 and 6 and renumbered when merged.
 | 250d3eb | R-A3, R-C1 | Give the change checks the paths the verification relies on |
 | 20c1132 | R-B2 | Give each task a review policy and roles of its own |
 | 72fbec4 | R-D1 | Follow the scripts npm, pnpm, yarn, bun, make and just run |
+| bd213a8 | R-C2 | Run a verification command in the sandbox and condense its output |
 
 ## Still to do in wave 2
 
@@ -333,6 +334,24 @@ on STO-17's incremental reads; P2 is not in the agreed scope.
       3, through a new rule key, `severity_at_level_3`;
     - a review given no access level reads as level 0, files only,
       the strictest.
+21. R-C2 chose these for running a verification command:
+    - `writes: ["."]` and a folder in `.ritam` are refused when the
+      command is run: the run ends as an error and nothing runs;
+    - `network: proxy` is refused until the egress proxy exists, so
+      a command never runs with the network open;
+    - an environment variable whose name looks like a secret is
+      dropped, and one the sandbox points at its own folders
+      (`TEMP`, `HOME`, the caches) keeps the sandbox's value; the
+      run's notes say so;
+    - `lane` and `auto` run in the workspace, as there are no lanes
+      yet;
+    - `preferred` tries a backend that confines writes first, then
+      none, and says so; `required` with no such backend is an
+      error, never a run without one;
+    - a failed run is tried again up to `retries` times (0 to 3),
+      not once; an error, a timeout or a cancel is not;
+    - `verify.summaryBytes` (6144 by default, 1024 to 65536) caps
+      the summary agents are given; a project may only lower it.
 
 ## Live checks the owner runs (paid, `RITAM_LIVE=1`)
 
@@ -539,17 +558,31 @@ repository or a real project.
     compiled once for all tasks and would fire on reads. So CC-SECRET
     finds no planted value, and R-A3 must check added lines through
     the `ports.SecretScanner` seam.
-- Verification commands (R-C1):
+- Verification commands and the runner (R-C1 and R-C2):
   - only `run[0]` is checked for a shell, so a wrapper (`env bash`,
     `busybox sh`, `wsl`, `nice`) is not seen as one;
-  - `writes: ["."]`, the whole root, is allowed. R-C2 decides;
+  - the settings still accept `writes: ["."]`, a folder in `.ritam`
+    and `network: proxy`; only the runner refuses them (decision 21);
   - a project's `allowShell: false` stops ritam loading when the global
     settings hold shell commands;
   - old approvals pile up in the approvals file, as hook approvals do;
-  - R-C2 must take commands only from `verifyControl.command(name)`,
-    which refuses held ones and holds a changed project command again,
-    choose the isolation for `auto`, and run `.bat` and `.cmd`
-    programs properly.
+  - nothing calls the runner yet, and no run is stored or evented;
+  - every `sandbox: required` run on this machine ends as an error,
+    "no sandbox available for verification", until S-B6 verifies a
+    backend, since `sandbox.requireVerified` is on by default;
+  - what a run writes in the workspace is captured as a change set,
+    and `build/verify` is not left out of capture, so R-C3 must not
+    start verification on such a change set;
+  - the JUnit link test is skipped where links cannot be made, as on
+    this machine, and the Linux and macOS code was only vetted;
+  - R-C3 builds the runner with `verify.New`, from
+    `verifyControl.command`, the `verify` settings, the sandbox
+    manager, the change monitor and the artifacts. Nothing converts
+    `config.SandboxLimits` to `sandbox.Limits` yet. R-C3 gives out
+    the VR ids, stores every run `Run` returns, counts `error` and
+    `timeout` as a failed gate, and takes the events' facts from the
+    run's `Reason` and `Notes`. R-C4 has `Cancel(id)` and a summary
+    ready to show.
 - Scripts a call runs (R-D1):
   - the scripts that `install`, `ci`, `version` and `publish` run on
     their own (lifecycle scripts) are not followed, since the design
