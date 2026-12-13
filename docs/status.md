@@ -22,12 +22,12 @@ design. P2 and P3 are not in scope for now.
 
 ## Progress
 
-About 60% of the agreed scope is done by effort. Waves 0 to 2 of the
+About 61% of the agreed scope is done by effort. Waves 0 to 2 of the
 review fixes are done, apart from the steps that need a paid live run
 or a manual check by the owner (below). The design, which is most of
 what remains, has started: S-A1 to S-A4, S-B1 to S-B3, S-B5, M0, M1,
-R-A1, R-A2, R-B1 and R-C1 are on `dev`, and the next work packages are
-being built in their own worktrees.
+R-A1 to R-A3, R-B1 and R-C1 are on `dev`, and the next work packages
+are being built in their own worktrees.
 
 | Part | State |
 |---|---|
@@ -36,7 +36,7 @@ being built in their own worktrees.
 | Wave 2 (P1), lanes A to G | done |
 | Wave 2, lane H (review engine) | done |
 | Wave 2, lane I (TUI) | done; TUI-06 step 2 is P2 and waits on STO-17 |
-| Design, 48 work packages (12 L, 28 M, 7 S) | S-A1 to S-A4, S-B1 to S-B3, S-B5, M0, M1, R-A1, R-A2, R-B1 and R-C1 done; R-D1, R-A3 and R-B2 in progress |
+| Design, 48 work packages (12 L, 28 M, 7 S) | S-A1 to S-A4, S-B1 to S-B3, S-B5, M0, M1, R-A1 to R-A3, R-B1 and R-C1 done; R-D1, R-B2 and R-C2 in progress |
 
 ## Done: one commit per item, on `dev`
 
@@ -149,6 +149,8 @@ M0 and M1 were written as 5 and 6 and renumbered when merged.
 | 01759ae | S-B5 | Finish the sandbox environment and stop agents sending planted secrets |
 | 2fed02a | R-A2 | Add the catalogue of automated checks on a change set |
 | 36341b8 | R-C1 | Configure verification commands and hold a project's until approved |
+| 8e4a5ef | R-A3 | Check every captured change set and act on what the checks find |
+| 250d3eb | R-A3, R-C1 | Give the change checks the paths the verification relies on |
 
 ## Still to do in wave 2
 
@@ -285,6 +287,19 @@ on STO-17's incremental reads; P2 is not in the agreed scope.
       and runs in the sandbox, so pinning it would hold the command
       again after every change. The approval pins the command line;
     - `ksh`, `ash`, `fish`, `csh` and `tcsh` are refused as shells too.
+18. R-A3 chose these for acting on the checks:
+    - a change set whose checks could not run stays `captured`, a
+      `ChangeCheckFailed` event says why, and it is checked again when
+      the task's run next starts. A cancelled run leaves it the same;
+    - change sets found between turns are checked like any other, so a
+      critical finding pauses the task, and only the authority is told.
+      That includes the change set that records the human's own
+      `:revert`, so a revert that touches a protected file can pause
+      the task;
+    - when the author of a change set has left the task, the authority
+      is told in its place;
+    - there is no new switch: `changes.enabled: false` turns the checks
+      off with capture.
 
 ## Live checks the owner runs (paid, `RITAM_LIVE=1`)
 
@@ -430,16 +445,18 @@ repository or a real project.
     exercise capture; its tests drive it directly;
   - if an adapter stops just after a change set is stored, its
     ChangeCaptured event can be lost; the change set itself is kept.
-- Change checks (R-A1 and R-A2):
-  - nothing runs the checks on a captured change set until R-A3, which
-    must run them off the run loop: they take about 1.5 s per MB of
-    added text, mostly regular expressions. R-A3 must also fill
-    `Input.FolderFiles` from the snapshot before the change, or
-    CC-DELETE's file count for a folder is only a lower bound;
-  - CC-PROTECTED is critical for every change set in the shared
-    workspace, the ones found between turns included, which may be the
-    human's own edits. R-A3 decides whether those pause the task;
-  - secrets in binary files are not looked for;
+- Change checks (R-A1 to R-A3):
+  - a harmful finding only tells the author and the authority: nothing
+    waits for it to be waived until R-B4 adds the decision gate and
+    `:waive`. R-B4 must also decide whether `:waive` may waive a
+    critical finding, and what a rejected set becomes once all its
+    findings are waived;
+  - a check still running when the task completes is abandoned, and
+    its change set stays `captured`;
+  - no secret, planted or not, is looked for in binary files, and a
+    planted one is not looked for in files with no kept copy or in file
+    names. After a restart a change set that holds an older planted
+    value is not caught, since the values live in memory only;
   - a match over several lines is not placed on its own line when
     another line of the same piece matches that rule alone;
   - a zero-width joiner (U+200D) inside an emoji is a harmful
@@ -492,9 +509,6 @@ repository or a real project.
   - a project's `allowShell: false` stops ritam loading when the global
     settings hold shell commands;
   - old approvals pile up in the approvals file, as hook approvals do;
-  - the change checks' `Config.VerifyProtect` is not yet filled from
-    `verify.protect`: R-A3 started before R-C1 was on `dev`, so it is
-    wired once R-A3 lands;
   - R-C2 must take commands only from `verifyControl.command(name)`,
     which refuses held ones and holds a changed project command again,
     choose the isolation for `auto`, and run `.bat` and `.cmd`
