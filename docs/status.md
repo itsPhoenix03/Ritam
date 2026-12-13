@@ -22,12 +22,12 @@ design. P2 and P3 are not in scope for now.
 
 ## Progress
 
-About 61% of the agreed scope is done by effort. Waves 0 to 2 of the
+About 62% of the agreed scope is done by effort. Waves 0 to 2 of the
 review fixes are done, apart from the steps that need a paid live run
 or a manual check by the owner (below). The design, which is most of
 what remains, has started: S-A1 to S-A4, S-B1 to S-B3, S-B5, M0, M1,
-R-A1 to R-A3, R-B1 and R-C1 are on `dev`, and the next work packages
-are being built in their own worktrees.
+R-A1 to R-A3, R-B1, R-B2 and R-C1 are on `dev`, and the next work
+packages are being built in their own worktrees.
 
 | Part | State |
 |---|---|
@@ -36,7 +36,7 @@ are being built in their own worktrees.
 | Wave 2 (P1), lanes A to G | done |
 | Wave 2, lane H (review engine) | done |
 | Wave 2, lane I (TUI) | done; TUI-06 step 2 is P2 and waits on STO-17 |
-| Design, 48 work packages (12 L, 28 M, 7 S) | S-A1 to S-A4, S-B1 to S-B3, S-B5, M0, M1, R-A1 to R-A3, R-B1 and R-C1 done; R-D1, R-B2 and R-C2 in progress |
+| Design, 48 work packages (12 L, 28 M, 7 S) | S-A1 to S-A4, S-B1 to S-B3, S-B5, M0, M1, R-A1 to R-A3, R-B1, R-B2 and R-C1 done; R-D1, R-C2 and R-B3 in progress |
 
 ## Done: one commit per item, on `dev`
 
@@ -151,6 +151,7 @@ M0 and M1 were written as 5 and 6 and renumbered when merged.
 | 36341b8 | R-C1 | Configure verification commands and hold a project's until approved |
 | 8e4a5ef | R-A3 | Check every captured change set and act on what the checks find |
 | 250d3eb | R-A3, R-C1 | Give the change checks the paths the verification relies on |
+| 20c1132 | R-B2 | Give each task a review policy and roles of its own |
 
 ## Still to do in wave 2
 
@@ -300,6 +301,23 @@ on STO-17's incremental reads; P2 is not in the agreed scope.
       is told in its place;
     - there is no new switch: `changes.enabled: false` turns the checks
       off with capture.
+19. R-B2 chose these for each task's review policy and roles:
+    - the human may ask for less review on one task (`required=0`),
+      but `allowSelf` stays global-only everywhere;
+    - a project's `reviewers` list and `settle` do not count as
+      loosening: the list says who is asked first, not how many
+      approvals count, and can only name the approved team; `settle` is
+      timing only (0s to 10m);
+    - a reviewer named in the settings that the team lacks is refused
+      when a task is created, not when the settings load, so a held
+      recruit can be approved first;
+    - a task may narrow its authority's role: that agent then changes
+      no files but still decides;
+    - a task role that is unknown, empty or AUTHORITY reads as
+      OBSERVER;
+    - calls refused because a role was narrowed mid-turn count toward
+      the three-refusal rule, which stops the turn and pauses the task;
+    - `scope` is stored but has no setting or command yet.
 
 ## Live checks the owner runs (paid, `RITAM_LIVE=1`)
 
@@ -370,7 +388,9 @@ repository or a real project.
     60 runs with one CPU (`-cpu 1`), on the same scale before and after
     S-A3, and failed once in a full run while other builds ran. Its
     follow-up completes without codex's reply to the retried turn,
-    which looks like the first gap above.
+    which looks like the first gap above;
+  - `TestASupportingAgentThatCannotRunDropsOut` reads its `told` list
+    without a lock, so a race run can fail on the test itself.
 - A put-back restores the guard's last-seen version, so another
   ritam's write under an agent's change is lost.
 - In a git worktree `.git` is a file, so the file guard watches nothing
@@ -463,7 +483,7 @@ repository or a real project.
     CC-UNICODE finding;
   - a script without an extension is known only by its `#!` line;
   - a lowered coverage threshold is found only within one hunk.
-- Roles (R-B1):
+- Roles and review policy (R-B1 and R-B2):
   - each adapter now sets a turn's write mode (tools, permission mode,
     sandbox, write rules, change capture) through `core.TurnWrites`,
     since the access grant alone did not stop a writer's CLI from
@@ -471,15 +491,19 @@ repository or a real project.
   - a reviewer with `allowWrites` still gets the longer write timeout;
   - a mock authority that sends IMPLEMENT to a mock reviewer gets a
     REVIEW back, has no reply to it, and the task stalls;
-  - the TUI's `roleOn` and the inspector read the registered role, not
-    the task's (`domain.RoleOn`), which matters once R-B2 adds roles
-    per task;
   - a QUESTION to an observer is not refused; the observer answers it
     with INFORMATION, which closes the question;
-  - `:recruit` has no `observer` word, and `reviewer writes` stores
-    `AllowWrites`, which no longer has any effect;
+  - `:recruit ... reviewer writes` still stores `AllowWrites`, which
+    has no effect for a reviewer (an existing test expects it);
   - an agent that has a sandbox but may not write can still be listed
-    as a builder (as before R-B1).
+    as a builder (as before R-B1);
+  - a Codex turn whose role is narrowed mid-turn reads through its
+    shell, so its reads are refused too; a tool call already running
+    when the role narrows finishes;
+  - an authority narrowed to reviewer is still briefed as the
+    authority, with read-only tools;
+  - `review.changes.reviewers` and `settle` are stored and checked, but
+    nothing reads them until R-B5.
 - Planted secrets and the sandbox environment (S-B5):
   - nothing calls `sandbox.BuildEnv` or plants the secrets until S-B4
     runs commands in the sandbox. S-B4 must build each command's
