@@ -19,8 +19,9 @@ import (
 // changeChecker runs the automated checks on a stored change set
 // (ports.ChangeChecker), with every input the settings give them: the
 // review's rules, the files the agents are kept from, the human's own
-// protected paths and the review.changes settings. It also searches what
-// the change added for the secrets planted for the running tasks.
+// protected paths, the review.changes settings and the paths the
+// verification relies on (verify.protect). It also searches what the
+// change added for the secrets planted for the running tasks.
 type changeChecker struct {
 	store *ports.Storage
 	// open reads a content the snapshots kept, checked against its hash.
@@ -62,6 +63,9 @@ func newChangeChecker(cfg *config.Config, ws config.Workspace, capture *changeCa
 			MaxFiles:     c.MaxFiles,
 			MaxLines:     c.MaxLines,
 			MaxDeletes:   c.MaxDeletes,
+			// A change to what the verification relies on needs a
+			// reviewer, so the checks must know those paths.
+			VerifyProtect: slices.Clone(cfg.Verify.Protect),
 		},
 		protected: agentProtected(cfg, ws),
 		protect:   slices.Clone(r.Protect),

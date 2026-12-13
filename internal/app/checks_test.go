@@ -23,10 +23,10 @@ import (
 )
 
 // TestTheChangeChecksAreGivenEverySetting: the checker gives the checks the
-// review.changes settings, changes.maxDiffLines, the paths the agents are
-// kept from (as the agents are given them), the human's protected paths and
-// rules, and the machine as the review sees it. With no capture there is no
-// checker, and the orchestrator is given none.
+// review.changes settings, changes.maxDiffLines, verify.protect, the paths
+// the agents are kept from (as the agents are given them), the human's
+// protected paths and rules, and the machine as the review sees it. With no
+// capture there is no checker, and the orchestrator is given none.
 func TestTheChangeChecksAreGivenEverySetting(t *testing.T) {
 	ws := config.Workspace{Root: t.TempDir(), Writable: true}
 	cfg := config.Default()
@@ -35,13 +35,15 @@ func TestTheChangeChecksAreGivenEverySetting(t *testing.T) {
 	cfg.Review.Changes = config.ReviewChangesConfig{Sensitive: []string{"deploy/**"}, Tests: []string{"spec/**"},
 		Weakening: []string{`t\.Skip\(`}, MaxFiles: 7, MaxLines: 77, MaxDeletes: 3}
 	cfg.Review.Rules = config.ReviewRules{Deny: []string{"rm -rf"}, Ask: []string{"git push"}, Protect: []string{"vault/**"}}
+	cfg.Verify.Protect = []string{"testdata/golden/**"}
 	capture := newChangeCapture(cfg, ws, storage.NewInMemory(), nil, logging.NewDiscard())
 	defer capture.close()
 	pot, _ := testPot(t)
 	c := newChangeChecker(cfg, ws, capture, pot)
 
 	want := changecheck.Config{MaxDiffLines: 1234, Sensitive: []string{"deploy/**"}, Tests: []string{"spec/**"},
-		Weakening: []string{`t\.Skip\(`}, MaxFiles: 7, MaxLines: 77, MaxDeletes: 3}
+		Weakening: []string{`t\.Skip\(`}, MaxFiles: 7, MaxLines: 77, MaxDeletes: 3,
+		VerifyProtect: []string{"testdata/golden/**"}}
 	if !reflect.DeepEqual(c.cfg, want) {
 		t.Errorf("config\n got %+v\nwant %+v", c.cfg, want)
 	}
