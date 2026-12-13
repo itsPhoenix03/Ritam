@@ -22,10 +22,10 @@ design. P2 and P3 are not in scope for now.
 
 ## Progress
 
-About 66% of the agreed scope is done by effort. Waves 0 to 2 of the
+About 67% of the agreed scope is done by effort. Waves 0 to 2 of the
 review fixes are done, apart from the steps that need a paid live run
 or a manual check by the owner (below). The design, which is most of
-what remains, has started: S-A1 to S-A4, S-B1 to S-B3, S-B5, M0 to M2,
+what remains, has started: S-A1 to S-A4, S-B1 to S-B3, S-B5, M0 to M2, M5e,
 R-A1 to R-A3, R-B1 to R-B3, R-C1, R-C2 and R-D1 are on `dev`, and the
 next work packages are being built in their own worktrees.
 
@@ -36,7 +36,7 @@ next work packages are being built in their own worktrees.
 | Wave 2 (P1), lanes A to G | done |
 | Wave 2, lane H (review engine) | done |
 | Wave 2, lane I (TUI) | done; TUI-06 step 2 is P2 and waits on STO-17 |
-| Design, 48 work packages (12 L, 28 M, 7 S) | S-A1 to S-A4, S-B1 to S-B3, S-B5, M0 to M2, R-A1 to R-A3, R-B1 to R-B3, R-C1, R-C2 and R-D1 done; R-C3, M5e and M5b in progress |
+| Design, 48 work packages (12 L, 28 M, 7 S) | S-A1 to S-A4, S-B1 to S-B3, S-B5, M0 to M2, M5e, R-A1 to R-A3, R-B1 to R-B3, R-C1, R-C2 and R-D1 done; R-C3 and M5b in progress |
 
 ## Done: one commit per item, on `dev`
 
@@ -157,6 +157,7 @@ Storage migrations are numbered by their place in the list: S-A3 took
 | 8edc880 | R-B3 | Let the orchestrator ask an agent to review a change set |
 | 0b758ab | M2 | Let a message that asks nothing wait for its recipient's next turn |
 | dff3ae6 | M2, R-B3 | Count a review request among the types that wake their recipient |
+| 0a072e7 | M5e | Tell an agent with no memory of its task where the task stands |
 
 ## Still to do in wave 2
 
@@ -399,6 +400,21 @@ on STO-17's incremental reads; P2 is not in the agreed scope.
       kind added later wakes too;
     - a copy to someone it was not addressed to, other than a
       broadcast, is passive.
+24. M5e chose these for recap v2, each the choice that shows an agent
+    less:
+    - a supporting agent sees only the messages it was party to, a
+      decision only through a `FINAL_DECISION` it was party to, and
+      only the change sets it made or was asked to review; change
+      sets made between turns are shown to the authority alone;
+    - the authority sees everything, and superseded decisions are
+      left out;
+    - `communication.recapBytes` is 500 to 100000, and a project may
+      set it and `communication.recap`;
+    - when the recap must be cut, the conversation goes first, then
+      the agent's own messages, the change sets, the decisions, what
+      it waits on, and last what it owes; each of the last two drops
+      its newest entries first;
+    - v2 is the default, as the design's settings say.
 
 ## Live checks the owner runs (paid, `RITAM_LIVE=1`)
 
@@ -649,6 +665,22 @@ repository or a real project.
     `timeout` as a failed gate, and takes the events' facts from the
     run's `Reason` and `Notes`. R-C4 has `Cancel(id)` and a summary
     ready to show.
+- Recap v2 (M5e):
+  - a decision is matched to its `FINAL_DECISION` message by its
+    text;
+  - the recap is built when a message is routed, not when it is
+    handed over, so it can be a little older than the turn;
+  - a combined delivery carries the recap of its first message only;
+  - decisions or change sets that cannot be read are only logged, and
+    that part of the recap is left out;
+  - size, with a session rebuilt at the end of each replay fixture:
+    13,037 bytes in v1 and 10,313 in v2 in all (21% less);
+    long-session 2,173 against 1,134 and 1,176; a short task costs a
+    little more (one-question, sonnet: 555 against 681);
+  - for M6: the rollover can reuse `attachRecapV2`, whose recap
+    starts with `ports.RecapHeading`;
+  - for R-B4: the recap prints whatever state a change set's record
+    holds, so `in-review` needs no change to it.
 - Wake and passive deliveries (M2):
   - acknowledgements are passive, not dropped, until M3;
   - a passive delivery still queued when a task completes is cleared
