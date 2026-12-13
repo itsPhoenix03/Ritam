@@ -22,12 +22,13 @@ design. P2 and P3 are not in scope for now.
 
 ## Progress
 
-About 68% of the agreed scope is done by effort. Waves 0 to 2 of the
+About 69% of the agreed scope is done by effort. Waves 0 to 2 of the
 review fixes are done, apart from the steps that need a paid live run
 or a manual check by the owner (below). The design, which is most of
-what remains, has started: S-A1 to S-A4, S-B1 to S-B3, S-B5, M0 to M2, M5e,
-R-A1 to R-A3, R-B1 to R-B3, R-C1 to R-C3 and R-D1 are on `dev`, and
-the next work packages are being built in their own worktrees.
+what remains, has started: S-A1 to S-A4, S-B1 to S-B3, S-B5, M0 to M2,
+M5b, M5e, R-A1 to R-A3, R-B1 to R-B3, R-C1 to R-C3 and R-D1 are on
+`dev`. No work package is in progress; "Next work packages" below
+says which can start.
 
 | Part | State |
 |---|---|
@@ -36,7 +37,7 @@ the next work packages are being built in their own worktrees.
 | Wave 2 (P1), lanes A to G | done |
 | Wave 2, lane H (review engine) | done |
 | Wave 2, lane I (TUI) | done; TUI-06 step 2 is P2 and waits on STO-17 |
-| Design, 48 work packages (12 L, 28 M, 7 S) | S-A1 to S-A4, S-B1 to S-B3, S-B5, M0 to M2, M5e, R-A1 to R-A3, R-B1 to R-B3, R-C1 to R-C3 and R-D1 done; M5b in progress |
+| Design, 48 work packages (12 L, 28 M, 7 S) | S-A1 to S-A4, S-B1 to S-B3, S-B5, M0 to M2, M5b, M5e, R-A1 to R-A3, R-B1 to R-B3, R-C1 to R-C3 and R-D1 done; none in progress |
 
 ## Done: one commit per item, on `dev`
 
@@ -160,6 +161,20 @@ merged.
 | dff3ae6 | M2, R-B3 | Count a review request among the types that wake their recipient |
 | 0a072e7 | M5e | Tell an agent with no memory of its task where the task stands |
 | 264dceb | R-C3 | Verify each change set and the workspace before a decision |
+| 30895c8 | M5b | Show each agent only what changed on the team board since its last |
+
+## Next work packages
+
+No work package is in progress. By the design's dependencies
+(`design/design/README.md`):
+
+- Can start now: R-B4 (then R-B5, and R-E1 after R-B4), R-C4, M3,
+  M4, M5c, M5d, M7, R-D4, S-C1 (then S-C2 to S-C5, and R-E2 after
+  S-C3 and R-E1), S-D1, S-D2, S-D3 and S-D5.
+- Waiting on a paid probe or an owner decision: S-B4 (P-01 to P-03
+  and decision 10), then S-B6 and R-D2 after it; S-B7 (P-06, P-13,
+  P-14); S-D4 (P-12); R-D3 (P-11); M5a (P-07, P-13), then M6 (also
+  P-08, P-09); M8 (P-11, P-13).
 
 ## Still to do in wave 2
 
@@ -436,6 +451,19 @@ on STO-17's incremental reads; P2 is not in the agreed scope.
       would read as an answer;
     - the flaky caveat is recorded when the decision is taken, even
       when it is then held.
+26. M5b chose these for showing an agent the team board as changes:
+    - a request that only grew older is not a change, or nearly every
+      line would be sent every turn;
+    - the quiescence rule's turns carry the changes and count toward
+      `communication.boardFullEvery` like any delivery;
+    - a malformed reply counts as not seen, so the next board is
+      full;
+    - `boardFullEvery` must be 1 or more, with no upper bound, and a
+      project may set it and `communication.deltaBoard`;
+    - the changes table repeats the column names and keeps every
+      column a shown row changed in, even one the full board drops;
+      the `(unchanged: ...)` summary is shown only when some row
+      changed.
 
 ## Live checks the owner runs (paid, `RITAM_LIVE=1`)
 
@@ -716,6 +744,27 @@ repository or a real project.
     starts with `ports.RecapHeading`;
   - for R-B4: the recap prints whatever state a change set's record
     holds, so `in-review` needs no change to it.
+- Team board as changes (M5b):
+  - there is no session key, since only the adapter knows whether a
+    turn resumes its session: every delivery carries the full board
+    too, a new or rebuilt session is always shown it (`RenderBrief`),
+    and only a resumed turn (`RenderTurn`) shows the changes;
+  - a retry still carries the failed turn's board, which is stale, as
+    before;
+  - an adapter that reports no prompt mode is counted as having been
+    shown the changes;
+  - nothing detects a compaction yet; `boardFullEvery` bounds how long
+    an agent builds on a board it lost that way;
+  - board bytes per turn in the replay, all switches on, before and
+    after: implement-review-decide 559 and 431, long-session 416 and
+    90, one-question 457 and 393, three-agent-deliberation 455 and
+    311 (measured before recap v2 joined the all-on policy);
+  - for M6: call `ib.forgetBoard(agent)` (`board.go`, with `tmu`
+    held) when a compaction is reported, after `turnUsage` settles
+    the turn's board, or the restore overwrites it;
+  - for M5a: the awareness paragraph is still written only with the
+    full board (`WriteTeamStatus`), and `writeIncoming` takes a
+    `resumed` argument.
 - Wake and passive deliveries (M2):
   - acknowledgements are passive, not dropped, until M3;
   - a passive delivery still queued when a task completes is cleared
