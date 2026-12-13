@@ -22,12 +22,12 @@ design. P2 and P3 are not in scope for now.
 
 ## Progress
 
-About 67% of the agreed scope is done by effort. Waves 0 to 2 of the
+About 68% of the agreed scope is done by effort. Waves 0 to 2 of the
 review fixes are done, apart from the steps that need a paid live run
 or a manual check by the owner (below). The design, which is most of
 what remains, has started: S-A1 to S-A4, S-B1 to S-B3, S-B5, M0 to M2, M5e,
-R-A1 to R-A3, R-B1 to R-B3, R-C1, R-C2 and R-D1 are on `dev`, and the
-next work packages are being built in their own worktrees.
+R-A1 to R-A3, R-B1 to R-B3, R-C1 to R-C3 and R-D1 are on `dev`, and
+the next work packages are being built in their own worktrees.
 
 | Part | State |
 |---|---|
@@ -36,7 +36,7 @@ next work packages are being built in their own worktrees.
 | Wave 2 (P1), lanes A to G | done |
 | Wave 2, lane H (review engine) | done |
 | Wave 2, lane I (TUI) | done; TUI-06 step 2 is P2 and waits on STO-17 |
-| Design, 48 work packages (12 L, 28 M, 7 S) | S-A1 to S-A4, S-B1 to S-B3, S-B5, M0 to M2, M5e, R-A1 to R-A3, R-B1 to R-B3, R-C1, R-C2 and R-D1 done; R-C3 and M5b in progress |
+| Design, 48 work packages (12 L, 28 M, 7 S) | S-A1 to S-A4, S-B1 to S-B3, S-B5, M0 to M2, M5e, R-A1 to R-A3, R-B1 to R-B3, R-C1 to R-C3 and R-D1 done; M5b in progress |
 
 ## Done: one commit per item, on `dev`
 
@@ -130,8 +130,9 @@ mutants, all killed after 1fd92e8 added the tests that were missing.
 Each body ends with `Design WP <id> (design/<doc> §x). I1-I17 checked.`
 and a `Verify:` line. The design is in the `design/design/` folder.
 Storage migrations are numbered by their place in the list: S-A3 took
-5, M0 6, M1 7 and M2 8, so the next work package that adds one takes
-9. M0 and M1 were written as 5 and 6 and renumbered when merged.
+5, M0 6, M1 7, M2 8 and R-C3 9, so the next work package that adds
+one takes 10. M0, M1 and R-C3 were written lower and renumbered when
+merged.
 
 | Commit | WP | Title |
 |---|---|---|
@@ -158,6 +159,7 @@ Storage migrations are numbered by their place in the list: S-A3 took
 | 0b758ab | M2 | Let a message that asks nothing wait for its recipient's next turn |
 | dff3ae6 | M2, R-B3 | Count a review request among the types that wake their recipient |
 | 0a072e7 | M5e | Tell an agent with no memory of its task where the task stands |
+| 264dceb | R-C3 | Verify each change set and the workspace before a decision |
 
 ## Still to do in wave 2
 
@@ -415,6 +417,25 @@ on STO-17's incremental reads; P2 is not in the agreed scope.
       it waits on, and last what it owes; each of the last two drops
       its newest entries first;
     - v2 is the default, as the design's settings say.
+25. R-C3 chose these for running verification in a task, all fail
+    closed:
+    - a `before-decision` command runs on the whole workspace
+      whatever its `paths`, and a decision waits for commands that
+      are not required too; only a failed required one holds it for
+      the human, who approves or rejects it;
+    - a project command held for approval stays in force: it runs,
+      is refused with the reason, and fails its gate;
+    - a sandbox that cannot be set up, or a runner that cannot be
+      built, makes every run an error rather than turning
+      verification off. So on this machine every `sandbox: required`
+      run is an error until S-B6, and a decision that a required
+      `before-decision` command applies to is held for the human;
+    - a failed run is told to the change set's author (the authority
+      for changes no agent made) as an `INFORMATION` note of kind
+      `verification-failed`, not a `TEST_RESULT`, which the ledger
+      would read as an answer;
+    - the flaky caveat is recorded when the decision is taken, even
+      when it is then held.
 
 ## Live checks the owner runs (paid, `RITAM_LIVE=1`)
 
@@ -648,23 +669,37 @@ repository or a real project.
   - a project's `allowShell: false` stops ritam loading when the global
     settings hold shell commands;
   - old approvals pile up in the approvals file, as hook approvals do;
-  - nothing calls the runner yet, and no run is stored or evented;
   - every `sandbox: required` run on this machine ends as an error,
     "no sandbox available for verification", until S-B6 verifies a
     backend, since `sandbox.requireVerified` is on by default;
-  - what a run writes in the workspace is captured as a change set,
-    and `build/verify` is not left out of capture, so R-C3 must not
-    start verification on such a change set;
+  - what a run writes in the workspace is captured as ritam's own
+    change set, and `build/verify` is not left out of capture; such a
+    change set starts no verification;
   - the JUnit link test is skipped where links cannot be made, as on
     this machine, and the Linux and macOS code was only vetted;
-  - R-C3 builds the runner with `verify.New`, from
-    `verifyControl.command`, the `verify` settings, the sandbox
-    manager, the change monitor and the artifacts. Nothing converts
-    `config.SandboxLimits` to `sandbox.Limits` yet. R-C3 gives out
-    the VR ids, stores every run `Run` returns, counts `error` and
-    `timeout` as a failed gate, and takes the events' facts from the
-    run's `Reason` and `Notes`. R-C4 has `Cancel(id)` and a summary
-    ready to show.
+  - the workspace a `before-decision` command verifies is keyed by the
+    task's change sets, since the orchestrator cannot read the
+    workspace, so a change ritam does not capture (another task's,
+    the human's) is not seen;
+  - after a newer change set cancels a run, the older set's gate stays
+    pending, and a set whose findings are waived later is verified
+    only at the next run start, and only if it is its author's newest;
+  - an agent's writing turn waits for a running command's writer
+    lock, for at most the command's timeout;
+  - a command that never started (held, no sandbox) is only evented,
+    and no agent is told;
+  - `before-land` and `:verify` are not built, and the TUI shows the
+    new events as any other until R-C4;
+  - for R-B4: `Orchestrator.VerificationGate(ctx, cs)` gives a change
+    set's gate (ritam's own pass, as no command applies to them),
+    `verifyOn` starts what is missing, and `decisionVerification`
+    with `deferForVerification` is the decision's seam. Until R-B4,
+    "every change set gate has passed" reads as no change set gate
+    binding the decision;
+  - for R-C4 and R-E1: runs come from `VerificationRuns.ListByTask`
+    and `domain.LatestVerification`, the runner has `Cancel(id)`,
+    each run a summary ready to show, and a manual `:verify` can
+    call `enqueueVerify`.
 - Recap v2 (M5e):
   - a decision is matched to its `FINAL_DECISION` message by its
     text;
@@ -689,9 +724,10 @@ repository or a real project.
     23);
   - the FYI rule line adds 119 bytes to every turn's prompt until M5a
     moves it into the brief;
-  - the notice kinds `rebase-required`, `gates-passed`,
-    `verification-failed`, `budget` and `limit` do not exist yet;
-    they will wake, as every note but `retrying` does;
+  - the notice kinds `rebase-required`, `budget` and `limit` do not
+    exist yet; they will wake, as every note but `retrying` does, and
+    as R-C3's `gates-passed`, `verification-failed` and
+    `decision-deferred` do;
   - replay turns per fixture, before and after: implement-review-
     decide 7 and 7, long-session 61 and 61, one-question 3 and 3,
     three-agent-deliberation 7 and 5. None ends in an idle pause;
