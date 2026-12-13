@@ -528,3 +528,13 @@ communication:
   # The longest a passive message waits before it wakes its recipient
   # anyway. An observer is never woken by one.
   maxPassiveAge: 10m
+  # What an agent starting or rebuilding its session is told of the task
+  # so far. v2: where the task stands, built from the record: its state,
+  # the decisions, what the agent owes and waits on, its change sets and
+  # their findings, then its latest messages and the latest conversation,
+  # each only what the agent was party to (everything for the authority).
+  # v1: the last 15 messages it was party to, as before.
+  recap: v2
+  # The most bytes a v2 recap may take, 500 to 100000. When it must be
+  # cut, what the agent owes and waits on is kept before the conversation.
+  recapBytes: 2000

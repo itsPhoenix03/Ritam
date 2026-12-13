@@ -345,6 +345,15 @@ const (
 // an agent resuming its own conversation already has the context.
 const RecapMetadataKey = "recap"
 
+// RecapHeading opens the structured recap (communication.recap: v2). The
+// orchestrator writes that recap whole, its heading included, so that its
+// byte budget bounds what the agent is shown; a recap that does not start
+// with the heading is the v1 transcript, which the prompt gives a heading
+// of its own. It names no session: the recap serves an agent contacted
+// for the first time mid-way through a task as much as one whose session
+// was lost.
+const RecapHeading = "RECAP (you have no earlier memory of this task; this is where it stands)"
+
 // ThreadMetadataKey carries, on a request passed along on the human's
 // behalf, which question of the human's it serves -- e.g. `the human asked
 // codex: "how good were the reviews?"`. It is what lets the agent receiving

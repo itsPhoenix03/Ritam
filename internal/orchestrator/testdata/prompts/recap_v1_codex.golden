@@ -1,0 +1,5 @@
+- [R1] opus -> codex DELEGATE: Find where the session cookie is cleared on logout.
+- [R1] codex -> opus ANSWER: Cleared with Path=/api in auth/logout.go:41; it is set with Path=/.
+- [R3] opus -> * FINAL_DECISION: Clear the cookie with Path=/ on every logout, the admin one included.
+- [R4] opus -> codex IMPLEMENT: Clear the cookie with Path=/ in auth/logout.go and admin/logout.go, and add a regression test.
+- [R4] codex -> opus QUESTION: Should the admin handler also clear the CSRF token?

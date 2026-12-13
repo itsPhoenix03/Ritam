@@ -27,6 +27,12 @@ type Communication struct {
 	// MaxPassiveAge is how long a passive message may wait before it wakes
 	// its recipient anyway; zero is defaultMaxPassiveAge.
 	MaxPassiveAge time.Duration
+	// Recap is what an agent with no memory of the task is told of it
+	// (recap.go): RecapV2, where the task stands; anything else, the
+	// transcript of RecapV1. RecapBytes bounds a RecapV2 recap; 0 means
+	// DefaultRecapBytes.
+	Recap      string
+	RecapBytes int
 }
 
 // Communication reports how messages are shown to agents, as configured.

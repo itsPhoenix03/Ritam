@@ -25,19 +25,54 @@ type CommunicationConfig struct {
 	// MaxPassiveAge is the longest a passive message waits before it wakes
 	// its recipient anyway (an observer's excepted: it is never woken).
 	MaxPassiveAge time.Duration `yaml:"maxPassiveAge"`
+	// Recap is what an agent starting or rebuilding its session is told of
+	// the task so far: RecapV2, where the task stands (what the agent owes
+	// and waits on, the decisions, its change sets, then the latest
+	// messages), or RecapV1, the last 15 messages it was party to, as
+	// before.
+	Recap string `yaml:"recap"`
+	// RecapBytes is the most bytes a RecapV2 recap may take. What the agent
+	// owes and waits on is kept before the conversation when it must be
+	// cut.
+	RecapBytes int `yaml:"recapBytes"`
 }
 
 // DefaultMaxPassiveAge is how long a passive message waits at most unless
 // the settings say otherwise.
 const DefaultMaxPassiveAge = 10 * time.Minute
 
+// The recaps communication.recap may choose.
+const (
+	RecapV1 = "v1"
+	RecapV2 = "v2"
+)
+
+// The bounds of communication.recapBytes: below the least, the state of a
+// task no longer fits beside its heading; above the most, the recap would
+// cost more than the conversation it replaces.
+const (
+	MinRecapBytes = 500
+	MaxRecapBytes = 100000
+)
+
 func defaultCommunication() CommunicationConfig {
-	return CommunicationConfig{ShortIDs: true, Passive: true, MaxPassiveAge: DefaultMaxPassiveAge}
+	return CommunicationConfig{ShortIDs: true, Passive: true, MaxPassiveAge: DefaultMaxPassiveAge,
+		Recap: RecapV2, RecapBytes: 2000}
 }
 
 func (c CommunicationConfig) validate() []error {
+	var errs []error
 	if c.MaxPassiveAge <= 0 {
-		return []error{fmt.Errorf("config: communication.maxPassiveAge must be positive, got %s", c.MaxPassiveAge)}
+		errs = append(errs, fmt.Errorf("config: communication.maxPassiveAge must be positive, got %s", c.MaxPassiveAge))
 	}
-	return nil
+	switch c.Recap {
+	case RecapV1, RecapV2:
+	default:
+		errs = append(errs, fmt.Errorf("config: communication.recap must be %s or %s, got %q", RecapV1, RecapV2, c.Recap))
+	}
+	if c.RecapBytes < MinRecapBytes || c.RecapBytes > MaxRecapBytes {
+		errs = append(errs, fmt.Errorf("config: communication.recapBytes must be %d to %d, got %d",
+			MinRecapBytes, MaxRecapBytes, c.RecapBytes))
+	}
+	return errs
 }

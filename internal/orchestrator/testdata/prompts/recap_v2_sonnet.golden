@@ -1,0 +1,11 @@
+RECAP (you have no earlier memory of this task; this is where it stands)
+Task: IMPLEMENTING · authority opus · created 14:02 · messages you were party to: 4
+Decisions: D-002 proposed at 14:09: "Clear the cookie with Path=/ on every logout, the admin one included."
+You owe: M12 REVIEW_REQUEST for CS-2 from orchestrator at 14:14: send a REVIEW with change=CS-2 and a verdict
+Your recent messages: M5 ANSWER "Between us: yes, admin/logout.go:12 has the same bug."
+Changes: CS-2 (codex) checked: F2 CC-DEPS suspicious go.sum, F1 CC-SIZE info auth/logout.go
+Recent conversation (the last 4 of 4 messages):
+  M4 opus → sonnet QUESTION: "Between us: is the admin logout a separate handler?"
+  M5 sonnet → opus ANSWER (above)
+  M7 opus → * FINAL_DECISION (above)
+  M12 orchestrator → sonnet REVIEW_REQUEST (above)

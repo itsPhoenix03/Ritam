@@ -307,8 +307,15 @@ const (
 // messages to or from it and the broadcasts, never the human's brief to the
 // authority or a private exchange between two others. The authority, who is
 // responsible for the whole task, sees everything.
+//
+// With communication.recap: v2 it is where the task stands instead
+// (attachRecapV2); this transcript is the v1 recap, kept as it was.
 func (o *Orchestrator) attachRecap(ctx context.Context, t *domain.Task, m *domain.Message) {
 	if t == nil {
+		return
+	}
+	if o.comm.Recap == RecapV2 {
+		o.attachRecapV2(ctx, t, m)
 		return
 	}
 	history, err := o.storage.Messages.ListByTask(ctx, t.ID)

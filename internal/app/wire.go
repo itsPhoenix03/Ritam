@@ -293,10 +293,9 @@ func Build(cfg *config.Config, log *logging.Logger) (*System, error) {
 		MaxDailyCostUSD:      cfg.Orchestrator.MaxDailyCostUSD,
 		MaxDailyTokens:       cfg.Orchestrator.MaxDailyTokens,
 		RateLimitWait:        cfg.Orchestrator.MaxRateLimitWait,
-		Communication: orchestrator.Communication{ShortIDs: cfg.Communication.ShortIDs,
-			Passive: cfg.Communication.Passive, MaxPassiveAge: cfg.Communication.MaxPassiveAge},
-		Secrets: honey.scanner(),
-		Checker: checker.checker(),
+		Communication:        communication(cfg.Communication),
+		Secrets:              honey.scanner(),
+		Checker:              checker.checker(),
 	})
 	honey.follow(orch)
 
@@ -1035,4 +1034,11 @@ func parseRole(s string) domain.AgentRole {
 	default:
 		return domain.RoleImplementer
 	}
+}
+
+// communication is how the orchestrator shows messages to agents, as the
+// settings say.
+func communication(c config.CommunicationConfig) orchestrator.Communication {
+	return orchestrator.Communication{ShortIDs: c.ShortIDs, Passive: c.Passive, MaxPassiveAge: c.MaxPassiveAge,
+		Recap: c.Recap, RecapBytes: c.RecapBytes}
 }

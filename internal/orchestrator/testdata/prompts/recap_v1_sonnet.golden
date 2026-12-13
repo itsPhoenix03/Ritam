@@ -1,0 +1,4 @@
+- [R2] opus -> sonnet QUESTION: Between us: is the admin logout a separate handler?
+- [R2] sonnet -> opus ANSWER: Between us: yes, admin/logout.go:12 has the same bug.
+- [R3] opus -> * FINAL_DECISION: Clear the cookie with Path=/ on every logout, the admin one included.
+- [R6] orchestrator -> sonnet REVIEW_REQUEST: Review CS-2 by codex (2 files, +14 −3) for TASK-001: Fix the logout cookie bug. Reply with a REVIEW to codex with change=CS-2 and verdict approve, changes or reject.

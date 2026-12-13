@@ -141,6 +141,22 @@ func goldenInputsWith(ids bool) map[string]goldenInput {
 		Metadata: map[string]string{ports.TeamMetadataKey: goldenBoard,
 			RecapKey: "[opus-1 -> sonnet-1 DELEGATE] Find where the session cookie is cleared on logout.\n" +
 				"[sonnet-1 -> opus-1 ANSWER] Cleared with Path=/api in auth/logout.go:41; it is set with Path=/."}}
+	// The same session rebuilt with the structured recap, as the
+	// orchestrator writes it, its heading included.
+	recapIDs := [3]string{"MSG-2", "MSG-3", "MSG-4"}
+	if ids {
+		recapIDs = [3]string{"M2", "M3", "M4"}
+	}
+	rebuiltV2 := rebuilt
+	rebuiltV2.Metadata = map[string]string{ports.TeamMetadataKey: goldenBoard,
+		RecapKey: ports.RecapHeading + "\n" +
+			"Task: IMPLEMENTING · authority opus-1 · created 10:00 · messages you were party to: 3\n" +
+			"You owe: " + recapIDs[2] + " QUESTION from opus-1 at 10:06: \"Is the admin logout covered too?\"\n" +
+			"Your recent messages: " + recapIDs[1] + " ANSWER \"Cleared with Path=/api in auth/logout.go:41; it is set with …\"\n" +
+			"Recent conversation (the last 3 of 3 messages):\n" +
+			"  " + recapIDs[0] + " opus-1 → sonnet-1 DELEGATE: \"Find where the session cookie is cleared on logout.\"\n" +
+			"  " + recapIDs[1] + " sonnet-1 → opus-1 ANSWER (above)\n" +
+			"  " + recapIDs[2] + " opus-1 → sonnet-1 QUESTION (above)"}
 
 	knowledge := domain.Message{FromAgent: "opus-1", ToAgent: "codex-1", Type: domain.MsgImplement,
 		Content: "Clear the cookie with Path=/ in auth/logout.go and add a regression test.",
@@ -168,7 +184,7 @@ func goldenInputsWith(ids bool) map[string]goldenInput {
 
 	if ids {
 		for i, m := range []*domain.Message{&assignment, &delegate, &resumed, &combined, &rebuilt, &knowledge, &review,
-			&reviewRequest} {
+			&reviewRequest, &rebuiltV2} {
 			m.ShortID = domain.ShortIDFor(i + 1)
 			m.Metadata[ports.ShortIDsMetadataKey] = "on"
 			// Passive deliveries are on by default too, so every prompt
@@ -184,6 +200,7 @@ func goldenInputsWith(ids bool) map[string]goldenInput {
 		"resumed_turn":             {true, t, resumed, codexDialect, goldenRules("codex-1"), domain.RoleImplementer},
 		"combined_turn_notice":     {true, t, combined, testDialect, goldenRules("opus-1"), domain.RoleAuthority},
 		"rebuilt_session":          {false, t, rebuilt, testDialect, "", domain.RoleImplementer},
+		"rebuilt_session_v2":       {false, t, rebuiltV2, testDialect, "", domain.RoleImplementer},
 		"knowledge_turn":           {true, t, knowledge, codexDialect, goldenRules("codex-1"), domain.RoleImplementer},
 		// A reviewer is read-only whatever it was granted, so it has no
 		// write rules, and it is offered only what its role may send.
@@ -400,6 +417,7 @@ func TestPromptStatsSectionsSumToTotal(t *testing.T) {
 		"resumed_turn":             {SectionRecap, SectionKnowledge, SectionFYI},
 		"combined_turn_notice":     {SectionRecap, SectionKnowledge, SectionFYI},
 		"rebuilt_session":          {SectionKnowledge, SectionWriteRules, SectionFYI},
+		"rebuilt_session_v2":       {SectionKnowledge, SectionWriteRules, SectionFYI},
 		"knowledge_turn":           {SectionRecap, SectionFYI},
 		"reviewer_turn":            {SectionRecap, SectionKnowledge, SectionWriteRules, SectionFYI},
 		"review_request":           {SectionRecap, SectionKnowledge, SectionWriteRules, SectionFYI},

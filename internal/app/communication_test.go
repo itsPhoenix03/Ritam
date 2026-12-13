@@ -6,6 +6,7 @@ import (
 
 	"ritam/internal/config"
 	"ritam/internal/logging"
+	"ritam/internal/orchestrator"
 )
 
 // TestTheShortIDsSwitchReachesTheOrchestrator: communication.shortIds is
@@ -56,5 +57,33 @@ func TestThePassiveSettingsReachTheOrchestrator(t *testing.T) {
 	}
 	if age := config.Default().Communication.MaxPassiveAge; age != 10*time.Minute {
 		t.Errorf("default wait %s", age)
+	}
+}
+
+// TestTheRecapSettingsReachTheOrchestrator: communication.recap and
+// recapBytes are what the orchestrator recaps a task with: the structured
+// recap within 2000 bytes by default, and what the settings say otherwise.
+func TestTheRecapSettingsReachTheOrchestrator(t *testing.T) {
+	for _, tc := range []struct {
+		recap string
+		bytes int
+	}{{"", 0}, {config.RecapV1, 900}, {config.RecapV2, 5000}} {
+		cfg := config.Default()
+		cfg.Storage.Backend = "memory"
+		cfg.Workspace.Root = t.TempDir()
+		want := orchestrator.Communication{ShortIDs: true, Passive: true,
+			MaxPassiveAge: config.DefaultMaxPassiveAge, Recap: orchestrator.RecapV2, RecapBytes: 2000}
+		if tc.recap != "" {
+			cfg.Communication.Recap, cfg.Communication.RecapBytes = tc.recap, tc.bytes
+			want.Recap, want.RecapBytes = tc.recap, tc.bytes
+		}
+		sys, err := Build(cfg, logging.NewDiscard())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := sys.Orchestrator.Communication(); got != want {
+			t.Errorf("%+v reached the orchestrator as %+v", cfg.Communication, got)
+		}
+		_ = sys.Close()
 	}
 }

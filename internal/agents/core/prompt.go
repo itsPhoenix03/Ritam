@@ -135,11 +135,20 @@ func (p *promptBuilder) finish(mode string) (string, ports.PromptStats) {
 // what came before.
 const RecapKey = ports.RecapMetadataKey
 
-// WriteRecap appends the task transcript to a full opening prompt, if the
-// orchestrator supplied one.
+// WriteRecap appends the orchestrator's recap of the task to a full opening
+// prompt, if it supplied one: the structured recap as it is, the transcript
+// under its heading.
 func WriteRecap(b *strings.Builder, m domain.Message) {
 	r := strings.TrimSpace(m.Metadata[RecapKey])
 	if r == "" {
+		return
+	}
+	// The structured recap comes with its heading, and is shown as the
+	// orchestrator wrote it within its budget.
+	if strings.HasPrefix(r, ports.RecapHeading) {
+		b.WriteString("\n")
+		b.WriteString(r)
+		b.WriteString("\n")
 		return
 	}
 	b.WriteString("\nCONVERSATION SO FAR in this task (you have no earlier memory of it):\n")

@@ -1,0 +1,15 @@
+RECAP (you have no earlier memory of this task; this is where it stands)
+Task: IMPLEMENTING · authority opus · created 14:02 · messages you were party to: 12
+Decisions: D-001 rejected at 14:08: "Clear the cookie on the user logout only." · D-002 proposed at 14:09: "Clear the cookie with Path=/ on every logout, the admin one included."
+You owe: M9 QUESTION from codex at 14:11: "Should the admin handler also clear the CSRF token?"
+You owe: M13 QUESTION from human at 14:15: "Between us: does the fix cover the admin logout too?"
+You wait on: M8 IMPLEMENT to codex at 14:10: "Clear the cookie with Path=/ in auth/logout.go and admin/logout.go, and add a regression test."
+Your recent messages: M6 FINAL_DECISION (above) · M7 FINAL_DECISION (above) · M8 IMPLEMENT (above)
+Changes: CS-1 (codex) reverted; CS-2 (codex) checked: F2 CC-DEPS suspicious go.sum, F1 CC-SIZE info auth/logout.go; CS-3 (between turns) captured, not checked yet
+Recent conversation (the last 6 of 12 messages):
+  M7 opus → * FINAL_DECISION (above)
+  M8 opus → codex IMPLEMENT (above)
+  M9 codex → opus QUESTION (above)
+  M10 orchestrator → opus INFORMATION: "Checkpoint from the orchestrator: send a STATUS_UPDATE."
+  M12 orchestrator → sonnet REVIEW_REQUEST: "Review CS-2 by codex (2 files, +14 −3) for TASK-001: Fix the logout cookie bug. Reply with a REVIEW to codex with change=CS-2 and verdict approve, changes or reject."
+  M13 human → opus QUESTION (above)

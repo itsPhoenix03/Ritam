@@ -9,11 +9,16 @@ import (
 )
 
 // TestCommunicationDefaults: short ids are shown, a message that asks
-// nothing waits for its recipient's next turn for up to ten minutes, and
-// ritam.example.yaml says so.
+// nothing waits for its recipient's next turn for up to ten minutes, the
+// recap is the structured one within 2000 bytes, and ritam.example.yaml
+// says so.
 func TestCommunicationDefaults(t *testing.T) {
-	if c := Default().Communication; !c.ShortIDs || !c.Passive || c.MaxPassiveAge != 10*time.Minute {
+	if c := Default().Communication; !c.ShortIDs || !c.Passive || c.MaxPassiveAge != 10*time.Minute ||
+		c.Recap != RecapV2 || c.RecapBytes != 2000 {
 		t.Errorf("defaults %+v", c)
+	}
+	if err := Default().Validate(); err != nil {
+		t.Errorf("the defaults are valid: %v", err)
 	}
 	example, err := Load(filepath.Join("..", "..", "ritam.example.yaml"))
 	if err != nil {
@@ -25,8 +30,9 @@ func TestCommunicationDefaults(t *testing.T) {
 }
 
 // TestCommunicationInvalidValuesAreRefused: a value that is not a switch,
-// a wait that is not a positive duration, or the key misspelt, stops the
-// start with the key named.
+// a wait that is not a positive duration, a recap that is neither v1 nor
+// v2, a recap budget out of its bounds, or a key misspelt, stops the start
+// with the key named.
 func TestCommunicationInvalidValuesAreRefused(t *testing.T) {
 	for _, tc := range []struct{ yaml, want string }{
 		{"communication: {shortIds: maybe}", "cannot unmarshal"},
@@ -35,6 +41,15 @@ func TestCommunicationInvalidValuesAreRefused(t *testing.T) {
 		{"communication: {maxPassiveAge: 0s}", "communication.maxPassiveAge"},
 		{"communication: {maxPassiveAge: -1m}", "communication.maxPassiveAge"},
 		{"communication: {maxPassiveAge: soon}", "soon"},
+		{"communication: {recap: v3}", `communication.recap must be v1 or v2, got "v3"`},
+		{"communication: {recap: V2}", `communication.recap must be v1 or v2, got "V2"`},
+		{"communication: {recap: ''}", `communication.recap must be v1 or v2, got ""`},
+		{"communication: {recapBytes: 499}", "communication.recapBytes must be 500 to 100000, got 499"},
+		{"communication: {recapBytes: 0}", "communication.recapBytes must be 500 to 100000, got 0"},
+		{"communication: {recapBytes: -2000}", "communication.recapBytes must be 500 to 100000, got -2000"},
+		{"communication: {recapBytes: 100001}", "communication.recapBytes must be 500 to 100000, got 100001"},
+		{"communication: {recapBytes: lots}", "cannot unmarshal"},
+		{"communication: {recapbytes: 900}", "recapbytes"},
 	} {
 		p := filepath.Join(t.TempDir(), "ritam.yaml")
 		if err := os.WriteFile(p, []byte(tc.yaml+"\n"), 0o600); err != nil {
@@ -45,23 +60,39 @@ func TestCommunicationInvalidValuesAreRefused(t *testing.T) {
 			t.Errorf("%s: %v, want an error saying %q", tc.yaml, err, tc.want)
 		}
 	}
+	for _, ok := range []string{"communication: {recap: v1, recapBytes: 500}", "communication: {recap: v2, recapBytes: 100000}"} {
+		p := filepath.Join(t.TempDir(), "ritam.yaml")
+		if err := os.WriteFile(p, []byte(ok+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := LoadLayers(p); err != nil {
+			t.Errorf("%s: %v", ok, err)
+		}
+	}
 }
 
 // TestAProjectMaySetCommunicationEitherWay: the communication settings are
-// not limits. A project turning short ids off where the global settings
-// have them on is kept, as is the other way round, and nothing is held.
+// not limits. A project turning short ids or the structured recap off
+// where the global settings have them on is kept, as is the other way
+// round, and so is a larger or a smaller recap budget; nothing is held.
 // The same goes for passive deliveries and how long one may wait.
 func TestAProjectMaySetCommunicationEitherWay(t *testing.T) {
 	for _, tc := range []struct {
 		global, project string
-		want            bool
+		want            CommunicationConfig
 	}{
-		{"communication: {shortIds: true}\n", "communication: {shortIds: false}\n", false},
-		{"communication: {shortIds: false}\n", "communication: {shortIds: true}\n", true},
+		{"communication: {shortIds: true}\n", "communication: {shortIds: false}\n",
+			CommunicationConfig{ShortIDs: false, Passive: true, MaxPassiveAge: DefaultMaxPassiveAge, Recap: RecapV2, RecapBytes: 2000}},
+		{"communication: {shortIds: false}\n", "communication: {shortIds: true}\n",
+			CommunicationConfig{ShortIDs: true, Passive: true, MaxPassiveAge: DefaultMaxPassiveAge, Recap: RecapV2, RecapBytes: 2000}},
+		{"communication: {recap: v2, recapBytes: 1000}\n", "communication: {recap: v1, recapBytes: 4000}\n",
+			CommunicationConfig{ShortIDs: true, Passive: true, MaxPassiveAge: DefaultMaxPassiveAge, Recap: RecapV1, RecapBytes: 4000}},
+		{"communication: {recap: v1, recapBytes: 4000}\n", "communication: {recap: v2, recapBytes: 1000}\n",
+			CommunicationConfig{ShortIDs: true, Passive: true, MaxPassiveAge: DefaultMaxPassiveAge, Recap: RecapV2, RecapBytes: 1000}},
 	} {
 		cfg, held := restrictChangesFrom(t, tc.global, tc.project)
-		if len(held) != 0 || cfg.Communication.ShortIDs != tc.want {
-			t.Errorf("%s then %s: held %v, shortIds %v", tc.global, tc.project, held, cfg.Communication.ShortIDs)
+		if len(held) != 0 || cfg.Communication != tc.want {
+			t.Errorf("%s then %s: held %v, %+v", tc.global, tc.project, held, cfg.Communication)
 		}
 	}
 	for _, tc := range []struct {
@@ -79,15 +110,15 @@ func TestAProjectMaySetCommunicationEitherWay(t *testing.T) {
 	}
 }
 
-// TestExplainShowsCommunication: config check lists the communication
-// settings with their values and where they came from.
+// TestExplainShowsCommunication: config check lists each communication
+// setting with its value and where it came from.
 func TestExplainShowsCommunication(t *testing.T) {
 	dir := t.TempDir()
 	root := filepath.Join(dir, "project")
 	_ = os.MkdirAll(root, 0o700)
 	global, project := filepath.Join(dir, "global.yaml"), filepath.Join(root, "ritam.yaml")
-	_ = os.WriteFile(global, []byte("communication: {shortIds: true}\n"), 0o600)
-	_ = os.WriteFile(project, []byte("communication: {shortIds: false, passive: false, maxPassiveAge: 5m}\n"), 0o600)
+	_ = os.WriteFile(global, []byte("communication: {shortIds: true, recapBytes: 3000}\n"), 0o600)
+	_ = os.WriteFile(project, []byte("communication: {shortIds: false, passive: false, maxPassiveAge: 5m, recap: v1}\n"), 0o600)
 	g, err := LoadLayers(global)
 	if err != nil {
 		t.Fatal(err)
@@ -101,15 +132,17 @@ func TestExplainShowsCommunication(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]string{
-		"communication.shortIds":      "false",
-		"communication.passive":       "false",
-		"communication.maxPassiveAge": "5m0s",
+	want := map[string][2]string{
+		"communication.shortIds":      {"false", "project (" + project + ")"},
+		"communication.passive":       {"false", "project (" + project + ")"},
+		"communication.maxPassiveAge": {"5m0s", "project (" + project + ")"},
+		"communication.recap":         {"v1", "project (" + project + ")"},
+		"communication.recapBytes":    {"3000", "global (" + global + ")"},
 	}
 	for _, s := range settings {
-		if v, ok := want[s.Key]; ok {
-			if s.Value != v || s.Source != "project ("+project+")" {
-				t.Errorf("%s = %q from %q, want %q from the project", s.Key, s.Value, s.Source, v)
+		if w, ok := want[s.Key]; ok {
+			if s.Value != w[0] || s.Source != w[1] {
+				t.Errorf("%s = %q from %q, want %q from %q", s.Key, s.Value, s.Source, w[0], w[1])
 			}
 			delete(want, s.Key)
 		}
