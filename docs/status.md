@@ -22,13 +22,22 @@ design. P2 and P3 are not in scope for now.
 
 ## Progress
 
-About 69% of the agreed scope is done by effort. Waves 0 to 2 of the
+About 62% of the agreed scope is done by effort. Waves 0 to 2 of the
 review fixes are done, apart from the steps that need a paid live run
 or a manual check by the owner (below). The design, which is most of
 what remains, has started: S-A1 to S-A4, S-B1 to S-B3, S-B5, M0 to M2,
 M5b, M5e, R-A1 to R-A3, R-B1 to R-B3, R-C1 to R-C3 and R-D1 are on
 `dev`. No work package is in progress; "Next work packages" below
 says which can start.
+
+Effort is counted with the plans' own sizes, at the middle of each
+range (XS 2 hours, S 1 day, M 3 days, L 7.5 days): the review fixes in
+scope (G, P0 and P1) come to about 114 days, all done, and the
+design's 52 work packages to about 198, of which about 78 are done. Of
+the 38% left, about 24 points can be built now and about 14 wait on a
+paid probe or an owner decision. Earlier versions of this report added
+about a point per work package and counted 48 of them, which read
+about 7 points high.
 
 | Part | State |
 |---|---|
@@ -37,7 +46,7 @@ says which can start.
 | Wave 2 (P1), lanes A to G | done |
 | Wave 2, lane H (review engine) | done |
 | Wave 2, lane I (TUI) | done; TUI-06 step 2 is P2 and waits on STO-17 |
-| Design, 48 work packages (12 L, 28 M, 7 S) | S-A1 to S-A4, S-B1 to S-B3, S-B5, M0 to M2, M5b, M5e, R-A1 to R-A3, R-B1 to R-B3, R-C1 to R-C3 and R-D1 done; none in progress |
+| Design, 52 work packages (13 L, 31 M, 8 S; M9 is design only) | S-A1 to S-A4, S-B1 to S-B3, S-B5, M0 to M2, M5b, M5e, R-A1 to R-A3, R-B1 to R-B3, R-C1 to R-C3 and R-D1 done; none in progress |
 
 ## Done: one commit per item, on `dev`
 
@@ -168,13 +177,15 @@ merged.
 No work package is in progress. By the design's dependencies
 (`design/design/README.md`):
 
-- Can start now: R-B4 (then R-B5, and R-E1 after R-B4), R-C4, M3,
-  M4, M5c, M5d, M7, R-D4, S-C1 (then S-C2 to S-C5, and R-E2 after
-  S-C3 and R-E1), S-D1, S-D2, S-D3 and S-D5.
-- Waiting on a paid probe or an owner decision: S-B4 (P-01 to P-03
-  and decision 10), then S-B6 and R-D2 after it; S-B7 (P-06, P-13,
-  P-14); S-D4 (P-12); R-D3 (P-11); M5a (P-07, P-13), then M6 (also
-  P-08, P-09); M8 (P-11, P-13).
+- Can start now, about 24% of the scope: R-B4 (then R-B5, and R-E1
+  after R-B4), R-C4, M3, M4, M5c, M5d, M7, R-D4, S-C1 (then S-C2 to
+  S-C5, and R-E2 after S-C3 and R-E1), S-D1, S-D2, S-D3 and S-D5.
+  S-D2 and S-D3 can only be vetted on this machine; their tests need
+  Linux and macOS.
+- Waiting on a paid probe or an owner decision, about 14% of the
+  scope: S-B4 (P-01 to P-03 and decision 10), then S-B6 and R-D2
+  after it; S-B7 (P-06, P-13, P-14); S-D4 (P-12); R-D3 (P-11); M5a
+  (P-07, P-13), then M6 (also P-08, P-09); M8 (P-11, P-13).
 
 ## Still to do in wave 2
 
