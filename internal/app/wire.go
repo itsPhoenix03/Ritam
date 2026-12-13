@@ -1044,5 +1044,5 @@ func parseRole(s string) domain.AgentRole {
 // settings say.
 func communication(c config.CommunicationConfig) orchestrator.Communication {
 	return orchestrator.Communication{ShortIDs: c.ShortIDs, Passive: c.Passive, MaxPassiveAge: c.MaxPassiveAge,
-		Recap: c.Recap, RecapBytes: c.RecapBytes}
+		Recap: c.Recap, RecapBytes: c.RecapBytes, DeltaBoard: c.DeltaBoard, BoardFullEvery: c.BoardFullEvery}
 }

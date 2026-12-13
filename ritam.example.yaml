@@ -538,3 +538,11 @@ communication:
   # The most bytes a v2 recap may take, 500 to 100000. When it must be
   # cut, what the agent owes and waits on is kept before the conversation.
   recapBytes: 2000
+  # Show an agent whose session holds an earlier team board only what
+  # changed on it since (TEAM CHANGES), or one line when nothing did. A new
+  # or rebuilt session, and an agent whose last turn failed, gets the full
+  # board. false sends the full board every turn, as before.
+  deltaBoard: true
+  # Send the full board again after this many deliveries, the full one
+  # included. 1 sends it every time.
+  boardFullEvery: 10

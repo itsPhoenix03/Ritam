@@ -33,6 +33,14 @@ type Communication struct {
 	// DefaultRecapBytes.
 	Recap      string
 	RecapBytes int
+	// DeltaBoard shows an agent whose session holds an earlier team board
+	// only what changed on it since (board.go). Off, every delivery carries
+	// the full board.
+	DeltaBoard bool
+	// BoardFullEvery is how many deliveries may pass, counting the one
+	// with the full board, before the full board is sent again; zero is
+	// defaultBoardFullEvery.
+	BoardFullEvery int
 }
 
 // Communication reports how messages are shown to agents, as configured.

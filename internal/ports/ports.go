@@ -402,6 +402,21 @@ const BatchHumanMetadataKey = "batchHuman"
 // It is for every agent to read; only the authority may act on it.
 const TeamMetadataKey = "team"
 
+// TeamDeltaMetadataKey carries, beside the full board, what changed on it
+// since the board its recipient last read: TeamChangesHeading and the rows
+// and lines that changed, or TeamNoChanges alone. The orchestrator sets it
+// only while it knows which board the agent holds. A prompt that continues
+// the agent's session shows it in place of the full board; a prompt that
+// opens a session, new or rebuilt, holds no earlier board and always shows
+// the full one. Absent, the full board is shown, as before.
+const TeamDeltaMetadataKey = "teamDelta"
+
+// TeamChangesHeading heads a board that shows only what changed.
+const TeamChangesHeading = "TEAM CHANGES since your last turn:"
+
+// TeamNoChanges is the whole board when nothing on it changed.
+const TeamNoChanges = "TEAM: no changes since your last turn."
+
 // ProtocolProblemsMetadataKey carries, on the first message of a reply that
 // was only partly understood, what was wrong with the rest: an unknown type
 // delivered as INFORMATION, a block with no recipient dropped. The

@@ -97,7 +97,7 @@ var Baseline = Policy{Name: "all switches off"}
 
 // AllOn is every switch on.
 var AllOn = Policy{Name: "all switches on", Communication: orchestrator.Communication{ShortIDs: true,
-	Passive: true, Recap: orchestrator.RecapV2}}
+	Passive: true, Recap: orchestrator.RecapV2, DeltaBoard: true}}
 
 // Result is what one replay measured.
 type Result struct {
@@ -494,16 +494,16 @@ func (a *replayAgent) unused() int {
 // boardAge matches the ages the team board gives requests ("2m)").
 var boardAge = regexp.MustCompile(`\b\d+[smh]\)`)
 
-// steadyBoard sets every age on the team board to 0s. The ages depend on
-// how fast the machine replays; a request 10 seconds old on a slow one would
-// add a byte.
+// steadyBoard sets every age on the team board, full or as changes, to 0s.
+// The ages depend on how fast the machine replays; a request 10 seconds old
+// on a slow one would add a byte.
 func steadyBoard(m domain.Message) domain.Message {
-	board := m.Metadata[ports.TeamMetadataKey]
-	if board == "" {
-		return m
-	}
 	cp := m.Clone()
-	cp.Metadata[ports.TeamMetadataKey] = boardAge.ReplaceAllString(board, "0s)")
+	for _, k := range []string{ports.TeamMetadataKey, ports.TeamDeltaMetadataKey} {
+		if board := cp.Metadata[k]; board != "" {
+			cp.Metadata[k] = boardAge.ReplaceAllString(board, "0s)")
+		}
+	}
 	return *cp
 }
 

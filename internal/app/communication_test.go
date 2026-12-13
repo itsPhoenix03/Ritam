@@ -72,7 +72,8 @@ func TestTheRecapSettingsReachTheOrchestrator(t *testing.T) {
 		cfg.Storage.Backend = "memory"
 		cfg.Workspace.Root = t.TempDir()
 		want := orchestrator.Communication{ShortIDs: true, Passive: true,
-			MaxPassiveAge: config.DefaultMaxPassiveAge, Recap: orchestrator.RecapV2, RecapBytes: 2000}
+			MaxPassiveAge: config.DefaultMaxPassiveAge, Recap: orchestrator.RecapV2, RecapBytes: 2000,
+			DeltaBoard: true, BoardFullEvery: config.DefaultBoardFullEvery}
 		if tc.recap != "" {
 			cfg.Communication.Recap, cfg.Communication.RecapBytes = tc.recap, tc.bytes
 			want.Recap, want.RecapBytes = tc.recap, tc.bytes
@@ -85,5 +86,36 @@ func TestTheRecapSettingsReachTheOrchestrator(t *testing.T) {
 			t.Errorf("%+v reached the orchestrator as %+v", cfg.Communication, got)
 		}
 		_ = sys.Close()
+	}
+}
+
+// TestTheBoardSettingsReachTheOrchestrator: communication.deltaBoard and
+// communication.boardFullEvery are how the orchestrator shows the team
+// board, on with a full board every ten deliveries by default and as the
+// settings say otherwise.
+func TestTheBoardSettingsReachTheOrchestrator(t *testing.T) {
+	for _, tc := range []struct {
+		on    bool
+		every int
+	}{
+		{true, config.Default().Communication.BoardFullEvery},
+		{false, 3},
+	} {
+		cfg := config.Default()
+		cfg.Storage.Backend = "memory"
+		cfg.Workspace.Root = t.TempDir()
+		cfg.Communication.DeltaBoard = tc.on
+		cfg.Communication.BoardFullEvery = tc.every
+		sys, err := Build(cfg, logging.NewDiscard())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := sys.Orchestrator.Communication(); got.DeltaBoard != tc.on || got.BoardFullEvery != tc.every {
+			t.Errorf("deltaBoard %v every %d reached the orchestrator as %+v", tc.on, tc.every, got)
+		}
+		_ = sys.Close()
+	}
+	if every := config.Default().Communication.BoardFullEvery; every != 10 {
+		t.Errorf("default full board every %d deliveries", every)
 	}
 }

@@ -264,7 +264,7 @@ func briefBuilder(t *domain.Task, m domain.Message, d Dialect, rules string, reg
 	// so far; the orchestrator's transcript fills that gap.
 	p.section(SectionRecap)
 	WriteRecap(b, m)
-	writeIncoming(p, t, m)
+	writeIncoming(p, t, m, false)
 	writeRuleSection(p, role, authority, d, rules, showsFYI(m))
 	writeReplyFormat(p, t, self, role, d, showsIDs(m))
 
@@ -336,7 +336,7 @@ func turnBuilder(t *domain.Task, m domain.Message, d Dialect, rules string, regi
 
 	p.section(SectionKnowledge)
 	writeKnowledge(b, m)
-	writeIncoming(p, t, m)
+	writeIncoming(p, t, m, true)
 	writeRuleSection(p, role, authority, d, rules, showsFYI(m))
 	writeReplyFormat(p, t, self, role, d, showsIDs(m))
 	return p

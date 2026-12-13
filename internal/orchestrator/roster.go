@@ -22,6 +22,13 @@ var rosterColumns = []string{"id", "model", "role", "files", "commands", "state"
 // column whose value is the same for everyone says nothing about who to ask,
 // and is left out; the id column always stays.
 func (o *Orchestrator) roster(t *domain.Task, self domain.AgentID) string {
+	rows := o.rosterRows(t, self)
+	return rosterTable(rows, rows, nil)
+}
+
+// rosterRows are the roster's cells, one row per participant of t in
+// order, each in rosterColumns' order.
+func (o *Orchestrator) rosterRows(t *domain.Task, self domain.AgentID) [][]string {
 	agents := map[domain.AgentID]domain.Agent{}
 	for _, a := range o.Agents.Statuses() {
 		agents[a.ID] = a
@@ -49,11 +56,23 @@ func (o *Orchestrator) roster(t *domain.Task, self domain.AgentID) string {
 		}
 		rows = append(rows, []string{id, modelOf(a), roleOf(t, a, p), files, commands, o.stateOf(t, p), spentOf(t, p)})
 	}
+	return rows
+}
 
+// rosterTable renders rows under the column names as an aligned table. A
+// column whose value is the same in every row of all, the whole team, is
+// left out unless force names it; the id column always stays. rows are the
+// rows shown: all of them on the full board, those that changed on a board
+// of changes, where force keeps every column a shown row changed in.
+func rosterTable(all, rows [][]string, force map[int]bool) string {
 	keep := []int{0}
 	for c := 1; c < len(rosterColumns); c++ {
-		for _, r := range rows[1:] {
-			if r[c] != rows[0][c] {
+		if force[c] {
+			keep = append(keep, c)
+			continue
+		}
+		for _, r := range all[1:] {
+			if r[c] != all[0][c] {
 				keep = append(keep, c)
 				break
 			}

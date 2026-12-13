@@ -10,11 +10,12 @@ import (
 
 // TestCommunicationDefaults: short ids are shown, a message that asks
 // nothing waits for its recipient's next turn for up to ten minutes, the
-// recap is the structured one within 2000 bytes, and ritam.example.yaml
+// recap is the structured one within 2000 bytes, the team board shows what
+// changed with the full board every ten deliveries, and ritam.example.yaml
 // says so.
 func TestCommunicationDefaults(t *testing.T) {
 	if c := Default().Communication; !c.ShortIDs || !c.Passive || c.MaxPassiveAge != 10*time.Minute ||
-		c.Recap != RecapV2 || c.RecapBytes != 2000 {
+		c.Recap != RecapV2 || c.RecapBytes != 2000 || !c.DeltaBoard || c.BoardFullEvery != 10 {
 		t.Errorf("defaults %+v", c)
 	}
 	if err := Default().Validate(); err != nil {
@@ -50,6 +51,11 @@ func TestCommunicationInvalidValuesAreRefused(t *testing.T) {
 		{"communication: {recapBytes: 100001}", "communication.recapBytes must be 500 to 100000, got 100001"},
 		{"communication: {recapBytes: lots}", "cannot unmarshal"},
 		{"communication: {recapbytes: 900}", "recapbytes"},
+		{"communication: {deltaBoard: maybe}", "cannot unmarshal"},
+		{"communication: {deltaboard: false}", "deltaboard"},
+		{"communication: {boardFullEvery: 0}", "communication.boardFullEvery"},
+		{"communication: {boardFullEvery: -3}", "communication.boardFullEvery"},
+		{"communication: {boardFullEvery: often}", "cannot unmarshal"},
 	} {
 		p := filepath.Join(t.TempDir(), "ritam.yaml")
 		if err := os.WriteFile(p, []byte(tc.yaml+"\n"), 0o600); err != nil {
@@ -82,13 +88,17 @@ func TestAProjectMaySetCommunicationEitherWay(t *testing.T) {
 		want            CommunicationConfig
 	}{
 		{"communication: {shortIds: true}\n", "communication: {shortIds: false}\n",
-			CommunicationConfig{ShortIDs: false, Passive: true, MaxPassiveAge: DefaultMaxPassiveAge, Recap: RecapV2, RecapBytes: 2000}},
+			CommunicationConfig{ShortIDs: false, Passive: true, MaxPassiveAge: DefaultMaxPassiveAge, Recap: RecapV2, RecapBytes: 2000,
+				DeltaBoard: true, BoardFullEvery: DefaultBoardFullEvery}},
 		{"communication: {shortIds: false}\n", "communication: {shortIds: true}\n",
-			CommunicationConfig{ShortIDs: true, Passive: true, MaxPassiveAge: DefaultMaxPassiveAge, Recap: RecapV2, RecapBytes: 2000}},
+			CommunicationConfig{ShortIDs: true, Passive: true, MaxPassiveAge: DefaultMaxPassiveAge, Recap: RecapV2, RecapBytes: 2000,
+				DeltaBoard: true, BoardFullEvery: DefaultBoardFullEvery}},
 		{"communication: {recap: v2, recapBytes: 1000}\n", "communication: {recap: v1, recapBytes: 4000}\n",
-			CommunicationConfig{ShortIDs: true, Passive: true, MaxPassiveAge: DefaultMaxPassiveAge, Recap: RecapV1, RecapBytes: 4000}},
+			CommunicationConfig{ShortIDs: true, Passive: true, MaxPassiveAge: DefaultMaxPassiveAge, Recap: RecapV1, RecapBytes: 4000,
+				DeltaBoard: true, BoardFullEvery: DefaultBoardFullEvery}},
 		{"communication: {recap: v1, recapBytes: 4000}\n", "communication: {recap: v2, recapBytes: 1000}\n",
-			CommunicationConfig{ShortIDs: true, Passive: true, MaxPassiveAge: DefaultMaxPassiveAge, Recap: RecapV2, RecapBytes: 1000}},
+			CommunicationConfig{ShortIDs: true, Passive: true, MaxPassiveAge: DefaultMaxPassiveAge, Recap: RecapV2, RecapBytes: 1000,
+				DeltaBoard: true, BoardFullEvery: DefaultBoardFullEvery}},
 	} {
 		cfg, held := restrictChangesFrom(t, tc.global, tc.project)
 		if len(held) != 0 || cfg.Communication != tc.want {
@@ -108,6 +118,21 @@ func TestAProjectMaySetCommunicationEitherWay(t *testing.T) {
 			t.Errorf("%s then %s: held %v, communication %+v", tc.global, tc.project, held, c)
 		}
 	}
+	// The team board as changes, and how often the full one comes, either
+	// way too.
+	for _, tc := range []struct {
+		global, project string
+		delta           bool
+		every           int
+	}{
+		{"communication: {deltaBoard: true, boardFullEvery: 10}\n", "communication: {deltaBoard: false, boardFullEvery: 50}\n", false, 50},
+		{"communication: {deltaBoard: false, boardFullEvery: 10}\n", "communication: {deltaBoard: true, boardFullEvery: 1}\n", true, 1},
+	} {
+		cfg, held := restrictChangesFrom(t, tc.global, tc.project)
+		if c := cfg.Communication; len(held) != 0 || c.DeltaBoard != tc.delta || c.BoardFullEvery != tc.every {
+			t.Errorf("%s then %s: held %v, communication %+v", tc.global, tc.project, held, c)
+		}
+	}
 }
 
 // TestExplainShowsCommunication: config check lists each communication
@@ -118,7 +143,8 @@ func TestExplainShowsCommunication(t *testing.T) {
 	_ = os.MkdirAll(root, 0o700)
 	global, project := filepath.Join(dir, "global.yaml"), filepath.Join(root, "ritam.yaml")
 	_ = os.WriteFile(global, []byte("communication: {shortIds: true, recapBytes: 3000}\n"), 0o600)
-	_ = os.WriteFile(project, []byte("communication: {shortIds: false, passive: false, maxPassiveAge: 5m, recap: v1}\n"), 0o600)
+	_ = os.WriteFile(project, []byte("communication: {shortIds: false, passive: false, maxPassiveAge: 5m, recap: v1, "+
+		"deltaBoard: false, boardFullEvery: 4}\n"), 0o600)
 	g, err := LoadLayers(global)
 	if err != nil {
 		t.Fatal(err)
@@ -133,11 +159,13 @@ func TestExplainShowsCommunication(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := map[string][2]string{
-		"communication.shortIds":      {"false", "project (" + project + ")"},
-		"communication.passive":       {"false", "project (" + project + ")"},
-		"communication.maxPassiveAge": {"5m0s", "project (" + project + ")"},
-		"communication.recap":         {"v1", "project (" + project + ")"},
-		"communication.recapBytes":    {"3000", "global (" + global + ")"},
+		"communication.shortIds":       {"false", "project (" + project + ")"},
+		"communication.passive":        {"false", "project (" + project + ")"},
+		"communication.maxPassiveAge":  {"5m0s", "project (" + project + ")"},
+		"communication.recap":          {"v1", "project (" + project + ")"},
+		"communication.recapBytes":     {"3000", "global (" + global + ")"},
+		"communication.deltaBoard":     {"false", "project (" + project + ")"},
+		"communication.boardFullEvery": {"4", "project (" + project + ")"},
 	}
 	for _, s := range settings {
 		if w, ok := want[s.Key]; ok {

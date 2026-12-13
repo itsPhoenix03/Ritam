@@ -35,6 +35,17 @@ type CommunicationConfig struct {
 	// owes and waits on is kept before the conversation when it must be
 	// cut.
 	RecapBytes int `yaml:"recapBytes"`
+	// DeltaBoard shows an agent whose session holds an earlier team board
+	// only what changed on it since: the rows and lines that changed,
+	// opened or went away, or one line saying nothing did. A session that
+	// is new or rebuilt, and an agent whose last turn failed, is shown the
+	// full board. Off, every turn carries the full board, as before.
+	DeltaBoard bool `yaml:"deltaBoard"`
+	// BoardFullEvery is how many deliveries may pass, the one with the full
+	// board included, before an agent is shown the full board again. It
+	// bounds how long an agent builds on a board its CLI may have dropped
+	// from a compacted session.
+	BoardFullEvery int `yaml:"boardFullEvery"`
 }
 
 // DefaultMaxPassiveAge is how long a passive message waits at most unless
@@ -55,9 +66,13 @@ const (
 	MaxRecapBytes = 100000
 )
 
+// DefaultBoardFullEvery is how many deliveries may pass between full team
+// boards unless the settings say otherwise.
+const DefaultBoardFullEvery = 10
+
 func defaultCommunication() CommunicationConfig {
 	return CommunicationConfig{ShortIDs: true, Passive: true, MaxPassiveAge: DefaultMaxPassiveAge,
-		Recap: RecapV2, RecapBytes: 2000}
+		Recap: RecapV2, RecapBytes: 2000, DeltaBoard: true, BoardFullEvery: DefaultBoardFullEvery}
 }
 
 func (c CommunicationConfig) validate() []error {
@@ -73,6 +88,10 @@ func (c CommunicationConfig) validate() []error {
 	if c.RecapBytes < MinRecapBytes || c.RecapBytes > MaxRecapBytes {
 		errs = append(errs, fmt.Errorf("config: communication.recapBytes must be %d to %d, got %d",
 			MinRecapBytes, MaxRecapBytes, c.RecapBytes))
+	}
+	if c.BoardFullEvery < 1 {
+		errs = append(errs, fmt.Errorf("config: communication.boardFullEvery must be 1 or more (1 sends the full board every time), got %d",
+			c.BoardFullEvery))
 	}
 	return errs
 }

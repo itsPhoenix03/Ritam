@@ -214,8 +214,66 @@ func goldenInputsWith(ids bool) map[string]goldenInput {
 		// deliveries on, so there is no such prompt with every switch off.
 		inputs["combined_turn_fyi"] = goldenInput{true, t, fyiCombined(), codexDialect, goldenRules("codex-1"), domain.RoleImplementer}
 		inputs["single_fyi"] = goldenInput{true, t, fyiSingle(), testDialect, goldenRules("opus-1"), domain.RoleAuthority}
+		// The team board as what changed since the agent's last one, and as
+		// the one line that says nothing did, in each CLI's dialect. Only a
+		// resumed turn shows them; what the orchestrator attaches with every
+		// switch off is the full board alone.
+		inputs["team_changes_codex"] = goldenInput{true, t, withChanges(resumed, goldenChanges), codexDialect,
+			goldenRules("codex-1"), domain.RoleImplementer}
+		inputs["team_changes_claude"] = goldenInput{true, t, withChanges(review, goldenChanges), testDialect, "",
+			domain.RoleReviewer}
+		inputs["team_no_changes_codex"] = goldenInput{true, t, withChanges(resumed, ports.TeamNoChanges), codexDialect,
+			goldenRules("codex-1"), domain.RoleImplementer}
+		inputs["team_no_changes_claude"] = goldenInput{true, t, withChanges(review, ports.TeamNoChanges), testDialect, "",
+			domain.RoleReviewer}
 	}
 	return inputs
+}
+
+// goldenChanges is the team board as the orchestrator attaches what changed
+// since the agent's last board: opus-1 started working and asked codex-1
+// for something, and sonnet-1 answered what it owed.
+const goldenChanges = ports.TeamChangesHeading + "\n" +
+	"id      model        role       state    spent\n" +
+	"opus-1  claude opus  authority  working  $0.42\n" +
+	"- opus-1: waiting on codex-1 (IMPLEMENT, 2m)\n" +
+	"- codex-1: owes opus-1 a reply (IMPLEMENT, 2m)\n" +
+	"- sonnet-1: no unread messages, waiting on nobody, owes nothing\n" +
+	"(unchanged: sonnet-1 idle, codex-1 idle)"
+
+// withChanges is m carrying changes beside its full board.
+func withChanges(m domain.Message, changes string) domain.Message {
+	cp := m.Clone()
+	cp.Metadata[ports.TeamDeltaMetadataKey] = changes
+	return *cp
+}
+
+// TestTheTeamChangesAreShownOnlyInAResumedSession: a resumed turn shows
+// what changed in place of the full board and the paragraph on reading it;
+// a prompt that opens a session, new or rebuilt, holds no earlier board and
+// shows the full one whatever was attached.
+func TestTheTeamChangesAreShownOnlyInAResumedSession(t *testing.T) {
+	task := goldenTask()
+	m := domain.Message{FromAgent: "opus-1", ToAgent: "codex-1", Type: domain.MsgImplement, Content: "Fix it.",
+		Metadata: map[string]string{ports.TeamMetadataKey: goldenBoard, ports.TeamDeltaMetadataKey: goldenChanges}}
+	turn := RenderTurn(task, m, codexDialect, "", domain.RoleImplementer)
+	if !strings.Contains(turn, "\n"+goldenChanges+"\n") || strings.Contains(turn, "TEAM STATUS") ||
+		strings.Contains(turn, "for your awareness") {
+		t.Errorf("a resumed turn does not show the changes alone:\n%s", turn)
+	}
+	for _, brief := range []string{
+		RenderBrief(task, m, codexDialect, "", domain.RoleImplementer),
+		RenderBrief(task, m, testDialect, goldenRules("codex-1"), domain.RoleImplementer),
+	} {
+		if strings.Contains(brief, ports.TeamChangesHeading) || !strings.Contains(brief, "TEAM STATUS") ||
+			!strings.Contains(brief, goldenBoard) || !strings.Contains(brief, "for your awareness") {
+			t.Errorf("a new session's brief does not show the full board:\n%s", brief)
+		}
+	}
+	delete(m.Metadata, ports.TeamDeltaMetadataKey)
+	if turn := RenderTurn(task, m, codexDialect, "", domain.RoleImplementer); !strings.Contains(turn, goldenBoard) {
+		t.Errorf("without changes attached a resumed turn does not show the full board:\n%s", turn)
+	}
 }
 
 // fyiCombined is a combined turn woken by a question, carrying two
@@ -423,6 +481,10 @@ func TestPromptStatsSectionsSumToTotal(t *testing.T) {
 		"review_request":           {SectionRecap, SectionKnowledge, SectionWriteRules, SectionFYI},
 		"combined_turn_fyi":        {SectionRecap, SectionKnowledge},
 		"single_fyi":               {SectionRecap, SectionKnowledge},
+		"team_changes_codex":       {SectionRecap, SectionKnowledge, SectionFYI},
+		"team_changes_claude":      {SectionRecap, SectionKnowledge, SectionWriteRules, SectionFYI},
+		"team_no_changes_codex":    {SectionRecap, SectionKnowledge, SectionFYI},
+		"team_no_changes_claude":   {SectionRecap, SectionKnowledge, SectionWriteRules, SectionFYI},
 	}
 	golden := goldenPrompts()
 	for name, in := range goldenInputs() {

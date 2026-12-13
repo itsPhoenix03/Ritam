@@ -1,0 +1,8 @@
+id           role        spent
+opus         authority   $0.42
+codex (you)  supporting  -
+sonnet       supporting  -
+- opus: waiting on codex (IMPLEMENT, 0s) · owes human a reply (QUESTION, 0s)
+- codex: owes opus a reply (IMPLEMENT, 0s)
+- sonnet: 1 unread
+- human: waiting on opus (0s)

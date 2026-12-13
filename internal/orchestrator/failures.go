@@ -235,6 +235,10 @@ func (o *Orchestrator) retryTurn(ctx context.Context, t *domain.Task, agent doma
 			m.Metadata = map[string]string{}
 		}
 		m.Metadata["retry"] = fmt.Sprint(attempt)
+		// The failed turn may or may not have reached the agent, so which
+		// board it holds is in doubt: the retry shows the full board, not
+		// the changes since the one the failed turn built on.
+		delete(m.Metadata, ports.TeamDeltaMetadataKey)
 		// A retry is a turn like any other and spends like one, so it takes
 		// its own share of the budget. It used to go out with the failed
 		// turn's allowance and no reservation, on top of whatever its
@@ -257,7 +261,7 @@ func (o *Orchestrator) retryTurn(ctx context.Context, t *domain.Task, agent doma
 		// are sent again with it, not queued again beside it (see settle).
 		// What it retries goes with it without the note, for a retry of the
 		// retry.
-		if err := o.sendTurn(ctx, cur, agent, m, ft.msg, ft.carried, false); err != nil {
+		if err := o.sendTurn(ctx, cur, agent, m, ft.msg, ft.carried, false, nil); err != nil {
 			o.log.Warn("retry turn", "taskId", string(t.ID), "agentId", string(agent), "error", err)
 		}
 	}()

@@ -14,13 +14,15 @@ import (
 // team board read the same whether the agent's session is new or resumed.
 func WriteIncoming(b *strings.Builder, t *domain.Task, m domain.Message) {
 	var p promptBuilder
-	writeIncoming(&p, t, m)
+	writeIncoming(&p, t, m, false)
 	b.WriteString(p.b.String())
 }
 
 // writeIncoming is WriteIncoming, marking its sections: the incoming
 // messages, the framing rule within them, and the team board after them.
-func writeIncoming(p *promptBuilder, t *domain.Task, m domain.Message) {
+// resumed says the prompt continues the agent's session, which holds the
+// boards it read before, so the board may be shown as what changed since.
+func writeIncoming(p *promptBuilder, t *domain.Task, m domain.Message, resumed bool) {
 	b := &p.b
 	p.section(SectionIncoming)
 	if n := m.Metadata[ports.BatchMetadataKey]; n != "" {
@@ -77,7 +79,25 @@ func writeIncoming(p *promptBuilder, t *domain.Task, m domain.Message) {
 		writeReferenced(b, m)
 	}
 	p.section(SectionBoard)
-	WriteTeamStatus(b, t, m)
+	if !resumed || !writeTeamChanges(b, m) {
+		WriteTeamStatus(b, t, m)
+	}
+}
+
+// writeTeamChanges writes the board as what changed since the agent last
+// read one, when the orchestrator attached that, and reports whether it
+// did. It is only for a session that holds the earlier boards: a new or
+// rebuilt one is shown the full board, whatever was attached. The
+// paragraph on how to read the board goes with the full board alone.
+func writeTeamChanges(b *strings.Builder, m domain.Message) bool {
+	changes := strings.TrimSpace(m.Metadata[ports.TeamDeltaMetadataKey])
+	if changes == "" {
+		return false
+	}
+	b.WriteString("\n")
+	b.WriteString(changes)
+	b.WriteString("\n")
+	return true
 }
 
 // fyiStart is where the messages under the FYI heading begin in a combined

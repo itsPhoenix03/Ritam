@@ -74,6 +74,11 @@ type taskInbox struct {
 	open         map[domain.AgentID][]*turnRec
 	last         map[domain.AgentID]*turnRec
 	reportsUsage map[domain.AgentID]bool
+	// boards is the team board each agent is known to hold, and
+	// boardTurn the turn whose board it is reading (board.go); tmu guards
+	// both, as a turn's end decides what was read.
+	boards    map[domain.AgentID]*boardMemory
+	boardTurn map[domain.AgentID]*turnRec
 }
 
 func newTaskInbox() *taskInbox {
@@ -85,6 +90,8 @@ func newTaskInbox() *taskInbox {
 		open:         map[domain.AgentID][]*turnRec{},
 		last:         map[domain.AgentID]*turnRec{},
 		reportsUsage: map[domain.AgentID]bool{},
+		boards:       map[domain.AgentID]*boardMemory{},
+		boardTurn:    map[domain.AgentID]*turnRec{},
 	}
 }
 
@@ -427,7 +434,7 @@ func (o *Orchestrator) flushTurn(ctx context.Context, t *domain.Task, ledger []d
 	delete(ib.heldSince, agent)
 	ib.mu.Unlock()
 
-	board := o.teamBoard(t, ledger, ib, agent)
+	board := o.boardFor(t, ledger, ib, agent)
 	o.deliverInbox(ctx, t, ad, agent, msgs, board, quiet)
 	return true
 }
@@ -494,8 +501,9 @@ func waitsOn(ledger []domain.Request, t *domain.Task, agent domain.AgentID) []do
 // deliverInbox hands msgs to agent: as one combined turn when the adapter
 // reads a prompt and there is more than one, otherwise one by one. Passive
 // ones go last, under FYI. passive says the turn is the quiescence rule's,
-// started for passive deliveries alone (domain.Turn.Passive).
-func (o *Orchestrator) deliverInbox(ctx context.Context, t *domain.Task, ad ports.AgentAdapter, agent domain.AgentID, msgs []*domain.Message, board string, passive bool) {
+// started for passive deliveries alone (domain.Turn.Passive). board is the
+// team board each delivery carries (boardFor).
+func (o *Orchestrator) deliverInbox(ctx context.Context, t *domain.Task, ad ports.AgentAdapter, agent domain.AgentID, msgs []*domain.Message, board sentBoard, passive bool) {
 	msgs = passiveLast(msgs)
 	batch := len(msgs) > 1
 	if bc, ok := ad.(ports.BatchCapable); !ok || !bc.AcceptsBatches() {
@@ -514,11 +522,14 @@ func (o *Orchestrator) deliverInbox(ctx context.Context, t *domain.Task, ad port
 	}
 	ib := o.inbox(t.ID)
 	for i, d := range deliveries {
-		if board != "" {
+		if board.full != "" {
 			if d.Metadata == nil {
 				d.Metadata = map[string]string{}
 			}
-			d.Metadata[ports.TeamMetadataKey] = board
+			d.Metadata[ports.TeamMetadataKey] = board.full
+			if board.changes != "" {
+				d.Metadata[ports.TeamDeltaMetadataKey] = board.changes
+			}
 		}
 		if ib != nil && ib.takeSeen(carries[i]) {
 			// Handed over before in a turn that never finished: the agent
@@ -530,7 +541,7 @@ func (o *Orchestrator) deliverInbox(ctx context.Context, t *domain.Task, ad port
 		o.stampTurnBudget(t.ID, agent, d)
 		// A send that fails leaves the messages queued in the store, for the
 		// next run; they used to be lost with it.
-		if err := o.sendTurn(ctx, t, agent, d, nil, carries[i], passive); err != nil {
+		if err := o.sendTurn(ctx, t, agent, d, nil, carries[i], passive, board.next); err != nil {
 			o.log.Error("deliver message", "taskId", string(t.ID), "agentId", string(agent), "error", err)
 			o.Events.emit(ctx, domain.EvtAgentFailed, t.ID, agent, fmt.Sprintf("delivery to %s failed: %v", agent, err), nil)
 			return
@@ -647,14 +658,19 @@ func combine(msgs []*domain.Message) *domain.Message {
 // roster (who each one is, what it may do, its state and spending), then
 // unread messages and who waits on and owes whom.
 func (o *Orchestrator) teamBoard(t *domain.Task, ledger []domain.Request, ib *taskInbox, self domain.AgentID) string {
+	return o.boardOf(t, ledger, ib, self).text()
+}
+
+// boardLines are the board's lines under the roster: for each participant
+// that has any, its unread messages and who it waits on and owes, then
+// whom the human waits on.
+func boardLines(t *domain.Task, ledger []domain.Request, ib *taskInbox, self domain.AgentID) []boardLine {
 	now := time.Now()
-	var b strings.Builder
-	b.WriteString(o.roster(t, self))
-	b.WriteString("\n")
+	var out []boardLine
 	for _, p := range t.Participants {
-		var parts []string
+		var l boardParts
 		if n := ib.unread(p); n > 0 && p != self {
-			parts = append(parts, fmt.Sprintf("%d unread", n))
+			l.add(func(string) string { return fmt.Sprintf("%d unread", n) }, "")
 		}
 		for _, r := range ledger {
 			q := r.Message
@@ -663,30 +679,33 @@ func (o *Orchestrator) teamBoard(t *domain.Task, ledger []domain.Request, ib *ta
 			}
 			age := shortAge(now.Sub(q.Timestamp))
 			if q.FromAgent == p && q.ToAgent != domain.BroadcastAgentID {
-				parts = append(parts, fmt.Sprintf("waiting on %s (%s, %s)", q.ToAgent, q.Type, age))
+				l.add(func(age string) string { return fmt.Sprintf("waiting on %s (%s, %s)", q.ToAgent, q.Type, age) }, age)
 			}
 			if cs, ok := domain.ReviewRequestOf(q); ok && q.ToAgent == p {
 				// Nobody replies to the orchestrator: what is owed is the
 				// review.
-				parts = append(parts, fmt.Sprintf("owes a review of %s (%s, %s)", cs.Short(), q.Type, age))
+				l.add(func(age string) string { return fmt.Sprintf("owes a review of %s (%s, %s)", cs.Short(), q.Type, age) }, age)
 			} else if q.ToAgent == p {
-				parts = append(parts, fmt.Sprintf("owes %s a reply (%s, %s)", q.FromAgent, q.Type, age))
+				l.add(func(age string) string { return fmt.Sprintf("owes %s a reply (%s, %s)", q.FromAgent, q.Type, age) }, age)
 			}
 		}
-		if len(parts) > 0 {
-			fmt.Fprintf(&b, "- %s: %s\n", p, strings.Join(parts, " · "))
+		if len(l.shown) > 0 {
+			out = append(out, l.line(string(p), " · "))
 		}
 	}
-	var human []string
+	var human boardParts
 	for _, r := range ledger {
 		if r.Open() && r.Message.FromAgent == domain.HumanAgentID {
-			human = append(human, fmt.Sprintf("%s (%s)", r.Message.ToAgent, shortAge(now.Sub(r.Message.Timestamp))))
+			human.add(func(age string) string { return fmt.Sprintf("%s (%s)", r.Message.ToAgent, age) },
+				shortAge(now.Sub(r.Message.Timestamp)))
 		}
 	}
-	if len(human) > 0 {
-		fmt.Fprintf(&b, "- human: waiting on %s\n", strings.Join(human, ", "))
+	if len(human.shown) > 0 {
+		l := human.line(string(domain.HumanAgentID), ", ")
+		l.text, l.plain = "waiting on "+l.text, "waiting on "+l.plain
+		out = append(out, l)
 	}
-	return strings.TrimSpace(b.String())
+	return out
 }
 
 func shortAge(d time.Duration) string {
@@ -783,6 +802,9 @@ type turnRec struct {
 	// again: without a retry's note, so a retry that fails too is sent once
 	// more under one note, not two.
 	delivered *domain.Message
+	// board is what the agent holds of the team board once it has read
+	// this turn's, remembered when the turn is seen to complete (board.go).
+	board *boardMemory
 }
 
 // turnReplied notes that agent's oldest open turn has produced a message,
@@ -880,7 +902,9 @@ func (o *Orchestrator) saveTurn(ctx context.Context, rec *turnRec, create bool) 
 // has taken it: a send that fails leaves them queued. orig is what a retry
 // of this turn sends again: the message a retry retries, without its note;
 // nil when that is d. passive marks the turn as the quiescence rule's.
-func (o *Orchestrator) sendTurn(ctx context.Context, t *domain.Task, agent domain.AgentID, d, orig *domain.Message, ids []domain.MessageID, passive bool) error {
+// board is what the agent holds of the team board once it has read the
+// turn's (boardFor); nil when the turn carries none to remember.
+func (o *Orchestrator) sendTurn(ctx context.Context, t *domain.Task, agent domain.AgentID, d, orig *domain.Message, ids []domain.MessageID, passive bool, board *boardMemory) error {
 	// What is sent names the turn (ports.TurnIDMetadataKey), so the change
 	// set the turn makes names it too. It is a copy: what a retry sends again
 	// is d, and the retry is a turn of its own.
@@ -926,6 +950,9 @@ func (o *Orchestrator) sendTurn(ctx context.Context, t *domain.Task, agent domai
 		ib.open[agent] = ib.open[agent][:len(ib.open[agent])-1]
 		return err
 	}
+	if o.comm.DeltaBoard {
+		ib.handBoard(rec, board)
+	}
 	o.saveTurn(ctx, rec, true)
 	if o.durable() && len(ids) > 0 {
 		if err := o.storage.Deliveries.MarkSent(ctx, t.ID, agent, ids, rec.ID, rec.StartedAt); err != nil {
@@ -944,6 +971,7 @@ func (o *Orchestrator) endTurn(ctx context.Context, ib *taskInbox, rec *turnRec,
 	ib.last[rec.AgentID] = rec
 	o.saveTurn(ctx, rec, false)
 	o.settle(ctx, rec)
+	ib.settleBoard(rec)
 }
 
 // settle moves what rec carried on by how it ended: acknowledged when it
@@ -1020,6 +1048,7 @@ func (o *Orchestrator) turnUsage(ctx context.Context, id domain.TaskID, agent do
 		last.pending = false
 		addTurnUsage(last, u)
 		o.saveTurn(ctx, last, false)
+		ib.settleBoard(last)
 		took = last
 	default:
 		now := time.Now()
@@ -1130,6 +1159,7 @@ func (o *Orchestrator) turnFailure(ctx context.Context, id domain.TaskID, agent 
 		last.Outcome, last.FailureKind = outcome, kind
 		o.saveTurn(ctx, last, false)
 		o.settle(ctx, last)
+		ib.settleBoard(last)
 		return last.failed()
 	}
 	if rec := ib.popOpen(agent); rec != nil {
