@@ -128,3 +128,59 @@ func plural(n int, what string) string {
 	}
 	return fmt.Sprintf("%d %ss", n, what)
 }
+
+// VerificationGate is the verification gate's result for one target, a
+// change set or ("" ) the workspace as it stands, at hash, its current
+// hash. required are the names of the required commands whose when and
+// paths apply to it, and runs are the task's runs in the order they were
+// stored. The gate passes only when the latest run of every one of them on
+// hash passed; it fails when any such latest run failed, ended in an error
+// or timed out; it is pending otherwise. A run on an older hash counts for
+// nothing, so a target that changed waits for its commands again. With no
+// required command, there is nothing to wait for, and it passes.
+func VerificationGate(target ChangeSetID, hash string, required []string, runs []*VerificationRun) GateResult {
+	what := string(target)
+	g := GateResult{Kind: GateVerification}
+	if target == "" {
+		what = "the workspace"
+	} else {
+		g.Refs = []string{string(target)}
+	}
+	var passed, failed, waiting []string
+	seen := map[string]bool{}
+	for _, name := range required {
+		if seen[name] {
+			continue
+		}
+		seen[name] = true
+		r := LatestVerification(runs, target, hash, name)
+		switch {
+		case r == nil:
+			waiting = append(waiting, name)
+		case r.Status == VerificationPassed:
+			passed = append(passed, fmt.Sprintf("%s (%s)", name, r.ID))
+			g.Refs = append(g.Refs, string(r.ID))
+		case r.Status.Fails():
+			failed = append(failed, fmt.Sprintf("%s %s (%s)", name, r.Status, r.ID))
+			g.Refs = append(g.Refs, string(r.ID))
+		default:
+			waiting = append(waiting, name)
+			g.Refs = append(g.Refs, string(r.ID))
+		}
+	}
+	switch {
+	case len(failed) > 0:
+		g.Status = GateFailed
+		g.Reason = fmt.Sprintf("verification of %s did not pass: %s", what, strings.Join(failed, ", "))
+	case len(waiting) > 0:
+		g.Status = GatePending
+		g.Reason = fmt.Sprintf("%s waits for verification: %s", what, strings.Join(waiting, ", "))
+	case len(passed) == 0:
+		g.Status = GatePassed
+		g.Reason = fmt.Sprintf("no required verification command applies to %s", what)
+	default:
+		g.Status = GatePassed
+		g.Reason = fmt.Sprintf("%s passed verification: %s", what, strings.Join(passed, ", "))
+	}
+	return g
+}

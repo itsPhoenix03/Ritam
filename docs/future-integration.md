@@ -69,7 +69,7 @@ Since then, the adapters and the orchestrator have been changed substantially (t
 
 ## 6. Not built
 
-- **A verification gate**: nothing runs the project's tests or build before a decision is accepted. The commands can be configured (`verify:`), checked and, for a project's, approved on this machine, no more.
+- **Change-set gates that bind**: the verification commands run on each change set and before a decision, and a required one that fails holds the decision for the human, but a change set's own gates (checks, verification, reviews) hold neither a decision nor a landing, and `before-land` waits for lanes.
 - **An enforced independent reviewer**: role labels are not enforced; any participant's `REVIEW` is advice to the authority.
 - **Review of file edits before they land**, and **per-turn capture of what changed** (a `Turn` holds message ids and usage, no diff).
 - **A task board with dependencies** between tasks.

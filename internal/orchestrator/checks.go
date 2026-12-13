@@ -185,7 +185,12 @@ func (o *Orchestrator) applyCheck(ctx context.Context, id domain.TaskID, rc *run
 	if cs == nil {
 		return false, nil
 	}
-	return o.actOnCheck(ctx, id, cs)
+	done, err := o.actOnCheck(ctx, id, cs)
+	if err == nil && !done {
+		// A change set that passed its checks is verified next.
+		o.verifyChange(ctx, id, cs)
+	}
+	return done, err
 }
 
 // checkFailed reports checks that could not be run or recorded. The change

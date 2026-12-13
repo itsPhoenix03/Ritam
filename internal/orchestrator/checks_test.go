@@ -71,6 +71,8 @@ type checkOpts struct {
 	decideWhen func(e domain.Event) bool
 	store      *ports.Storage
 	idle       time.Duration
+	// deps, when set, adds to the orchestrator's dependencies.
+	deps func(d *orchestrator.Deps)
 }
 
 // checkRun is a task of opus and codex whose change sets a checker checks,
@@ -128,6 +130,9 @@ func startCheckRun(t *testing.T, fc ports.ChangeChecker, o checkOpts) *checkRun 
 		func(d *orchestrator.Deps) {
 			d.Checker = fc
 			d.IdleTimeout = o.idle
+			if o.deps != nil {
+				o.deps(d)
+			}
 		})
 	if o.decideWhen != nil {
 		r.h.orch.Events.Subscribe(func(e domain.Event) {

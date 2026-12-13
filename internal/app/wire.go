@@ -270,6 +270,13 @@ func Build(cfg *config.Config, log *logging.Logger) (*System, error) {
 	// tool call and sandboxed command.
 	honey := newHoneyPot(cfg.Sandbox, log)
 	checker := newChangeChecker(cfg, ws, capture, honey.scanner())
+	// The verification commands, a project's only once approved here. Like
+	// recruits, they are approved for the project; a run without a project
+	// (a test) has only the workspace to go by. The runner takes them from
+	// here alone, and runs them in the workspace under its writer lock.
+	verifyCtl := newVerifyControl(cfg, cmp.Or(cfg.Runtime.HookRoot, ws.Root))
+	verifyCtl.guard = guard
+	verifier := newVerifier(cfg, ws.Root, verifyCtl, capture.changeMonitor(), store.Artifacts, log)
 
 	orch := orchestrator.New(orchestrator.Deps{
 		Storage:   *store,
@@ -296,6 +303,8 @@ func Build(cfg *config.Config, log *logging.Logger) (*System, error) {
 		Communication:        communication(cfg.Communication),
 		Secrets:              honey.scanner(),
 		Checker:              checker.checker(),
+		Verifier:             verifier,
+		VerifyPlan:           verifyCtl,
 	})
 	honey.follow(orch)
 
@@ -308,11 +317,6 @@ func Build(cfg *config.Config, log *logging.Logger) (*System, error) {
 	// mode from the settings, and the human for what they leave open.
 	reviewCtl := newReviewControl(cfg, reviewer != nil)
 	reviewCtl.guard = guard
-	// The verification commands, a project's only once approved here. Like
-	// recruits, they are approved for the project; a run without a project
-	// (a test) has only the workspace to go by.
-	verifyCtl := newVerifyControl(cfg, cmp.Or(cfg.Runtime.HookRoot, ws.Root))
-	verifyCtl.guard = guard
 	reviewCtl.verify = verifyCtl
 	reviewCtl.level = func() domain.AccessLevel { l, _ := acc.Get(); return l }
 	asks := newApprovals(func(e domain.Event) { orch.Events.Publish(context.Background(), e) })

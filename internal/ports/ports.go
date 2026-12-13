@@ -153,6 +153,8 @@ type Storage struct {
 	Deliveries    DeliveryRepository
 	Turns         TurnRepository
 	ChangeSets    ChangeSetRepository
+	// VerificationRuns keeps every run of a verification command.
+	VerificationRuns VerificationRunRepository
 
 	// Tx runs a group of writes as one; the backend sets it. Callers use
 	// WithTx rather than this field.

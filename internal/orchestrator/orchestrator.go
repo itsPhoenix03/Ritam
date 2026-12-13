@@ -62,6 +62,11 @@ type Deps struct {
 	// captures (checks.go). nil: change sets are not checked, and stay
 	// captured.
 	Checker ports.ChangeChecker
+	// Verifier runs the verification commands, and VerifyPlan says which
+	// are in force and when each runs (verify.go). Either nil: nothing is
+	// verified, and no verification gate holds anything.
+	Verifier   ports.Verifier
+	VerifyPlan ports.VerifyPlan
 }
 
 // Orchestrator coordinates tasks, agents, messages, knowledge and decisions.
@@ -127,6 +132,10 @@ type Orchestrator struct {
 	secrets ports.SecretScanner
 	// checker checks change sets (checks.go); nil: none are checked.
 	checker ports.ChangeChecker
+	// verifier and verifyPlan run the verification commands (verify.go);
+	// either nil: none run.
+	verifier   ports.Verifier
+	verifyPlan ports.VerifyPlan
 }
 
 // New wires an Orchestrator from its dependencies.
@@ -172,6 +181,8 @@ func New(d Deps) *Orchestrator {
 		rateLimitWait:        d.RateLimitWait,
 		comm:                 d.Communication,
 		checker:              d.Checker,
+		verifier:             d.Verifier,
+		verifyPlan:           d.VerifyPlan,
 		failing:              map[domain.TaskID]map[domain.AgentID]map[domain.FailureKind]int{},
 		retrying:             map[domain.TaskID]map[domain.AgentID]int{},
 	}
@@ -655,6 +666,7 @@ func (o *Orchestrator) RunTask(ctx context.Context, id domain.TaskID) (err error
 	// Before the kickoff, so that every turn's change set is checked; the
 	// sets the task already has unchecked are checked from now.
 	checks := o.openChecks(runCtx, id, r)
+	verify := o.openVerify(runCtx, id, r)
 	if err := o.kickoff(runCtx, t); err != nil {
 		return err
 	}
@@ -702,6 +714,11 @@ func (o *Orchestrator) RunTask(ctx context.Context, id domain.TaskID) (err error
 
 		case res := <-checks.results():
 			if done, err := o.applyCheck(runCtx, id, checks, res); err != nil || done {
+				return err
+			}
+
+		case res := <-verify.results():
+			if done, err := o.applyVerify(runCtx, id, verify, res); err != nil || done {
 				return err
 			}
 
@@ -833,9 +850,18 @@ func (o *Orchestrator) handleOutbound(ctx context.Context, id domain.TaskID, out
 	// changes neither the task's state nor its decisions. The mark is the
 	// orchestrator's alone; an agent's reply cannot carry it in.
 	delete(m.Metadata, metaDecisionDeferred)
+	delete(m.Metadata, metaVerificationCaveat)
 	var outstanding []string
+	var verdict decisionVerify
 	if m.Type == domain.MsgFinalDecision && m.FromAgent == t.AuthorityAgent {
-		if outstanding = o.outstandingWork(ctx, t); len(outstanding) > 0 {
+		// The workspace is verified once no agent is changing it, and a
+		// decision waits for the verification commands that have not run
+		// on it as it stands.
+		if outstanding = o.outstandingWork(ctx, t); len(outstanding) == 0 {
+			verdict = o.decisionVerification(ctx, t)
+			outstanding = verdict.waits()
+		}
+		if len(outstanding) > 0 {
 			if m.Metadata == nil {
 				m.Metadata = map[string]string{}
 			}
@@ -912,12 +938,14 @@ func (o *Orchestrator) handleOutbound(ctx context.Context, id domain.TaskID, out
 	}
 
 	switch {
+	case deferred && verdict.waiting():
+		o.deferForVerification(ctx, t, m, verdict)
 	case deferred:
 		// Not taken up; the limits below still apply to it, so an authority
 		// sending the same decision again and again is caught as a stall.
 		o.deferDecision(ctx, t, m, outstanding)
 	case m.Type == domain.MsgFinalDecision:
-		return o.handleFinalDecision(ctx, t, m)
+		return o.handleFinalDecision(ctx, t, m, verdict)
 	}
 
 	if reason, over := LimitExceeded(t); over {
@@ -1279,7 +1307,7 @@ func (o *Orchestrator) deferDecision(ctx context.Context, t *domain.Task, m *dom
 
 // handleFinalDecision records the authority agent's decision and, unless the
 // human has asked to approve it first, completes the task.
-func (o *Orchestrator) handleFinalDecision(ctx context.Context, t *domain.Task, m *domain.Message) (bool, error) {
+func (o *Orchestrator) handleFinalDecision(ctx context.Context, t *domain.Task, m *domain.Message, verdict decisionVerify) (bool, error) {
 	// The authority may decide whenever it judges the evidence sufficient —
 	// that is the whole content of the role, so this does not block. But a
 	// decision taken while a question it asked is still outstanding is a
@@ -1303,6 +1331,7 @@ func (o *Orchestrator) handleFinalDecision(ctx context.Context, t *domain.Task, 
 		}
 		m.Metadata["unansweredRequests"] = summary
 	}
+	o.verificationCaveats(ctx, t, m, verdict)
 
 	d, err := o.proposeDecision(ctx, t, m)
 	if err != nil {
@@ -1322,6 +1351,11 @@ func (o *Orchestrator) handleFinalDecision(ctx context.Context, t *domain.Task, 
 			fmt.Sprintf("decision held for you: %s asked you something you have not answered; "+
 				"answer it, approve or reject", listAgents(askers)),
 			map[string]string{"kind": "AWAITING_HUMAN_ANSWER"})
+	}
+	if verdict.failed() {
+		// Verification that did not pass holds the decision for the human,
+		// who may approve it anyway or reject it.
+		held = true
 	}
 	if held {
 		o.Events.emit(ctx, domain.EvtDecisionCreated, t.ID, m.FromAgent,
@@ -1458,6 +1492,9 @@ func (o *Orchestrator) proposeDecision(ctx context.Context, t *domain.Task, m *d
 	// durable record rather than living only in the event log.
 	if u := m.Metadata["unansweredRequests"]; u != "" {
 		evidence = append(evidence, "CAVEAT: "+u)
+	}
+	if v := m.Metadata[metaVerificationCaveat]; v != "" {
+		evidence = append(evidence, "CAVEAT: "+v)
 	}
 
 	d := &domain.Decision{
@@ -2335,6 +2372,9 @@ type taskRun struct {
 	// checks are the run's checks of its change sets (checks.go); nil
 	// with no checker.
 	checks *runChecks
+	// verify are the run's verification runs (verify.go); nil when none
+	// run.
+	verify *runVerify
 	// done is closed when RunTask has returned and the run has let go of
 	// the task: its inbox, its retries and its turns are gone.
 	done chan struct{}
@@ -2960,6 +3000,9 @@ func (o *Orchestrator) RecoverInterrupted(ctx context.Context) ([]domain.TaskID,
 	}
 	var recovered []domain.TaskID
 	for _, t := range tasks {
+		if !o.Running(t.ID) {
+			o.endStrandedVerification(ctx, t.ID)
+		}
 		reason := domain.PauseReasonInterrupted
 		switch {
 		case t.State.IsTerminal(), t.State == domain.TaskPaused, t.State == domain.TaskAwaitingDecision, o.Running(t.ID):

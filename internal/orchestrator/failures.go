@@ -433,13 +433,14 @@ func (o *Orchestrator) isRetrying(id domain.TaskID, agent domain.AgentID) bool {
 	return o.retrying[id][agent] > 0
 }
 
-// busy reports whether anyone on the task is at work: an agent WORKING, or a
-// retry waiting to be sent. Idle means nobody is.
+// busy reports whether anyone on the task is at work: an agent WORKING, a
+// retry waiting to be sent, or a verification command running or queued.
+// Idle means nobody is.
 func (o *Orchestrator) busy(id domain.TaskID, t *domain.Task) bool {
 	o.mu.Lock()
 	retries := len(o.retrying[id])
 	o.mu.Unlock()
-	if retries > 0 {
+	if retries > 0 || o.verifying(id) {
 		return true
 	}
 	for _, p := range t.Participants {

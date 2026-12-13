@@ -394,6 +394,25 @@ var migrations = []string{
 	`
 	ALTER TABLE deliveries ADD COLUMN mode TEXT NOT NULL DEFAULT 'wake'; -- wake, passive
 	`,
+
+	// 9: each run of a configured verification command, tied to the exact
+	// change it verified: a gate passes on a run only while the hash it
+	// verified is still the change set's (or the workspace's) current one.
+	`
+	CREATE TABLE verification_runs (
+		seq        INTEGER PRIMARY KEY AUTOINCREMENT, -- creation order
+		id         TEXT NOT NULL UNIQUE,              -- VR-012
+		task_id    TEXT NOT NULL,
+		change_set TEXT NOT NULL,                     -- '' = the workspace as it stands
+		hash       TEXT NOT NULL,
+		name       TEXT NOT NULL,
+		status     TEXT NOT NULL,
+		started_at TEXT NOT NULL,
+		ended_at   TEXT NOT NULL,                     -- '' while it runs
+		data       TEXT NOT NULL                      -- JSON domain.VerificationRun
+	);
+	CREATE INDEX verification_runs_task ON verification_runs(task_id, seq);
+	`,
 }
 
 func (s *SQLite) migrate(ctx context.Context) error {

@@ -145,3 +145,38 @@ func (r *VerificationRun) Clone() *VerificationRun {
 	cp.Notes = slices.Clone(r.Notes)
 	return &cp
 }
+
+// Fails reports whether a run that ended so fails its gate: failed, error
+// and timeout. A run that could not be run, or did not run to the end, is
+// never taken for a pass.
+func (s VerificationStatus) Fails() bool {
+	switch s {
+	case VerificationFailed, VerificationError, VerificationTimeout:
+		return true
+	}
+	return false
+}
+
+// Settled reports whether a run that ended so says something of its
+// target: it passed, or it fails the gate. A run still running, cancelled
+// or skipped says nothing, and the command is run again when it is wanted.
+func (s VerificationStatus) Settled() bool {
+	return s == VerificationPassed || s.Fails()
+}
+
+// LatestVerification is the last of runs of the command name on target at
+// hash, nil when there is none. A run on another hash of the same target
+// verified a change that is no longer there, so it is never the latest; nor
+// is a run with no hash, which verified nothing a gate can name.
+func LatestVerification(runs []*VerificationRun, target ChangeSetID, hash, name string) *VerificationRun {
+	if hash == "" {
+		return nil
+	}
+	for i := len(runs) - 1; i >= 0; i-- {
+		r := runs[i]
+		if r != nil && r.ChangeSet == target && r.Hash == hash && r.Name == name {
+			return r
+		}
+	}
+	return nil
+}

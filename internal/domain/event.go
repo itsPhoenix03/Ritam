@@ -194,6 +194,29 @@ const (
 	// aws-access-key-id), agent, and tool and toolUseId for a tool call or
 	// a command.
 	EvtHoneytokenTripped EventType = "HoneytokenTripped"
+
+	// EvtVerificationStarted records that a verification command started
+	// on a change set, or on the workspace before a decision. Details:
+	// run, name, changeSet, hash, trigger.
+	EvtVerificationStarted EventType = "VerificationStarted"
+	// EvtVerificationPassed records a verification run that passed, flaky
+	// or not. Details: run, name, changeSet, hash, trigger, status,
+	// attempts, flaky, passed, failed, skipped, backend, log, notes.
+	EvtVerificationPassed EventType = "VerificationPassed"
+	// EvtVerificationFailed records a verification run that failed, ended
+	// in an error (it could not be run as configured, say) or timed out:
+	// each fails the gate. Details as EvtVerificationPassed, and reason.
+	EvtVerificationFailed EventType = "VerificationFailed"
+	// EvtVerificationCancelled records a verification run ended before it
+	// finished: replaced by a newer change from the same author, stopped
+	// with the task's run, or found still running when ritam started
+	// again. It neither passed nor failed, and counts for nothing. Details
+	// as EvtVerificationFailed.
+	EvtVerificationCancelled EventType = "VerificationCancelled"
+	// EvtReviewGateBlocked records a FINAL_DECISION held back by a gate:
+	// verification on the workspace that has not run, is running, or did
+	// not pass. Details: gate, status, reason, refs.
+	EvtReviewGateBlocked EventType = "ReviewGateBlocked"
 )
 
 // Event is one entry in a task's chronological log. Events are append-only.
