@@ -19,6 +19,7 @@ import "slices"
 // one more entry here.
 var wakeTypes = []MessageType{
 	MsgTaskAssignment, MsgDelegate, MsgImplement, MsgRequestChange, MsgApprove, MsgReject, MsgChallenge,
+	MsgReviewRequest,
 }
 
 // NoticeRetrying is the kind (MetaOrchestrator) of the note telling the

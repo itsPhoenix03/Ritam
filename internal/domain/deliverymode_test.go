@@ -35,6 +35,10 @@ func TestDeliveryModeTable(t *testing.T) {
 		m.Metadata = map[string]string{MetaVerdict: v}
 		return m
 	}
+	// The orchestrator asks codex to review a change set: a request by
+	// its type, and work set by it too.
+	reviewRequest := msgAt("rr", 9, OrchestratorID, codex, MsgReviewRequest, false)
+	reviewRequest.Metadata = map[string]string{MetaChange: "CS-7"}
 	legacyRetrying := msgAt("n", 9, human, codex, MsgInformation, false)
 	legacyRetrying.Metadata = map[string]string{MetaOrchestrator: NoticeRetrying}
 
@@ -72,6 +76,7 @@ func TestDeliveryModeTable(t *testing.T) {
 		{"a rejection", msgAt("m", 9, opus, codex, MsgReject, false), RoleImplementer, DeliveryWake, false},
 		{"a challenge", msgAt("m", 9, sonnet, codex, MsgChallenge, false), RoleImplementer, DeliveryWake, false},
 		{"a challenge to everyone", msgAt("m", 9, sonnet, all, MsgChallenge, false), RoleReviewer, DeliveryWake, false},
+		{"a review request", reviewRequest, RoleReviewer, DeliveryWake, false},
 		{"a copy of an approval for sonnet", msgAt("m", 9, opus, sonnet, MsgApprove, false), RoleImplementer, DeliveryPassive, false},
 
 		// 5. The answer to what the recipient asked, whatever its type and
