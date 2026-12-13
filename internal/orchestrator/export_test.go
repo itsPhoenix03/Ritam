@@ -63,3 +63,12 @@ func AttachRecapForTest(o *Orchestrator, ctx context.Context, t *domain.Task, m 
 // SetCommunicationForTest sets how messages are shown to agents, as
 // Deps.Communication does, before a run starts.
 func SetCommunicationForTest(o *Orchestrator, c Communication) { o.comm = c }
+
+// ApplyCheckForTest applies what the checks of change set cs of task id came
+// back with, as the run loop does: findings, or the error that stopped them,
+// for the change set as it was at hash.
+func (o *Orchestrator) ApplyCheckForTest(ctx context.Context, id domain.TaskID, cs domain.ChangeSetID, hash string,
+	found []domain.ChangeFinding, err error) (bool, error) {
+	rc := &runChecks{ctx: ctx, out: make(chan checkOutcome), pending: map[domain.ChangeSetID]bool{}}
+	return o.applyCheck(ctx, id, rc, checkOutcome{id: cs, hash: hash, findings: found, err: err})
+}

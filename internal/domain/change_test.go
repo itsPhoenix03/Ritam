@@ -3,6 +3,8 @@ package domain
 import (
 	"encoding/json"
 	"reflect"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -144,6 +146,101 @@ func TestSeveritiesRankLeastToMost(t *testing.T) {
 	for _, s := range []Severity{"", "bogus", "Critical"} {
 		if s.Rank() != SeverityCritical.Rank() {
 			t.Errorf("%q ranks %d, below critical", s, s.Rank())
+		}
+	}
+}
+
+// TestChangeSetStatesMoveOnlyAsTheTableSays: every pair of states, the
+// table's moves allowed and no other. Landed, reverted and superseded move
+// nowhere; staying put is no move; a state this build does not know moves
+// nowhere and cannot be moved to.
+func TestChangeSetStatesMoveOnlyAsTheTableSays(t *testing.T) {
+	all := []ChangeState{ChangeCaptured, ChangeChecked, ChangeInReview, ChangeApproved, ChangeRejected,
+		ChangeLanded, ChangeReverted, ChangeSuperseded, ChangeConflicted}
+	want := map[ChangeState][]ChangeState{
+		ChangeCaptured:   {ChangeChecked, ChangeRejected, ChangeSuperseded, ChangeReverted, ChangeConflicted},
+		ChangeChecked:    {ChangeInReview, ChangeRejected, ChangeSuperseded, ChangeReverted, ChangeConflicted},
+		ChangeInReview:   {ChangeApproved, ChangeRejected, ChangeSuperseded, ChangeReverted, ChangeConflicted},
+		ChangeApproved:   {ChangeLanded, ChangeSuperseded, ChangeReverted, ChangeConflicted},
+		ChangeRejected:   {ChangeSuperseded, ChangeReverted, ChangeConflicted},
+		ChangeConflicted: {ChangeSuperseded, ChangeReverted},
+	}
+	for _, from := range all {
+		for _, to := range all {
+			if got, w := CanTransitionChange(from, to), slices.Contains(want[from], to); got != w {
+				t.Errorf("%s -> %s: %v, want %v", from, to, got, w)
+			}
+		}
+		if CanTransitionChange(from, "bogus") || CanTransitionChange("bogus", from) {
+			t.Errorf("%s moves to or from an unknown state", from)
+		}
+	}
+	for _, s := range all {
+		terminal := s == ChangeLanded || s == ChangeReverted || s == ChangeSuperseded
+		if s.IsTerminal() != terminal {
+			t.Errorf("%s terminal: %v", s, s.IsTerminal())
+		}
+	}
+}
+
+// TestAChangeSetsWorstFindingSaysWhetherItNeedsAReview: the worst finding,
+// waived or not, is the change set's worst; suspicious or worse needs a
+// review; an unknown severity is reported as critical.
+func TestAChangeSetsWorstFindingSaysWhetherItNeedsAReview(t *testing.T) {
+	for _, c := range []struct {
+		sev    []Severity
+		worst  Severity
+		review bool
+	}{
+		{nil, SeverityNone, false},
+		{[]Severity{SeverityInfo}, SeverityInfo, false},
+		{[]Severity{SeverityInfo, SeveritySuspicious}, SeveritySuspicious, true},
+		{[]Severity{SeverityHarmful, SeveritySuspicious}, SeverityHarmful, true},
+		{[]Severity{SeveritySuspicious, SeverityCritical, SeverityHarmful}, SeverityCritical, true},
+		{[]Severity{SeverityInfo, "bogus"}, SeverityCritical, true},
+		{[]Severity{"bogus", SeverityCritical}, SeverityCritical, true},
+	} {
+		cs := &ChangeSet{}
+		for i, s := range c.sev {
+			cs.Findings = append(cs.Findings, ChangeFinding{ID: "F" + strconv.Itoa(i+1), Severity: s, Waived: "ok"})
+		}
+		if cs.Worst() != c.worst || cs.NeedsReview() != c.review {
+			t.Errorf("%v: worst %s, review %v; want %s, %v", c.sev, cs.Worst(), cs.NeedsReview(), c.worst, c.review)
+		}
+	}
+}
+
+// TestAChangeSetKeepsWhatItsChecksNeedOfItsOwn: the folder counts are the
+// clone's own, and whether the checks ran survives the JSON it is stored as.
+func TestAChangeSetKeepsWhatItsChecksNeedOfItsOwn(t *testing.T) {
+	cs := &ChangeSet{ID: "CS-001", Checked: true, FolderFiles: map[string]int{".": 3, "src": 9}}
+	cp := cs.Clone()
+	cp.FolderFiles["src"] = 1
+	if cs.FolderFiles["src"] != 9 {
+		t.Error("a clone shares its folder counts")
+	}
+	data, err := json.Marshal(cs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var back ChangeSet
+	if err := json.Unmarshal(data, &back); err != nil {
+		t.Fatal(err)
+	}
+	if !back.Checked || !reflect.DeepEqual(back.FolderFiles, cs.FolderFiles) {
+		t.Errorf("did not survive JSON: %+v", back)
+	}
+	if none, _ := json.Marshal(&ChangeSet{ID: "CS-002"}); strings.Contains(string(none), "checked") ||
+		strings.Contains(string(none), "folderFiles") {
+		t.Errorf("an unchecked change set stores neither: %s", none)
+	}
+}
+
+func TestAChangeSetIDIsShortenedAsTheHumanTypesIt(t *testing.T) {
+	for in, want := range map[ChangeSetID]string{"CS-007": "CS-7", "CS-1234": "CS-1234", "CS-010": "CS-10",
+		"CS-000": "CS-000", "CS-": "CS-", "TASK-7": "TASK-7", "CS-7a": "CS-7a"} {
+		if got := in.Short(); got != want {
+			t.Errorf("%s: %q, want %q", in, got, want)
 		}
 	}
 }

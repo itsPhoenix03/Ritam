@@ -269,6 +269,7 @@ func Build(cfg *config.Config, log *logging.Logger) (*System, error) {
 	// The secrets planted for each task, searched for in every message,
 	// tool call and sandboxed command.
 	honey := newHoneyPot(cfg.Sandbox, log)
+	checker := newChangeChecker(cfg, ws, capture, honey.scanner())
 
 	orch := orchestrator.New(orchestrator.Deps{
 		Storage:   *store,
@@ -294,6 +295,7 @@ func Build(cfg *config.Config, log *logging.Logger) (*System, error) {
 		RateLimitWait:        cfg.Orchestrator.MaxRateLimitWait,
 		Communication:        orchestrator.Communication{ShortIDs: cfg.Communication.ShortIDs},
 		Secrets:              honey.scanner(),
+		Checker:              checker.checker(),
 	})
 	honey.follow(orch)
 
@@ -395,10 +397,7 @@ func Build(cfg *config.Config, log *logging.Logger) (*System, error) {
 	access.publish = func(e domain.Event) { orch.Events.Publish(context.Background(), e) }
 	guard.OnRestore = capture.noteRestored(guardReport(orch, log))
 	if capture != nil {
-		capture.announce = func(cs *domain.ChangeSet) {
-			orch.Events.Publish(context.Background(), domain.Event{Type: domain.EvtChangeCaptured,
-				TaskID: cs.TaskID, AgentID: cs.AgentID, Summary: cs.Summary(), Details: cs.Details()})
-		}
+		capture.announce = func(cs *domain.ChangeSet) { orch.ChangeCaptured(context.Background(), cs) }
 		capture.reverted = func(cs *domain.ChangeSet, r ports.RevertReport) {
 			orch.ChangeReverted(context.Background(), cs, r)
 		}
@@ -518,17 +517,25 @@ func applyWorkspace(ac config.AgentConfig, ws config.Workspace, cfg *config.Conf
 	ac.ScratchDir = scratchDir(cfg, ws)
 	ac.WorkspaceRoot = ws.Root
 	ac.ConfineReads = ws.ConfineReads
-	ac.Protected = append(protectedPaths(cfg, ws), sensitivePaths(ws.Root)...)
-	if cfg != nil && cfg.Runtime.HomeDir != "" {
-		// Outside the workspace edits are refused anyway; the app home holds
-		// the approvals, so it is denied by name as well.
-		ac.Protected = append(ac.Protected, cfg.Runtime.HomeDir)
-	}
+	ac.Protected = agentProtected(cfg, ws)
 	if !ws.Writable {
 		ac.AllowWrites = false
 	}
 	ac.AllowedCommands = core.CleanCommands(ac.AllowedCommands)
 	return ac, nil
+}
+
+// agentProtected are the files and folders the agents' file tools are
+// denied (config.AgentConfig.Protected): ritam's own and the workspace's
+// sensitive ones.
+func agentProtected(cfg *config.Config, ws config.Workspace) []string {
+	out := append(protectedPaths(cfg, ws), sensitivePaths(ws.Root)...)
+	if cfg != nil && cfg.Runtime.HomeDir != "" {
+		// Outside the workspace edits are refused anyway; the app home holds
+		// the approvals, so it is denied by name as well.
+		out = append(out, cfg.Runtime.HomeDir)
+	}
+	return out
 }
 
 // protectedPaths are ritam's own files and folders inside the workspace,

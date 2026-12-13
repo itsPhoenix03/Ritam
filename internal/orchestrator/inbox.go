@@ -945,8 +945,10 @@ func (ib *taskInbox) popOpen(agent domain.AgentID) *turnRec {
 func (o *Orchestrator) turnUsage(ctx context.Context, id domain.TaskID, agent domain.AgentID, u ports.Usage) {
 	cs := o.reportedChangeSet(ctx, id, agent, u.ChangeSet)
 	if cs != nil {
-		// Deferred first, so it runs last: after the turn is recorded and
-		// tmu is released.
+		// Deferred first, so they run last: after the turn is recorded and
+		// tmu is released. The check starts after the capture is reported,
+		// so its outcome never comes before it.
+		defer o.checkChange(id, cs.ID)
 		defer o.Events.emit(ctx, domain.EvtChangeCaptured, id, agent, cs.Summary(), cs.Details())
 	}
 	ib := o.inbox(id)

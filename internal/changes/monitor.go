@@ -10,6 +10,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -264,11 +265,12 @@ func (m *Monitor) look(ctx context.Context, task domain.TaskID) (ScanOptions, *M
 	// While another writing turn runs, what differs from the last snapshot
 	// may be that turn's work: it is left for that turn's end to record.
 	if prev != nil && !others {
-		if files := Compare(m.visible(prev, opts, now), now); len(files) > 0 {
+		base := m.visible(prev, opts, now)
+		if files := Compare(base, now); len(files) > 0 {
 			m.mu.Lock()
 			note := m.note
 			m.mu.Unlock()
-			cs := m.newChangeSet(task, "", "", files, note)
+			cs := m.newChangeSet(task, "", "", files, note, base)
 			if err := m.store(ctx, cs); err != nil {
 				return ScanOptions{}, nil, fmt.Errorf("changes: record the changes made since the last turn: %w", err)
 			}
@@ -346,7 +348,7 @@ func (t *changeTurn) end(ctx context.Context) (*domain.ChangeSet, error) {
 	files := m.dropRestored(Compare(t.before, after), t.began)
 	var cs *domain.ChangeSet
 	if len(files) > 0 {
-		cs = m.newChangeSet(t.scope.Task, t.scope.TurnID, t.scope.Agent, files, "")
+		cs = m.newChangeSet(t.scope.Task, t.scope.TurnID, t.scope.Agent, files, "", t.before)
 		if err := m.store(ctx, cs); err != nil {
 			m.leftBehind(t.scope)
 			return nil, fmt.Errorf("changes: record %s's turn: %w", t.scope.Agent, err)
@@ -448,14 +450,56 @@ func (m *Monitor) dropRestored(files []domain.FileChange, since time.Time) []dom
 	return out
 }
 
-// newChangeSet builds a change set of files, each described (describe).
-func (m *Monitor) newChangeSet(task domain.TaskID, turn domain.TurnID, agent domain.AgentID, files []domain.FileChange, note string) *domain.ChangeSet {
+// newChangeSet builds a change set of files, each described (describe),
+// from before, the snapshot the files were compared against.
+func (m *Monitor) newChangeSet(task domain.TaskID, turn domain.TurnID, agent domain.AgentID, files []domain.FileChange, note string, before *Manifest) *domain.ChangeSet {
 	for i := range files {
 		m.describe(&files[i])
 	}
 	now := time.Now()
 	return &domain.ChangeSet{TaskID: task, TurnID: turn, AgentID: agent, Root: m.o.Root, Files: files,
-		Hash: domain.ChangeSetHash(files), State: domain.ChangeCaptured, Note: note, CreatedAt: now, UpdatedAt: now}
+		Hash: domain.ChangeSetHash(files), State: domain.ChangeCaptured, Note: note, CreatedAt: now, UpdatedAt: now,
+		FolderFiles: folderFiles(before, files)}
+}
+
+// folderFiles counts, for each folder files deletes a file from, the
+// entries the snapshot before held directly in it ("." for the root). It
+// is counted now because the snapshot is replaced once the change is
+// recorded, and the share of a folder a change emptied cannot be told
+// from the change alone. nil when nothing was deleted.
+func folderFiles(before *Manifest, files []domain.FileChange) map[string]int {
+	if before == nil {
+		return nil
+	}
+	var counts map[string]int
+	for _, f := range files {
+		if f.Op == domain.FileDeleted {
+			if counts == nil {
+				counts = map[string]int{}
+			}
+			counts[path.Dir(f.Path)] = 0
+		}
+	}
+	for p := range before.Entries {
+		if n, ok := counts[path.Dir(p)]; ok {
+			counts[path.Dir(p)] = n + 1
+		}
+	}
+	return counts
+}
+
+// Open reads a content the snapshots kept, by its hash. The reader checks
+// what it reads against the hash (BlobStore.Open), so whoever reads a
+// change through it reads exactly what was recorded.
+func (m *Monitor) Open(hash string) (io.ReadCloser, error) {
+	if m == nil || !m.o.Enabled {
+		return nil, errOff
+	}
+	blobs, err := m.blobStore()
+	if err != nil {
+		return nil, err
+	}
+	return blobs.Open(hash)
 }
 
 // store gives cs the next id and stores it, both or neither.
@@ -598,8 +642,9 @@ func (m *Monitor) Recover(ctx context.Context) error {
 		task = interrupted[0].Task
 	}
 	if last != nil && len(notes) > 0 {
-		if files := Compare(m.visible(last, opts, now), now); len(files) > 0 {
-			cs := m.newChangeSet(task, "", "", files, strings.Join(notes, "; "))
+		base := m.visible(last, opts, now)
+		if files := Compare(base, now); len(files) > 0 {
+			cs := m.newChangeSet(task, "", "", files, strings.Join(notes, "; "), base)
 			if err := m.store(ctx, cs); err != nil {
 				return fmt.Errorf("changes: record an interrupted turn: %w", err)
 			}

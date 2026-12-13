@@ -47,6 +47,15 @@ type ChangeSetRepository interface {
 	NextSequence(ctx context.Context) (int, error)
 }
 
+// ChangeChecker runs the automated checks on a stored change set.
+type ChangeChecker interface {
+	// Check runs every check on the whole of the change set and returns
+	// what they found, numbered. It does not store them. An error means the
+	// checks did not run on all of it, and nothing may be concluded from
+	// them.
+	Check(ctx context.Context, id domain.ChangeSetID) ([]domain.ChangeFinding, error)
+}
+
 // ChangeService is what the human does with change sets: list a task's,
 // read one as a unified diff, and revert one.
 type ChangeService interface {

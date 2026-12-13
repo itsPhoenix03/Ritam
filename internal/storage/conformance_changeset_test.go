@@ -2,6 +2,7 @@ package storage
 
 import (
 	"errors"
+	"maps"
 	"slices"
 	"testing"
 	"time"
@@ -208,6 +209,40 @@ func TestConformance_AChangeSetKeepsItsFindings(t *testing.T) {
 		got.Findings[1].Message = "mutated"
 		if again, _ := s.ChangeSets.Get(c, "CS-001"); again.Findings[1].Message != "Could not read it." {
 			t.Fatal("a returned change set shares its findings with the store")
+		}
+	})
+}
+
+// TestConformance_AChangeSetKeepsWhatItsChecksNeed: the folder counts taken
+// when it was recorded, and whether its checks have run, come back as they
+// were stored, and a copy read back does not share the counts with the
+// store.
+func TestConformance_AChangeSetKeepsWhatItsChecksNeed(t *testing.T) {
+	backends(t, func(t *testing.T, s *ports.Storage) {
+		c := ctx()
+		cs := sampleChangeSet("CS-001", "T", "codex")
+		cs.FolderFiles = map[string]int{".": 2, "src/old": 9}
+		if err := s.ChangeSets.Create(c, cs); err != nil {
+			t.Fatal(err)
+		}
+		cs, _ = s.ChangeSets.Get(c, "CS-001")
+		if cs.Checked {
+			t.Fatal("a change set is stored unchecked")
+		}
+		cs.Checked = true
+		if err := s.ChangeSets.Update(c, cs); err != nil {
+			t.Fatal(err)
+		}
+		got, err := s.ChangeSets.Get(c, "CS-001")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !got.Checked || !maps.Equal(got.FolderFiles, map[string]int{".": 2, "src/old": 9}) {
+			t.Fatalf("did not come back as stored: %+v", got)
+		}
+		got.FolderFiles["src/old"] = 1
+		if again, _ := s.ChangeSets.Get(c, "CS-001"); again.FolderFiles["src/old"] != 9 {
+			t.Fatal("a returned change set shares its folder counts with the store")
 		}
 	})
 }

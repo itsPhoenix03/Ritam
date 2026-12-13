@@ -23,6 +23,41 @@ func TestACapturedChangeIsShownInTheConversation(t *testing.T) {
 	}
 }
 
+// TestWhatTheChecksFoundIsShownAsBadAsItIs: a change set's checks have a
+// line in the conversation, as its capture has; a critical outcome, which
+// paused the task, and checks that could not run are failures, and any
+// other outcome a warning.
+func TestWhatTheChecksFoundIsShownAsBadAsItIs(t *testing.T) {
+	checked := func(worst domain.Severity) domain.Event {
+		return domain.Event{Type: domain.EvtChangeChecked, Summary: "CS-001 checked",
+			Details: map[string]string{"changeSet": "CS-001", "worst": string(worst)}}
+	}
+	failed := domain.Event{Type: domain.EvtChangeCheckFailed, Summary: "CS-001 could not be checked"}
+	for _, c := range []struct {
+		e       domain.Event
+		failure bool
+	}{
+		{checked(domain.SeverityCritical), true},
+		{checked(domain.SeverityHarmful), false},
+		{checked(domain.SeveritySuspicious), false},
+		{checked(domain.SeverityNone), false},
+		{checked("bogus"), true},
+		{failed, true},
+	} {
+		_, sty := convEventText(c.e)
+		want := warnStyle.GetForeground()
+		if c.failure {
+			want = colorRed
+		}
+		if !streamShowsEvent(c.e) || !convShowsEvent(c.e) || failureEvent(c.e) != c.failure || sty.GetForeground() != want {
+			t.Errorf("%s %s: failure %v, colour %v", c.e.Type, c.e.Details["worst"], failureEvent(c.e), sty.GetForeground())
+		}
+	}
+	if !failureEvent(domain.Event{Type: domain.EvtChangeConflicted}) || failureEvent(domain.Event{Type: domain.EvtChangeCaptured}) {
+		t.Error("other events are failures as their type says")
+	}
+}
+
 // The change set methods of the fake service: one change set, its patch,
 // and a revert that restores its one file.
 

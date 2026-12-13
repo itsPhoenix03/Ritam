@@ -174,6 +174,16 @@ const (
 	// the steps not made are left for the human. Details: changeSet,
 	// journal, path, error.
 	EvtChangeConflicted EventType = "ChangeConflicted"
+	// EvtChangeChecked records that the automated checks ran on a change
+	// set: how many findings, the worst of them, and the state the set
+	// moved to. A critical finding pauses the task; a harmful one holds
+	// the change until the human waives it. Details: changeSet, worst,
+	// count, state, needsReview.
+	EvtChangeChecked EventType = "ChangeChecked"
+	// EvtChangeCheckFailed records that the checks could not be run on a
+	// change set. It stays captured, and is checked again when the task's
+	// run next starts. Details: changeSet, error.
+	EvtChangeCheckFailed EventType = "ChangeCheckFailed"
 
 	// EvtHoneytokenTripped records that an agent tried to send one of the
 	// secrets ritam planted for the task: in a tool call's input, a

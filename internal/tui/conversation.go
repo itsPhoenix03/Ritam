@@ -92,6 +92,10 @@ func convShowsEvent(e domain.Event) bool {
 		// turns, is what the human reviews and may undo; a revert, and one
 		// that stopped part-way, is what the human did about it.
 		return true
+	case domain.EvtChangeChecked, domain.EvtChangeCheckFailed:
+		// What the checks found in a change is what the human acts on: a
+		// critical finding has paused the task.
+		return true
 	}
 	return false
 }
@@ -394,7 +398,7 @@ func convEventText(e domain.Event) (string, lipgloss.Style) {
 		return text, dimStyle
 	}
 	sty := warnStyle
-	if isFailureEvent(e.Type) {
+	if failureEvent(e) {
 		sty = lipgloss.NewStyle().Foreground(colorRed)
 	}
 	e.Summary = mdPlain(e.Summary) // a decision's summary is the agent's markdown
@@ -509,7 +513,7 @@ func (m Model) buildEventLines(inner int) []line {
 	for _, e := range m.events {
 		sty := dimStyle
 		switch {
-		case isFailureEvent(e.Type):
+		case failureEvent(e):
 			sty = lipgloss.NewStyle().Foreground(colorRed)
 		case convShowsEvent(e):
 			sty = warnStyle

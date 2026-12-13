@@ -58,6 +58,10 @@ type Deps struct {
 	// pauses its task, and no event is stored, logged or shown with one in
 	// it. nil: no search.
 	Secrets ports.SecretScanner
+	// Checker runs the automated checks on each change set a task's run
+	// captures (checks.go). nil: change sets are not checked, and stay
+	// captured.
+	Checker ports.ChangeChecker
 }
 
 // Orchestrator coordinates tasks, agents, messages, knowledge and decisions.
@@ -121,6 +125,8 @@ type Orchestrator struct {
 
 	// secrets finds the planted secrets (honey.go); nil: no search.
 	secrets ports.SecretScanner
+	// checker checks change sets (checks.go); nil: none are checked.
+	checker ports.ChangeChecker
 }
 
 // New wires an Orchestrator from its dependencies.
@@ -165,6 +171,7 @@ func New(d Deps) *Orchestrator {
 		retryBackoff:         d.RetryBackoff,
 		rateLimitWait:        d.RateLimitWait,
 		comm:                 d.Communication,
+		checker:              d.Checker,
 		failing:              map[domain.TaskID]map[domain.AgentID]map[domain.FailureKind]int{},
 		retrying:             map[domain.TaskID]map[domain.AgentID]int{},
 	}
@@ -627,6 +634,9 @@ func (o *Orchestrator) RunTask(ctx context.Context, id domain.TaskID) (err error
 			return err
 		}
 	}
+	// Before the kickoff, so that every turn's change set is checked; the
+	// sets the task already has unchecked are checked from now.
+	checks := o.openChecks(runCtx, id, r)
 	if err := o.kickoff(runCtx, t); err != nil {
 		return err
 	}
@@ -668,6 +678,11 @@ func (o *Orchestrator) RunTask(ctx context.Context, id domain.TaskID) (err error
 
 		case <-deliver.C:
 			o.dispatch(runCtx, id)
+
+		case res := <-checks.results():
+			if done, err := o.applyCheck(runCtx, id, checks, res); err != nil || done {
+				return err
+			}
 
 		case <-settle.C:
 			if done, err := o.settleClosing(runCtx, id); err != nil || done {
@@ -2280,6 +2295,9 @@ type taskRun struct {
 	// agents and billing their last turns, and starts nothing more. A human
 	// action from then on needs a run of its own, which waits for done.
 	ending bool
+	// checks are the run's checks of its change sets (checks.go); nil
+	// with no checker.
+	checks *runChecks
 	// done is closed when RunTask has returned and the run has let go of
 	// the task: its inbox, its retries and its turns are gone.
 	done chan struct{}

@@ -3,6 +3,8 @@ package changes
 import (
 	"context"
 	"errors"
+	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -620,5 +622,66 @@ func TestMonitorRecoversWhenOnlySomeInterruptedTurnsWereRecorded(t *testing.T) {
 	ext := e.externals()
 	if len(ext) != 1 || !strings.Contains(ext[0].Note, "opus") {
 		t.Fatalf("the unrecorded turn's changes are stored: %+v", ext)
+	}
+}
+
+// TestMonitorCountsTheFoldersAChangeDeletesFrom: a change set records, for
+// each folder it deleted a file from, the entries the folder held directly
+// before it, from the snapshot it was compared against: a turn's start, or
+// the last snapshot for changes made between turns. A change that deletes
+// nothing records none.
+func TestMonitorCountsTheFoldersAChangeDeletesFrom(t *testing.T) {
+	e := newMonitorEnv(t, nil)
+	writeTree(t, e.root, map[string]string{"src/a.go": "a\n", "src/b.go": "b\n", "src/c.go": "c\n",
+		"src/sub/d.go": "d\n", "top.txt": "t\n", "other/x.txt": "x\n"})
+	ct := begin(t, e.mon, writing("TASK-001", "codex", "TURN-1"))
+	removeFile(t, e.root, "src/a.go")
+	removeFile(t, e.root, "src/b.go")
+	removeFile(t, e.root, "top.txt")
+	writeTree(t, e.root, map[string]string{"other/x.txt": "y\n"})
+	cs := end(t, ct)
+	want := map[string]int{"src": 3, ".": 1}
+	if !maps.Equal(cs.FolderFiles, want) {
+		t.Fatalf("folder counts %v, want %v", cs.FolderFiles, want)
+	}
+	if stored, err := e.store.ChangeSets.Get(context.Background(), cs.ID); err != nil || !maps.Equal(stored.FolderFiles, want) {
+		t.Fatalf("stored folder counts: %v %+v", err, stored)
+	}
+
+	// Between turns: counted from the last snapshot.
+	removeFile(t, e.root, "src/sub/d.go")
+	ct = begin(t, e.mon, writing("TASK-001", "codex", "TURN-2"))
+	ext := e.externals()
+	if len(ext) != 1 || !maps.Equal(ext[0].FolderFiles, map[string]int{"src/sub": 1}) {
+		t.Fatalf("the external change's folder counts: %+v", ext)
+	}
+	writeTree(t, e.root, map[string]string{"src/new.go": "n\n"})
+	if cs := end(t, ct); cs.FolderFiles != nil {
+		t.Fatalf("a change that deletes nothing counts no folder: %v", cs.FolderFiles)
+	}
+}
+
+// TestMonitorOpensWhatItKept: a content is read back by its hash; an
+// unknown hash is an error, and so is any read with capture off.
+func TestMonitorOpensWhatItKept(t *testing.T) {
+	e := newMonitorEnv(t, nil)
+	ct := begin(t, e.mon, writing("TASK-001", "codex", "TURN-1"))
+	writeTree(t, e.root, map[string]string{"new.txt": "kept\n"})
+	cs := end(t, ct)
+	r, err := e.mon.Open(cs.Files[0].NewHash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := io.ReadAll(r)
+	_ = r.Close()
+	if err != nil || string(data) != "kept\n" {
+		t.Fatalf("read back %q: %v", data, err)
+	}
+	if _, err := e.mon.Open(HashOf([]byte("never kept"))); err == nil {
+		t.Error("an unknown hash opened")
+	}
+	off := NewMonitor(MonitorOptions{Root: e.root})
+	if _, err := off.Open(cs.Files[0].NewHash); !errors.Is(err, errOff) {
+		t.Errorf("capture off: %v", err)
 	}
 }

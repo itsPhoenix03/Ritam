@@ -305,7 +305,7 @@ func (m Model) applyEvent(ev domain.Event) (Model, loads, tea.Cmd) {
 	if len(m.globalEvents) > maxGlobalEvents {
 		m.globalEvents = m.globalEvents[len(m.globalEvents)-maxGlobalEvents:]
 	}
-	if isFailureEvent(ev.Type) {
+	if failureEvent(ev) {
 		m.met.recordError(eventTime(ev))
 	}
 	var asked loads

@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -34,6 +35,19 @@ func ParseChangeSetID(s string) (ChangeSetID, bool) {
 	return FormatChangeSetID(n), true
 }
 
+// Short is the id as the human types it in a command: "CS-7" for CS-007.
+// An id not in the CS-n form is returned as it is.
+func (id ChangeSetID) Short() string {
+	n, ok := strings.CutPrefix(string(id), "CS-")
+	if !ok || n == "" || strings.Trim(n, "0123456789") != "" {
+		return string(id)
+	}
+	if n = strings.TrimLeft(n, "0"); n == "" {
+		return string(id)
+	}
+	return "CS-" + n
+}
+
 // ChangeState is where a change set stands. Capture leaves it captured; the
 // checks, reviews, landing and the human move it on.
 type ChangeState string
@@ -56,6 +70,44 @@ const (
 	// ChangeConflicted could not be landed or reverted whole.
 	ChangeConflicted ChangeState = "conflicted"
 )
+
+// IsTerminal reports whether a change set in this state can move no more:
+// it was landed, reverted or replaced, and nothing that happens to it later
+// may undo that.
+func (s ChangeState) IsTerminal() bool {
+	switch s {
+	case ChangeLanded, ChangeReverted, ChangeSuperseded:
+		return true
+	}
+	return false
+}
+
+// changeTransitions is the authoritative table of how a change set's state
+// may move. Every state that is not terminal can be reverted, superseded or
+// left conflicted by a revert that stopped part-way; a rejected change set
+// can still be reverted, since rejecting a change does not take it out of
+// the workspace. Only an approved change set is landed.
+var changeTransitions = map[ChangeState][]ChangeState{
+	ChangeCaptured:   {ChangeChecked, ChangeRejected, ChangeSuperseded, ChangeReverted, ChangeConflicted},
+	ChangeChecked:    {ChangeInReview, ChangeRejected, ChangeSuperseded, ChangeReverted, ChangeConflicted},
+	ChangeInReview:   {ChangeApproved, ChangeRejected, ChangeSuperseded, ChangeReverted, ChangeConflicted},
+	ChangeApproved:   {ChangeLanded, ChangeSuperseded, ChangeReverted, ChangeConflicted},
+	ChangeRejected:   {ChangeSuperseded, ChangeReverted, ChangeConflicted},
+	ChangeConflicted: {ChangeSuperseded, ChangeReverted},
+	ChangeLanded:     {},
+	ChangeReverted:   {},
+	ChangeSuperseded: {},
+}
+
+// CanTransitionChange reports whether a change set may move from one state
+// to the other. Staying in the same state is not a move, and a state this
+// build does not know can move nowhere.
+func CanTransitionChange(from, to ChangeState) bool {
+	if from == to {
+		return false
+	}
+	return slices.Contains(changeTransitions[from], to)
+}
 
 // ChangeSet is what one turn changed in a folder tree: the files it added,
 // modified, deleted or renamed, with their content hashes before and after.
@@ -92,6 +144,16 @@ type ChangeSet struct {
 	// was found in the change, not what changed, so finding something
 	// never makes it a different change to whoever reviewed it.
 	Findings []ChangeFinding `json:"findings,omitempty"`
+	// Checked is set once the automated checks have run on the whole of
+	// the change set and Findings hold what they found. The state alone
+	// cannot say so: a change set a revert left conflicted before its
+	// checks ran was never checked, and must not pass for one that was.
+	Checked bool `json:"checked,omitempty"`
+	// FolderFiles counts, for each folder the change deleted a file from,
+	// the entries it held directly before the change, so that a check can
+	// tell a folder emptied from a few files deleted out of many. The
+	// snapshot it was counted from is gone once the turn ends.
+	FolderFiles map[string]int `json:"folderFiles,omitempty"`
 }
 
 // Clone returns a deep copy of the change set.
@@ -102,7 +164,37 @@ func (c *ChangeSet) Clone() *ChangeSet {
 	cp := *c
 	cp.Files = slices.Clone(c.Files)
 	cp.Findings = slices.Clone(c.Findings)
+	cp.FolderFiles = maps.Clone(c.FolderFiles)
 	return &cp
+}
+
+// Worst is the severity of the change set's worst finding, waived or not,
+// and none when it has no findings.
+func (c *ChangeSet) Worst() Severity { return WorstSeverity(c.Findings) }
+
+// NeedsReview reports whether the change set's findings call for someone
+// to look at it before it is accepted: any finding suspicious or worse,
+// waived or not, since a waiver lets a finding pass the gate but does not
+// make the change any less worth reading.
+func (c *ChangeSet) NeedsReview() bool {
+	return c.Worst().Rank() >= SeveritySuspicious.Rank()
+}
+
+// WorstSeverity is the severity of the worst of the findings, none for no
+// findings. A severity this build does not know counts as critical, as Rank
+// says, and is reported as critical so that whoever acts on it need not
+// know the name.
+func WorstSeverity(findings []ChangeFinding) Severity {
+	worst := SeverityNone
+	for _, f := range findings {
+		if f.Severity.Rank() > worst.Rank() {
+			worst = f.Severity
+		}
+	}
+	if _, known := severityRanks[worst]; !known {
+		return SeverityCritical
+	}
+	return worst
 }
 
 // External reports whether the change set is no agent's: changes found

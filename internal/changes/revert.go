@@ -170,7 +170,7 @@ func (m *Monitor) recordRevert(ctx context.Context, cs *domain.ChangeSet, opts S
 	after, err := Scan(ctx, m.o.Root, so)
 	if err == nil {
 		if files := Compare(before, after); len(files) > 0 {
-			set := m.newChangeSet(cs.TaskID, "", "", files, note)
+			set := m.newChangeSet(cs.TaskID, "", "", files, note, before)
 			if err = m.store(ctx, set); err == nil {
 				m.captured(set)
 			}

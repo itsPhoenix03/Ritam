@@ -25,6 +25,10 @@ import (
 // there is one, then answers the human.
 const writerHelperEnv = "RITAM_WRITER_HELPER"
 
+// writerSecretEnv, when set, is a value the writer's turn also writes, on
+// the second line of src/settings.env.
+const writerSecretEnv = "RITAM_WRITER_SECRET"
+
 func fakeWriterCLI() {
 	buf := make([]byte, 4096)
 	for {
@@ -35,6 +39,9 @@ func fakeWriterCLI() {
 	_ = os.MkdirAll("src", 0o700)
 	_ = os.WriteFile(filepath.Join("src", "cookie.go"), []byte("package src\n\nconst Path = \"/\"\n"), 0o600)
 	_ = os.WriteFile("NOTES.txt", []byte("cleared on logout\n"), 0o600)
+	if v := os.Getenv(writerSecretEnv); v != "" {
+		_ = os.WriteFile(filepath.Join("src", "settings.env"), []byte("# settings\nKEY="+v+"\n"), 0o600)
+	}
 	// A README the workspace already has is edited too.
 	if _, err := os.Stat("README.md"); err == nil {
 		_ = os.WriteFile("README.md", []byte("# cookies\n\nThey are cleared on logout.\n"), 0o600)

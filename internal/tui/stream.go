@@ -161,10 +161,22 @@ func isFailureEvent(t domain.EventType) bool {
 	case domain.EvtTaskFailed, domain.EvtRunFailed, domain.EvtAgentFailed, domain.EvtAuthorityViolation,
 		domain.EvtValidationRejected, domain.EvtDecisionRejected, domain.EvtProtectedFileRestored,
 		domain.EvtProtectedFileNotRestored, domain.EvtHookMissed, domain.EvtHookFailed, domain.EvtToolBlocked,
-		domain.EvtSandboxUnavailable, domain.EvtChangeConflicted, domain.EvtHoneytokenTripped:
+		domain.EvtSandboxUnavailable, domain.EvtChangeConflicted, domain.EvtHoneytokenTripped,
+		domain.EvtChangeCheckFailed:
 		return true
 	}
 	return false
+}
+
+// failureEvent is isFailureEvent for one event, where its details tell: a
+// change set whose checks found something critical is a failure, rejected
+// with the task paused; any other outcome of the checks is shown as a
+// warning, as a captured change is.
+func failureEvent(e domain.Event) bool {
+	if e.Type == domain.EvtChangeChecked {
+		return domain.Severity(e.Details["worst"]).Rank() >= domain.SeverityCritical.Rank()
+	}
+	return isFailureEvent(e.Type)
 }
 
 // eventPhrase renders an event as a short stream line. The event type is kept
