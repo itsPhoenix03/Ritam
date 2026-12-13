@@ -22,12 +22,12 @@ design. P2 and P3 are not in scope for now.
 
 ## Progress
 
-About 62% of the agreed scope is done by effort. Waves 0 to 2 of the
+About 63% of the agreed scope is done by effort. Waves 0 to 2 of the
 review fixes are done, apart from the steps that need a paid live run
 or a manual check by the owner (below). The design, which is most of
 what remains, has started: S-A1 to S-A4, S-B1 to S-B3, S-B5, M0, M1,
-R-A1 to R-A3, R-B1, R-B2 and R-C1 are on `dev`, and the next work
-packages are being built in their own worktrees.
+R-A1 to R-A3, R-B1, R-B2, R-C1 and R-D1 are on `dev`, and the next
+work packages are being built in their own worktrees.
 
 | Part | State |
 |---|---|
@@ -36,7 +36,7 @@ packages are being built in their own worktrees.
 | Wave 2 (P1), lanes A to G | done |
 | Wave 2, lane H (review engine) | done |
 | Wave 2, lane I (TUI) | done; TUI-06 step 2 is P2 and waits on STO-17 |
-| Design, 48 work packages (12 L, 28 M, 7 S) | S-A1 to S-A4, S-B1 to S-B3, S-B5, M0, M1, R-A1 to R-A3, R-B1, R-B2 and R-C1 done; R-D1, R-C2 and R-B3 in progress |
+| Design, 48 work packages (12 L, 28 M, 7 S) | S-A1 to S-A4, S-B1 to S-B3, S-B5, M0, M1, R-A1 to R-A3, R-B1, R-B2, R-C1 and R-D1 done; R-C2, R-B3 and M2 in progress |
 
 ## Done: one commit per item, on `dev`
 
@@ -152,6 +152,7 @@ M0 and M1 were written as 5 and 6 and renumbered when merged.
 | 8e4a5ef | R-A3 | Check every captured change set and act on what the checks find |
 | 250d3eb | R-A3, R-C1 | Give the change checks the paths the verification relies on |
 | 20c1132 | R-B2 | Give each task a review policy and roles of its own |
+| 72fbec4 | R-D1 | Follow the scripts npm, pnpm, yarn, bun, make and just run |
 
 ## Still to do in wave 2
 
@@ -318,6 +319,20 @@ on STO-17's incremental reads; P2 is not in the agreed scope.
     - calls refused because a role was narrowed mid-turn count toward
       the three-refusal rule, which stops the turn and pauses the task;
     - `scope` is stored but has no setting or command yet.
+20. R-D1 chose these for following the scripts a call runs
+    (`review.scripts`):
+    - which shell runs a script's line: on Windows each npm-family
+      and make line is read both as cmd and as sh, elsewhere as sh;
+      make's `SHELL` and just's `shell` setting pick one when they
+      name a known shell and leave the script unresolved otherwise;
+      bun's own shell is read as sh;
+    - a project may turn following on and raise `depth`, never the
+      reverse; `depth` is 1 to 5, 3 by default;
+    - a script that cannot be read whole is asked about at levels 0
+      to 2 and in manual mode, and only recorded, as info, at level
+      3, through a new rule key, `severity_at_level_3`;
+    - a review given no access level reads as level 0, files only,
+      the strictest.
 
 ## Live checks the owner runs (paid, `RITAM_LIVE=1`)
 
@@ -535,6 +550,26 @@ repository or a real project.
     which refuses held ones and holds a changed project command again,
     choose the isolation for `auto`, and run `.bat` and `.cmd`
     programs properly.
+- Scripts a call runs (R-D1):
+  - the scripts that `install`, `ci`, `version` and `publish` run on
+    their own (lifecycle scripts) are not followed, since the design
+    names only `run` and its kin;
+  - `MAKEFILES` and `MAKEFLAGS` are not read;
+  - a recipe whose program is a make variable (`$(CC)`) is asked
+    about at every level through `obf.indirect-program`, so make in
+    a C project asks;
+  - the older `seq.build-file-then-build` still asks when the write
+    was in an earlier call;
+  - a finding of a rule on `Inputs` does not say which script it
+    came through;
+  - the reader test's Windows link case is skipped without the
+    privilege to make a link; the facts tests cover it;
+  - S-B4's grant check must not hold a command from a script (`Via`
+    set) to the allowed-command list, but must still check it
+    against `DangerousCommands`. The hook payload carries `via`;
+  - R-D2 can use `Call.Scripts` (each runner's `Via`, the files it
+    read or looked for, and why it is unresolved) and
+    `Call.ScriptsUnresolved()`.
 - Prompt metrics and short ids (M0 and M1):
   - a turn whose usage report never comes (Codex failing before
     `turn.completed`) keeps waiting for one, so the agent's next
