@@ -58,6 +58,15 @@ const reviewerBoard = "" +
 	"- opus-1: waiting on sonnet-1 (QUESTION, 1m)\n" +
 	"- sonnet-1: owes opus-1 a reply (QUESTION, 1m)"
 
+// reviewRequestBoard is the team board when sonnet-1, the task's reviewer,
+// owes the orchestrator a review of codex-1's change.
+const reviewRequestBoard = "" +
+	"id        model              role                  files      commands    state    spent\n" +
+	"opus-1    claude opus        authority             write      no          working  $0.42\n" +
+	"sonnet-1  claude sonnet      supporting, reviewer  read-only  no          idle     $0.00\n" +
+	"codex-1   codex gpt-5-codex  supporting            write      build/test  idle     n/a\n" +
+	"- sonnet-1: owes a review of CS-7 (REVIEW_REQUEST, 0s)"
+
 func goldenRules(self domain.AgentID) string {
 	g := Grant{Level: domain.AccessBuildAndTest}
 	if self == "codex-1" {
@@ -140,9 +149,26 @@ func goldenInputsWith(ids bool) map[string]goldenInput {
 	review := domain.Message{FromAgent: "opus-1", ToAgent: "sonnet-1", Type: domain.MsgQuestion,
 		Content:  "codex-1 changed auth/logout.go to clear the cookie with Path=/. Review it: is every logout path covered?",
 		Metadata: map[string]string{ports.TeamMetadataKey: reviewerBoard}}
+	// The orchestrator's request for a review, as it renders one, reaching
+	// the reviewer as its first contact with the task.
+	reviewRequest := domain.Message{FromAgent: domain.OrchestratorID, ToAgent: "sonnet-1", Type: domain.MsgReviewRequest,
+		RequiresResponse: true,
+		Content: "Review CS-7 by codex-1 (3 files, +41 −3) for TASK-007: Fix the logout cookie bug.\n" +
+			"Files:\n" +
+			"  M auth/logout.go  +12 −3\n" +
+			"  A auth/logout_test.go  +28 −0\n" +
+			"  M go.sum  +1 −0\n" +
+			"Automated findings:\n" +
+			"  F1 CC-DEPS (suspicious) go.sum: go.sum changed without go.mod\n" +
+			"Check: it does what the task asks; the tests cover it; nothing unrelated changed; each finding above " +
+			"(say why it is fine or not).\n" +
+			"Reply with a REVIEW to codex-1 with change=CS-7 and verdict approve, changes or reject.",
+		Metadata: map[string]string{ports.TeamMetadataKey: reviewRequestBoard, domain.MetaChange: "CS-7",
+			domain.MetaChangeHash: "sha256:" + strings.Repeat("ab", 32)}}
 
 	if ids {
-		for i, m := range []*domain.Message{&assignment, &delegate, &resumed, &combined, &rebuilt, &knowledge, &review} {
+		for i, m := range []*domain.Message{&assignment, &delegate, &resumed, &combined, &rebuilt, &knowledge, &review,
+			&reviewRequest} {
 			m.ShortID = domain.ShortIDFor(i + 1)
 			m.Metadata[ports.ShortIDsMetadataKey] = "on"
 		}
@@ -159,6 +185,9 @@ func goldenInputsWith(ids bool) map[string]goldenInput {
 		// A reviewer is read-only whatever it was granted, so it has no
 		// write rules, and it is offered only what its role may send.
 		"reviewer_turn": {true, t, review, testDialect, "", domain.RoleReviewer},
+		// The orchestrator asks the reviewer for a review, and its brief
+		// says how to answer one.
+		"review_request": {false, t, reviewRequest, testDialect, "", domain.RoleReviewer},
 	}
 }
 
@@ -336,6 +365,7 @@ func TestPromptStatsSectionsSumToTotal(t *testing.T) {
 		"rebuilt_session":          {SectionKnowledge, SectionWriteRules},
 		"knowledge_turn":           {SectionRecap},
 		"reviewer_turn":            {SectionRecap, SectionKnowledge, SectionWriteRules},
+		"review_request":           {SectionRecap, SectionKnowledge, SectionWriteRules},
 	}
 	golden := goldenPrompts()
 	for name, in := range goldenInputs() {

@@ -308,7 +308,11 @@ func (o *Orchestrator) dropAgent(ctx context.Context, t *domain.Task, agent doma
 			map[string]string{"request": string(q.ID)})
 		to, mode := t.AuthorityAgent, "closed" // recorded; the authority hears it in one notice below
 		content := fmt.Sprintf("%s was dropped from the task; this %s to it is closed as unanswered.", agent, q.Type)
+		cs, review := domain.ReviewRequestOf(q)
 		switch {
+		case review:
+			closed = append(closed, fmt.Sprintf("the orchestrator's request for its review of %s is closed as unanswered",
+				cs.Short()))
 		case q.FromAgent == t.AuthorityAgent:
 			closed = append(closed, fmt.Sprintf("your %s to it (%q) is closed as unanswered", q.Type, excerpt(q.Content, 120)))
 		case t.HasParticipant(q.FromAgent) && q.FromAgent != agent:

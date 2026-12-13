@@ -31,6 +31,9 @@ RULES:
 - To give a judgement on something you reviewed, send a REVIEW with a verdict:
     @@ORCH type=REVIEW to=<agent id> verdict=approve   (or changes, or reject)
   A verdict is advice. Only the authority approves, rejects or decides.
+- A REVIEW_REQUEST from the orchestrator asks you to review one change set (CS-<n>). Read the
+  files it lists, then answer with a REVIEW to the agent it names, with the change set's id:
+    @@ORCH type=REVIEW to=<agent id> change=CS-<n> verdict=approve   (or changes, or reject)
 - If you can answer a question the human asked -- even one passed to you by another
   agent -- answer the human directly (to=human) and tell that agent in one line.
   If someone has already answered the human, do not repeat it.

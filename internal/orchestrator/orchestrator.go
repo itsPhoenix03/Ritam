@@ -460,7 +460,11 @@ func (o *Orchestrator) remind(ctx context.Context, t *domain.Task, q *domain.Mes
 		"answer. Reply to=human now with the answer, or with what you are still waiting for. If another "+
 		"agent has already answered the human, say so to the human in one line.",
 		excerpt(q.Content, threadExcerptChars))
-	if q.FromAgent != domain.HumanAgentID {
+	if cs, ok := domain.ReviewRequestOf(q); ok {
+		// Nobody replies to the orchestrator: the reminder says what the
+		// REVIEW must name to answer the request.
+		summary, content = reviewReminder(t, q, cs)
+	} else if q.FromAgent != domain.HumanAgentID {
 		summary = fmt.Sprintf("reminder: %s's %s to %s is unanswered", q.FromAgent, q.Type, q.ToAgent)
 		content = fmt.Sprintf("Reminder from the orchestrator: %s asked you (%s) %q and has had no reply. "+
 			"Reply to %s now, or say why you cannot.", q.FromAgent, q.Type, excerpt(q.Content, threadExcerptChars), q.FromAgent)
@@ -1667,7 +1671,9 @@ func (o *Orchestrator) headerExample(t *domain.Task, agent domain.AgentID) strin
 	}
 	if ledger, err := o.ledger(context.Background(), t.ID); err == nil {
 		for _, r := range domain.OpenRequests(ledger) {
-			if r.Message.ToAgent == agent {
+			// A request of the orchestrator's is not answered to it, which
+			// is never a recipient.
+			if r.Message.ToAgent == agent && r.Message.FromAgent != domain.OrchestratorID {
 				typ, to = domain.MsgAnswer, r.Message.FromAgent
 				break
 			}
@@ -2078,6 +2084,13 @@ func oldestLeaf(ledger []domain.Request) *domain.Request {
 // abandon closes an agent's request that stayed unanswered after a reminder.
 func (o *Orchestrator) abandon(ctx context.Context, t *domain.Task, ledger []domain.Request, r domain.Request) {
 	q := r.Message
+	if cs, ok := domain.ReviewRequestOf(q); ok {
+		// The orchestrator asked, and it is never a recipient: the note
+		// below, sent to the asker, would be refused, and the request
+		// would never close.
+		o.abandonReview(ctx, t, q, cs)
+		return
+	}
 	var root *domain.Request
 	for i := range ledger {
 		if ledger[i].Message.ID == r.Thread {
@@ -2966,8 +2979,13 @@ func (o *Orchestrator) resumeAfterPause(ctx context.Context, t *domain.Task, pau
 		if _, seen := owe[q.ToAgent]; !seen {
 			order = append(order, q.ToAgent)
 		}
-		owe[q.ToAgent] = append(owe[q.ToAgent],
-			fmt.Sprintf("%s's %s: %q", q.FromAgent, q.Type, excerpt(q.Content, threadExcerptChars)))
+		item := fmt.Sprintf("%s's %s: %q", q.FromAgent, q.Type, excerpt(q.Content, threadExcerptChars))
+		if cs, ok := domain.ReviewRequestOf(q); ok {
+			// Answered to the orchestrator, it would be refused.
+			item = fmt.Sprintf("the orchestrator's request for your REVIEW of %s (send it with change=%s)",
+				cs.Short(), cs.Short())
+		}
+		owe[q.ToAgent] = append(owe[q.ToAgent], item)
 	}
 	failedFor, retried := strings.CutPrefix(pausedFor, resumedAfterFailure)
 	if len(order) == 0 || (retried && !slices.Contains(order, t.AuthorityAgent)) {

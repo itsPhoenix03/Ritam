@@ -45,7 +45,12 @@ func writeIncoming(p *promptBuilder, t *domain.Task, m domain.Message) {
 		p.section(SectionFraming)
 		b.WriteString(framingRule)
 		p.section(SectionIncoming)
-		if domain.FromOrchestrator(&m) {
+		if cs, ok := domain.ReviewRequestOf(&m); ok {
+			// A request for a review asks for a reply, so it is framed as a
+			// message, not as a notice that needs none, and the frame
+			// names the change set the reply must name.
+			fmt.Fprintf(b, "\n--- INCOMING %s FOR %s FROM %s%s ---\n", m.Type, cs.Short(), domain.OrchestratorID, frameID(m))
+		} else if domain.FromOrchestrator(&m) {
 			// Shown as "INCOMING ERROR FROM human", a notice about an agent's
 			// own unreadable reply had it apologising to the human.
 			fmt.Fprintf(b, "\n--- NOTICE FROM %s%s ---\n", domain.OrchestratorID, frameID(m))
@@ -126,6 +131,9 @@ func WriteTeamStatus(b *strings.Builder, t *domain.Task, m domain.Message) {
 func WorkingOn(m domain.Message) string {
 	if n := m.Metadata[ports.BatchMetadataKey]; n != "" {
 		return "working on " + n + " new messages"
+	}
+	if cs, ok := domain.ReviewRequestOf(&m); ok {
+		return "working on a review of " + cs.Short()
 	}
 	if domain.FromOrchestrator(&m) {
 		return "working on a notice from " + string(domain.OrchestratorID)

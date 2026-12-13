@@ -543,7 +543,12 @@ func combine(msgs []*domain.Message) *domain.Message {
 		// agent's own unreadable reply had agents writing to the human about
 		// their format mistakes.
 		what, from := string(m.Type), string(m.FromAgent)
+		cs, review := domain.ReviewRequestOf(m)
 		switch {
+		case review:
+			// It asks for a reply, unlike a notice; its frame names the
+			// change set the reply must name.
+			what, from = string(m.Type)+" for "+cs.Short(), string(domain.OrchestratorID)
 		case domain.FromOrchestrator(m):
 			what, from = "NOTICE", string(domain.OrchestratorID)
 		case m.FromAgent == domain.HumanAgentID:
@@ -618,7 +623,11 @@ func (o *Orchestrator) teamBoard(t *domain.Task, ledger []domain.Request, ib *ta
 			if q.FromAgent == p && q.ToAgent != domain.BroadcastAgentID {
 				parts = append(parts, fmt.Sprintf("waiting on %s (%s, %s)", q.ToAgent, q.Type, age))
 			}
-			if q.ToAgent == p {
+			if cs, ok := domain.ReviewRequestOf(q); ok && q.ToAgent == p {
+				// Nobody replies to the orchestrator: what is owed is the
+				// review.
+				parts = append(parts, fmt.Sprintf("owes a review of %s (%s, %s)", cs.Short(), q.Type, age))
+			} else if q.ToAgent == p {
 				parts = append(parts, fmt.Sprintf("owes %s a reply (%s, %s)", q.FromAgent, q.Type, age))
 			}
 		}

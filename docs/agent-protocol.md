@@ -15,11 +15,11 @@ The provider-neutral message protocol agents use to talk to the orchestrator and
 | `Type` | One of the types in section 2. |
 | `Content` | Free text. |
 | `Timestamp`, `Round` | Set by `Route`; `Round` is the task's round at routing time. |
-| `RequiresResponse` | Set by the human's messages and the opening assignment; for agents, whether a message asks for a reply is read from its type (`ExpectsResponse`: `DELEGATE`, `QUESTION`, `IMPLEMENT`, `REQUEST_CHANGE`). |
+| `RequiresResponse` | Set by the human's messages and the opening assignment; for agents, whether a message asks for a reply is read from its type (`ExpectsResponse`: `DELEGATE`, `QUESTION`, `IMPLEMENT`, `REQUEST_CHANGE`, and the orchestrator's `REVIEW_REQUEST`). |
 | `ShortID` | `M<n>`, the message's number within its task in the order messages are recorded, given by `MessageRepository.Append` in the same transaction as the row (`sequences` row `msg:<taskId>`). Agents cite it in `re=` and `refs=`. Messages recorded before short ids existed have none. |
 | `InReplyTo` | Pins a reply to one request: the header's `re=` (or `in_reply_to=`), the mock agents' replies and the orchestrator's own notes set it. An agent's value is checked before the message is recorded (section 6). |
 | `Refs` | Up to five other messages of the task the reader should know about: the header's `refs=`, checked like `re=`. |
-| `Metadata` | Extras: a `REVIEW`'s `verdict`, the change set a message is about (`change`), a `FINAL_DECISION`'s `decision`/`reasoning`/`evidence`, the orchestrator's note kind, and the per-delivery context added for the recipient (section 7). Never credentials. |
+| `Metadata` | Extras: a `REVIEW`'s `verdict`, the change set a message is about (`change`) and, on a `REVIEW_REQUEST`, its hash (`hash`), a `FINAL_DECISION`'s `decision`/`reasoning`/`evidence`, the orchestrator's note kind, and the per-delivery context added for the recipient (section 7). Never credentials. |
 
 ## 2. Types and who may send them
 
@@ -42,6 +42,7 @@ The provider-neutral message protocol agents use to talk to the orchestrator and
 | `REJECT` | turn it down, saying why | authority only |
 | `FINAL_DECISION` | the outcome; ends the task | authority only |
 | `ERROR` | how the orchestrator reports a refused or unreadable reply | offered to no agent |
+| `REVIEW_REQUEST` | review one change set, and reply with a `REVIEW` naming it | the orchestrator only; offered to no agent and refused from every agent |
 
 `MessageType.RequiresAuthority()` is true for the seven authority-only types. A supporting agent is offered only the others (`domain.AllowedTypes`), and a refusal tells it what to send instead (`domain.SupportingAlternative`): a `REVIEW` with a verdict instead of `APPROVE`/`REJECT`/`REQUEST_CHANGE`, a `QUESTION` instead of `DELEGATE`/`IMPLEMENT`/`TASK_ASSIGNMENT`, a `PROPOSAL` instead of `FINAL_DECISION`.
 
@@ -55,11 +56,13 @@ An agent's role narrows this further (`domain.AllowedTypesFor`, with the role re
 
 The task's authority may send every type whatever its role, though a `REVIEWER` or `OBSERVER` holding it is still read-only. Each agent's prompt offers only what its role may send. A refused type is a `ROLE_VIOLATION`, whose notice says what the role may send instead (`domain.AlternativeFor`): a reviewer asked for `IMPLEMENTATION_RESULT` or `TEST_RESULT` is pointed at a `REVIEW` or `INFORMATION`, an observer at `INFORMATION`, `STATUS_UPDATE` or a question to `human`. An agent's `ERROR` is accepted from every role, although no agent is offered it.
 
+A `REVIEW_REQUEST` is the orchestrator's alone (`MessageType.OrchestratorOnly`). `AllowedTypesFor` offers it to no role, the authority's included, so an agent's is a `ROLE_VIOLATION` whatever its role and whether or not it holds the authority; the notice says to send the agent a `QUESTION` naming the change set (`change=CS-7`) instead.
+
 ## 3. The three kinds of sender
 
 - **Agents**, through their adapters. Everything they send is validated.
 - **The human** (`human`): instructions, follow-ups, the opening assignment, a rejection of a held decision (sent as a `REJECT` to the authority). The human's messages are checked only for routing, never for authority or the task's state.
-- **The orchestrator** (`orchestrator`): its own notes to agents, sent as `INFORMATION` (reminders, checkpoints, resume and retry notes, authority changes, requests closed as unanswered, a dropped agent, a deferred decision, what the automated checks found in a change set) or `ERROR` (a refused action, an unreadable or partly readable reply), each marked with metadata naming its kind. The prompts show them as notices that need no reply. A note never opens or answers a request, and an agent addressing `orchestrator` is refused with a reason. History written before the orchestrator had its own id recorded these notes as `human`; `domain.FromOrchestrator` recognises them by their metadata, and every reader of the history uses that one rule.
+- **The orchestrator** (`orchestrator`): its own notes to agents, sent as `INFORMATION` (reminders, checkpoints, resume and retry notes, authority changes, requests closed as unanswered, a dropped agent, a deferred decision, what the automated checks found in a change set) or `ERROR` (a refused action, an unreadable or partly readable reply), each marked with metadata naming its kind. The prompts show them as notices that need no reply. It also asks one agent to review one change set with a `REVIEW_REQUEST` (section 5), which is not a note: it is framed as a message (`--- INCOMING REVIEW_REQUEST FOR CS-7 FROM orchestrator ---`) and asks for a `REVIEW`. A note never opens or answers a request, and an agent addressing `orchestrator` is refused with a reason. History written before the orchestrator had its own id recorded these notes as `human`; `domain.FromOrchestrator` recognises them by their metadata, and every reader of the history uses that one rule.
 
 Neither `human` nor `orchestrator` (nor `*`) can be an agent's id: recruiting and task creation refuse them.
 
@@ -70,6 +73,15 @@ Neither `human` nor `orchestrator` (nor `*`) can be an agent's id: recruiting an
 ## 5. Requests and answers
 
 The request ledger (`domain.BuildLedger`) is derived from the history whenever it is needed. A message opens a request when it is addressed to one party and asks for a reply (by type for agents, by `RequiresResponse` for the human); the opening assignment, `ERROR`, `FINAL_DECISION` and broadcasts do not. A message that names the request it answers (`InReplyTo`, an agent's `re=`) closes that request and no other. Otherwise, a later message from the recipient to the asker (or a broadcast) closes it, with two exceptions: a `QUESTION` back does not answer the request it asks about, and a `STATUS_UPDATE` does not finish a `DELEGATE`, `IMPLEMENT` or `REQUEST_CHANGE` (it does answer a `QUESTION`, or the human). A reply to whoever started a chain of requests closes the chain down to the agent replying. The orchestrator's notes neither open nor close requests, except its closing note for a request left unanswered after a reminder.
+
+**Review requests.** `Orchestrator.RequestReview` asks one agent to review one change set with a `REVIEW_REQUEST` from `orchestrator`, which opens a request owed by that agent; one from anyone else opens nothing. Only that agent's `REVIEW` with a verdict closes it, and only one that names the change set (`change=CS-7`) or the request (`re=`): a review of another change set, another agent's, or one without a verdict leaves it open, and no reply closes it by position. The request says which change set, by whom and how large, for which task; its files with the lines added and removed; what the automated checks found, with the human's waivers, or that they have not run; what to check; and whom to send the `REVIEW` to: the change's author when that is another agent still on the task, else the authority, else `human`. It names the patch only when the file is there, as kept for the human, since the review refuses agents' reads of `.ritam/`; it names no verification result yet. File names and the checks' text are written one to a line, Go-quoted when they are not plain printable text, so none can start a line of its own. The reviewer answers with, for example:
+
+```
+@@ORCH type=REVIEW to=codex-1 change=CS-7 verdict=approve        (Claude Code)
+##CODEX TYPE=REVIEW TO=codex-1 CHANGE=CS-7 VERDICT=approve       (Codex)
+```
+
+A reviewer's role guide explains this in its dialect; another agent asked has the request's last line. `RequestReview` refuses (`ErrReviewRefused`), sending nothing, a task finished or not yet started, a change set reverted, superseded or landed, a reviewer that is not an agent on the task, was dropped or is an observer, the change's author unless the task's policy allows it (`allowSelf`), and an agent already asked for that change set that has not answered. The chase reminds the agent once, naming the change set its `REVIEW` must name, and after another wait closes the request as unanswered: the closing note is addressed to the agent, recorded and delivered to nobody, and a `RequestAbandoned` event names the change set (`changeSet`). A resume asks for the review again, and the team board shows it as `owes a review of CS-7`. Nothing calls `RequestReview` on its own yet, and no decision waits for a review. Tests: `TestReviewRequestOpensLedgerRequest`, `TestReviewWithChangeClosesRequest`, `TestAReviewRequestIsRefused`, `TestAHostileFileNameStaysOnItsLine`, `TestChaseRemindsReviewer`.
 
 The ledger drives reminders, pauses for an unanswered human question, the caveat recorded on a decision taken with requests open (`CAVEAT:` in the decision's evidence, see `TestDecisionWithUnansweredQuestionIsRecorded`), and the hold on a decision while implementation is outstanding ([task-lifecycle.md](task-lifecycle.md)).
 
@@ -82,7 +94,7 @@ The ledger drives reminders, pauses for an unanswered human question, the caveat
 3. A task that is `PAUSED`, `COMPLETED`, `FAILED` or `CANCELLED` accepts nothing from an agent: `STATE_VIOLATION`.
 4. The sender must be a participant: `IDENTITY_VIOLATION`.
 5. An authority-only type from anyone but the task's authority: `AUTHORITY_VIOLATION`.
-6. A type the sender's role may not send, or an observer's `QUESTION` to anyone but `human`: `ROLE_VIOLATION` (section 2), reported as an `AuthorityViolation` event. An agent's `ERROR` is never refused for its role. Tests: `TestReviewerCannotSendImplementationResult`, `TestObserverOnlyInformational`.
+6. A type the sender's role may not send, or an observer's `QUESTION` to anyone but `human`: `ROLE_VIOLATION` (section 2), reported as an `AuthorityViolation` event. An agent's `ERROR` is never refused for its role; its `REVIEW_REQUEST` always is, the authority's included. Tests: `TestReviewerCannotSendImplementationResult`, `TestObserverOnlyInformational`, `TestAgentCannotSendReviewRequest`.
 7. A `REVIEW` verdict must read as approve, changes or reject (common spellings are normalised): else `PROTOCOL_VIOLATION`. A verdict on any other type is dropped.
 8. Routing: the recipient must be `*`, `human` or another participant of the task; empty, self-addressed, `orchestrator` or a non-participant is a `ROUTING_VIOLATION`.
 9. An `IMPLEMENT` to an agent that cannot write files is a `ROUTING_VIOLATION` naming the agents that can. `REQUEST_CHANGE` is let through: it is also how the authority asks a read-only reviewer to revise its own work.

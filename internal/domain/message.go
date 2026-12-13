@@ -29,6 +29,12 @@ const (
 	MsgFinalDecision        MessageType = "FINAL_DECISION"
 	MsgStatusUpdate         MessageType = "STATUS_UPDATE"
 	MsgError                MessageType = "ERROR"
+	// MsgReviewRequest is the orchestrator asking one agent to review one
+	// change set (Metadata[MetaChange]). Only the orchestrator sends it:
+	// the request is tracked until the agent asked answers it, and an
+	// agent that could send one could set another agent work in the
+	// orchestrator's name.
+	MsgReviewRequest MessageType = "REVIEW_REQUEST"
 )
 
 // AllMessageTypes lists every known message type, in protocol order.
@@ -37,7 +43,7 @@ func AllMessageTypes() []MessageType {
 		MsgTaskAssignment, MsgDelegate, MsgQuestion, MsgAnswer, MsgInformation,
 		MsgProposal, MsgReview, MsgChallenge, MsgApprove, MsgReject,
 		MsgRequestChange, MsgImplement, MsgImplementationResult, MsgTestResult,
-		MsgFinalDecision, MsgStatusUpdate, MsgError,
+		MsgFinalDecision, MsgStatusUpdate, MsgError, MsgReviewRequest,
 	}
 }
 
@@ -61,11 +67,16 @@ func IsKnownMessageType(t MessageType) bool {
 // be indistinguishable from a completed exchange.
 func (t MessageType) ExpectsResponse() bool {
 	switch t {
-	case MsgDelegate, MsgQuestion, MsgImplement, MsgRequestChange:
+	case MsgDelegate, MsgQuestion, MsgImplement, MsgRequestChange, MsgReviewRequest:
 		return true
 	}
 	return false
 }
+
+// OrchestratorOnly reports whether only the orchestrator may send this
+// message type. No agent is offered it, whatever its role, the task's
+// authority included, and the orchestrator refuses it from every agent.
+func (t MessageType) OrchestratorOnly() bool { return t == MsgReviewRequest }
 
 // RequiresAuthority reports whether only the task's authority agent may send
 // this message type. This is enforced by the orchestrator, never by prompting.
@@ -194,6 +205,24 @@ func (m *Message) Clone() *Message {
 // is about, read from the reply header (`change=CS-7`).
 const MetaChange = "change"
 
+// MetaChangeHash is the metadata key on the orchestrator's REVIEW_REQUEST
+// carrying the hash of the change set as it was when the review was asked
+// for: what the reviewer was asked to judge.
+const MetaChangeHash = "hash"
+
+// ReviewRequestOf returns the change set m asks to have reviewed when m is
+// the orchestrator's REVIEW_REQUEST; ok is false for any other message. It
+// is the one rule the ledger, the prompts and the team board read a review
+// request by. Only the orchestrator's own id counts: a REVIEW_REQUEST
+// from anyone else was refused, and must never pass for one. Nor does one
+// that names no change set, which no REVIEW could answer.
+func ReviewRequestOf(m *Message) (ChangeSetID, bool) {
+	if m == nil || m.Type != MsgReviewRequest || m.FromAgent != OrchestratorID {
+		return "", false
+	}
+	return ParseChangeSetID(m.Metadata[MetaChange])
+}
+
 // MetaHoneytoken marks a message an agent tried to send with a secret ritam
 // planted for the task in it. It is kept, with the secret removed, so the
 // human can see what was tried, but it was delivered to nobody: no reader
@@ -302,6 +331,9 @@ var observerTypes = []MessageType{MsgQuestion, MsgInformation, MsgStatusUpdate}
 // unreadable reply. An agent describing its own trouble says so in an ANSWER
 // or STATUS_UPDATE, which does not read as a protocol fault. The orchestrator
 // still accepts an agent's ERROR, from every role, as it always has.
+//
+// Nor is a type only the orchestrator sends (OrchestratorOnly), to any role
+// or to the authority, so the orchestrator refuses it from every agent.
 func AllowedTypesFor(role AgentRole, authority bool) []MessageType {
 	offered := func(t MessageType) bool { return !t.RequiresAuthority() }
 	switch {
@@ -314,7 +346,7 @@ func AllowedTypesFor(role AgentRole, authority bool) []MessageType {
 	}
 	var out []MessageType
 	for _, t := range AllMessageTypes() {
-		if t != MsgError && offered(t) {
+		if t != MsgError && !t.OrchestratorOnly() && offered(t) {
 			out = append(out, t)
 		}
 	}
@@ -327,7 +359,8 @@ func AllowedTypesFor(role AgentRole, authority bool) []MessageType {
 //
 // An observer is pointed at what it may send whatever it tried, since the
 // supporting alternatives (a REVIEW, a PROPOSAL, a QUESTION to an agent)
-// would be refused from it as well.
+// would be refused from it as well. Any other agent that tried to ask for
+// a review the way the orchestrator does is pointed at a QUESTION.
 func AlternativeFor(role AgentRole, t MessageType) string {
 	switch role {
 	case RoleObserver:
@@ -339,6 +372,10 @@ func AlternativeFor(role AgentRole, t MessageType) string {
 			return "a reviewer changes no files and runs no commands: send a REVIEW with your verdict, " +
 				"or INFORMATION with what you found"
 		}
+	}
+	if t.OrchestratorOnly() {
+		return "only the orchestrator asks for reviews; to have an agent look at a change, send it a " +
+			"QUESTION naming the change set (change=CS-7)"
 	}
 	return SupportingAlternative(t)
 }

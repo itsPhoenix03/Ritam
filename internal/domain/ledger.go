@@ -56,8 +56,11 @@ func opensRequest(m *Message) bool {
 	if m.ToAgent == BroadcastAgentID || m.ToAgent == "" || m.ToAgent == OrchestratorID || m.FromAgent == m.ToAgent {
 		return false
 	}
+	// A REVIEW_REQUEST is a request only from the orchestrator, which
+	// BuildLedger takes first; from anyone else it was refused, and nobody
+	// owes it anything.
 	switch m.Type {
-	case MsgTaskAssignment, MsgError, MsgFinalDecision:
+	case MsgTaskAssignment, MsgError, MsgFinalDecision, MsgReviewRequest:
 		return false
 	}
 	if m.FromAgent == HumanAgentID {
@@ -96,6 +99,38 @@ func answers(r *Request, m *Message) bool {
 	return true
 }
 
+// isReviewRequest reports whether r is the orchestrator's request for a
+// review, which only answersReview closes.
+func isReviewRequest(r *Request) bool {
+	_, ok := ReviewRequestOf(r.Message)
+	return ok
+}
+
+// answersReview reports whether m answers r, the orchestrator's request for
+// a review: a REVIEW with a verdict, from the agent asked, that names the
+// change set (change=) or, naming none, the request itself (re=). Where the
+// REVIEW is sent does not matter, since nobody replies to the orchestrator.
+//
+// A REVIEW that names another change set answers nothing here, whatever its
+// re= says: it judged something else. Nor does one without a verdict, which
+// judged nothing; the request stays open, and its reminder says what to
+// send. Any other message from the agent asked -- an answer to someone
+// else, a broadcast, a QUESTION back -- leaves it open as well.
+func answersReview(r *Request, m *Message) bool {
+	asked, ok := ReviewRequestOf(r.Message)
+	if !ok || m.Type != MsgReview || m.FromAgent != r.Message.ToAgent {
+		return false
+	}
+	if _, ok := VerdictOf(m); !ok {
+		return false
+	}
+	if named := m.Metadata[MetaChange]; named != "" {
+		id, ok := ParseChangeSetID(named)
+		return ok && id == asked
+	}
+	return m.InReplyTo != "" && m.InReplyTo == r.Message.ID
+}
+
 // BuildLedger reads the requests out of a task's message history, oldest
 // first.
 //
@@ -108,7 +143,10 @@ func answers(r *Request, m *Message) bool {
 // The orchestrator's notes are not part of the conversation: they neither
 // answer a request nor open one. Only the human answers a question put to
 // the human; a checkpoint arriving first used to count as the answer, and a
-// decision that should have waited for the human's reply went through.
+// decision that should have waited for the human's reply went through. The
+// orchestrator's REVIEW_REQUEST is the exception: it opens a request owed by
+// the agent asked, which only that agent's REVIEW of it closes
+// (answersReview).
 func BuildLedger(history []*Message) []Request {
 	var reqs []Request
 	index := map[MessageID]int{}
@@ -140,6 +178,16 @@ func BuildLedger(history []*Message) []Request {
 			}
 			continue
 		}
+		// The orchestrator's request for a review, owed by the agent it
+		// asks. It serves no request of anyone's, so it starts a thread of
+		// its own; a request to no agent in particular opens nothing.
+		if _, ok := ReviewRequestOf(m); ok {
+			if m.ToAgent != "" && !IsReservedAgentID(m.ToAgent) {
+				index[m.ID] = len(reqs)
+				reqs = append(reqs, Request{Message: m, Thread: m.ID})
+			}
+			continue
+		}
 		if FromOrchestrator(m) {
 			continue
 		}
@@ -148,6 +196,14 @@ func BuildLedger(history []*Message) []Request {
 		// it on as a request still owed.
 		if m.Metadata[MetaHoneytoken] != "" {
 			continue
+		}
+		// A review request is closed by the reviewer's REVIEW of it and by
+		// nothing else: the matching below, which pairs a reply with its
+		// asker, skips it, since nothing is ever sent to the orchestrator.
+		for i := range reqs {
+			if reqs[i].Open() && answersReview(&reqs[i], m) {
+				reqs[i].Answer = m
+			}
 		}
 		// First: does m answer something?
 		// InReplyTo pins the answer to one request -- but only when it names a
@@ -161,7 +217,7 @@ func BuildLedger(history []*Message) []Request {
 		// or not.
 		i, pinned := index[m.InReplyTo]
 		if m.InReplyTo != "" && pinned {
-			if reqs[i].Open() && reqs[i].Message.ToAgent == m.FromAgent &&
+			if reqs[i].Open() && !isReviewRequest(&reqs[i]) && reqs[i].Message.ToAgent == m.FromAgent &&
 				(m.ToAgent == reqs[i].Message.FromAgent || m.ToAgent == BroadcastAgentID) && answers(&reqs[i], m) {
 				reqs[i].Answer = m
 			}
@@ -169,7 +225,7 @@ func BuildLedger(history []*Message) []Request {
 		if m.InReplyTo == "" || !pinned || m.ToAgent == BroadcastAgentID {
 			for i := range reqs {
 				r := &reqs[i]
-				if !r.Open() || r.Message.ToAgent != m.FromAgent {
+				if !r.Open() || isReviewRequest(r) || r.Message.ToAgent != m.FromAgent {
 					continue
 				}
 				if (m.ToAgent == r.Message.FromAgent || m.ToAgent == BroadcastAgentID) && answers(r, m) {

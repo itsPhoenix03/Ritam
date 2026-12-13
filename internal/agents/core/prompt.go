@@ -459,6 +459,15 @@ func WriteRoleGuide(b *strings.Builder, role domain.AgentRole, authority bool, d
 		b.WriteString("- To give a judgement on something you reviewed, send a REVIEW with a verdict:\n")
 		fmt.Fprintf(b, "    %s %s=approve   (or changes, or reject)\n", d.Header("REVIEW", "<agent id>"), d.key("verdict"))
 		b.WriteString("  A verdict is advice. Only the authority approves, rejects or decides.\n")
+		if role == domain.RoleReviewer {
+			// The orchestrator tracks a request for a review until the
+			// REVIEW names what it asked about; a REVIEW that does not is
+			// advice, and the request stays open and is chased.
+			b.WriteString("- A REVIEW_REQUEST from the orchestrator asks you to review one change set (CS-<n>). Read the\n")
+			b.WriteString("  files it lists, then answer with a REVIEW to the agent it names, with the change set's id:\n")
+			fmt.Fprintf(b, "    %s %s=CS-<n> %s=approve   (or changes, or reject)\n", d.Header("REVIEW", "<agent id>"),
+				d.key("change"), d.key("verdict"))
+		}
 	}
 	b.WriteString("- If you can answer a question the human asked -- even one passed to you by another\n")
 	b.WriteString("  agent -- answer the human directly (to=human) and tell that agent in one line.\n")

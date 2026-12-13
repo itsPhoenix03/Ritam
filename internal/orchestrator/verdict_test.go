@@ -82,14 +82,18 @@ func TestAllowedTypesMatchWhatTheOrchestratorEnforces(t *testing.T) {
 		}
 	}
 	// The authority is offered every type but ERROR, which is the
-	// orchestrator's own way of reporting a refused or unreadable reply.
+	// orchestrator's own way of reporting a refused or unreadable reply,
+	// and REVIEW_REQUEST, which only the orchestrator sends.
 	for _, mt := range domain.AllowedTypes(true) {
 		if mt == domain.MsgError {
 			t.Error("no agent should be offered ERROR")
 		}
+		if mt == domain.MsgReviewRequest {
+			t.Error("no agent should be offered REVIEW_REQUEST")
+		}
 	}
-	if len(domain.AllowedTypes(true)) != len(domain.AllMessageTypes())-1 {
-		t.Error("the authority is offered every type but ERROR")
+	if len(domain.AllowedTypes(true)) != len(domain.AllMessageTypes())-2 {
+		t.Error("the authority is offered every type but ERROR and REVIEW_REQUEST")
 	}
 }
 

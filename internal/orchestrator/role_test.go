@@ -208,11 +208,17 @@ func TestAnAuthorityAndAnImplementerSendWhatTheyAlwaysCould(t *testing.T) {
 	}
 
 	// A reviewer or an observer that holds the task's authority decides.
+	// What only the orchestrator sends it may not send, as no agent may.
 	for _, holder := range []domain.AgentID{"rev", "obs"} {
 		task := roleTask()
 		task.AuthorityAgent = holder
 		for _, typ := range domain.AllMessageTypes() {
-			if err := roleAuthority().Authorize(task, &domain.Message{FromAgent: holder, ToAgent: "codex", Type: typ}); err != nil {
+			err := roleAuthority().Authorize(task, &domain.Message{FromAgent: holder, ToAgent: "codex", Type: typ})
+			if typ.OrchestratorOnly() {
+				if kind := kindOf(t, err); kind != orchestrator.ViolationRole {
+					t.Errorf("%s, the authority, sending %s: %q, want ROLE_VIOLATION", holder, typ, kind)
+				}
+			} else if err != nil {
 				t.Errorf("%s, the authority, sending %s: %v", holder, typ, err)
 			}
 		}
