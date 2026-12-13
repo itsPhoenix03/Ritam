@@ -22,10 +22,10 @@ design. P2 and P3 are not in scope for now.
 
 ## Progress
 
-About 65% of the agreed scope is done by effort. Waves 0 to 2 of the
+About 66% of the agreed scope is done by effort. Waves 0 to 2 of the
 review fixes are done, apart from the steps that need a paid live run
 or a manual check by the owner (below). The design, which is most of
-what remains, has started: S-A1 to S-A4, S-B1 to S-B3, S-B5, M0, M1,
+what remains, has started: S-A1 to S-A4, S-B1 to S-B3, S-B5, M0 to M2,
 R-A1 to R-A3, R-B1 to R-B3, R-C1, R-C2 and R-D1 are on `dev`, and the
 next work packages are being built in their own worktrees.
 
@@ -36,7 +36,7 @@ next work packages are being built in their own worktrees.
 | Wave 2 (P1), lanes A to G | done |
 | Wave 2, lane H (review engine) | done |
 | Wave 2, lane I (TUI) | done; TUI-06 step 2 is P2 and waits on STO-17 |
-| Design, 48 work packages (12 L, 28 M, 7 S) | S-A1 to S-A4, S-B1 to S-B3, S-B5, M0, M1, R-A1 to R-A3, R-B1 to R-B3, R-C1, R-C2 and R-D1 done; M2, R-C3 and M5e in progress |
+| Design, 48 work packages (12 L, 28 M, 7 S) | S-A1 to S-A4, S-B1 to S-B3, S-B5, M0 to M2, R-A1 to R-A3, R-B1 to R-B3, R-C1, R-C2 and R-D1 done; R-C3, M5e and M5b in progress |
 
 ## Done: one commit per item, on `dev`
 
@@ -130,8 +130,8 @@ mutants, all killed after 1fd92e8 added the tests that were missing.
 Each body ends with `Design WP <id> (design/<doc> §x). I1-I17 checked.`
 and a `Verify:` line. The design is in the `design/design/` folder.
 Storage migrations are numbered by their place in the list: S-A3 took
-5, M0 6 and M1 7, so the next work package that adds one takes 8.
-M0 and M1 were written as 5 and 6 and renumbered when merged.
+5, M0 6, M1 7 and M2 8, so the next work package that adds one takes
+9. M0 and M1 were written as 5 and 6 and renumbered when merged.
 
 | Commit | WP | Title |
 |---|---|---|
@@ -155,6 +155,8 @@ M0 and M1 were written as 5 and 6 and renumbered when merged.
 | 72fbec4 | R-D1 | Follow the scripts npm, pnpm, yarn, bun, make and just run |
 | bd213a8 | R-C2 | Run a verification command in the sandbox and condense its output |
 | 8edc880 | R-B3 | Let the orchestrator ask an agent to review a change set |
+| 0b758ab | M2 | Let a message that asks nothing wait for its recipient's next turn |
+| dff3ae6 | M2, R-B3 | Count a review request among the types that wake their recipient |
 
 ## Still to do in wave 2
 
@@ -371,6 +373,32 @@ on STO-17's incremental reads; P2 is not in the agreed scope.
     - a request left unanswered is closed with a note recorded to the
       reviewer, which wakes nobody;
     - the human's `REVIEW_REQUEST` is not refused, but opens nothing.
+23. M2 chose these for wake and passive deliveries. The first needs
+    your answer most:
+    - a `PROPOSAL` to everyone that asks nothing is passive, as the
+      design's rule 9 says. In the replay's three-agent deliberation
+      one agent then never takes a turn: the authority decides before
+      the task goes quiet, and that agent's recorded challenge goes
+      unused (7 turns become 5). Making such a proposal wake, or
+      having the authority mark it as needing a reply, keeps every
+      voice in a deliberation;
+    - an observer may get a turn from the quiescence rule, so a
+      question to it cannot stall the task, but ageing never wakes
+      it;
+    - the authority counts as the authority whatever role the task
+      gives it;
+    - a passive message past `communication.maxPassiveAge` wakes its
+      agent but stays under FYI;
+    - a reply wakes its recipient whenever the ledger counts it as
+      closing that recipient's request, whatever its type, since
+      agents choose reply types loosely;
+    - a `REVIEW` asking for changes or rejecting wakes whoever it is
+      addressed to, since the change set's author is not known where
+      the mode is decided;
+    - every note of the orchestrator's wakes but `retrying`, so a
+      kind added later wakes too;
+    - a copy to someone it was not addressed to, other than a
+      broadcast, is passive.
 
 ## Live checks the owner runs (paid, `RITAM_LIVE=1`)
 
@@ -568,7 +596,8 @@ repository or a real project.
     multi-line text, where a request quotes them;
   - two `RequestReview` calls at once may both send;
   - a request has no verification line until R-C3, and the authority
-    gets no passive copy until M2 is merged;
+    gets no passive copy of a `REVIEW` yet; M2's notes below say how
+    to send one;
   - for R-B4: `domain.ReviewRequestOf(m)` is the one rule for knowing
     a request, `answersReview` in `ledger.go` decides which `REVIEW`
     answers it, and the request carries `change=` and `hash=`, so a
@@ -620,6 +649,31 @@ repository or a real project.
     `timeout` as a failed gate, and takes the events' facts from the
     run's `Reason` and `Notes`. R-C4 has `Cancel(id)` and a summary
     ready to show.
+- Wake and passive deliveries (M2):
+  - acknowledgements are passive, not dropped, until M3;
+  - a passive delivery still queued when a task completes is cleared
+    with the queue;
+  - a `PROPOSAL` to everyone that asks nothing is passive (decision
+    23);
+  - the FYI rule line adds 119 bytes to every turn's prompt until M5a
+    moves it into the brief;
+  - the notice kinds `rebase-required`, `gates-passed`,
+    `verification-failed`, `budget` and `limit` do not exist yet;
+    they will wake, as every note but `retrying` does;
+  - replay turns per fixture, before and after: implement-review-
+    decide 7 and 7, long-session 61 and 61, one-question 3 and 3,
+    three-agent-deliberation 7 and 5. None ends in an idle pause;
+  - for M3: the pure acknowledgement check goes just before the last
+    `return DeliveryPassive` in `DeliveryModeFor`, and dropping one
+    means queueing it as acknowledged in `MessageBus.record`;
+  - for M4: the quiescence rule already waits on `ib.outputDue`; the
+    batch boundary can reuse it and run `flushPassiveIfQuiet` after
+    its settle window;
+  - for M5a: the FYI rule line (`writeRuleSection`) moves into the
+    brief, and the FYI section stays in each turn;
+  - for R-B5: to send the authority a passive copy, add it to the
+    message's delivery targets in `MessageBus`, keeping `ToAgent`
+    the addressee; `DeliveryModeFor` then makes the copy passive.
 - Scripts a call runs (R-D1):
   - the scripts that `install`, `ci`, `version` and `publish` run on
     their own (lifecycle scripts) are not followed, since the design
