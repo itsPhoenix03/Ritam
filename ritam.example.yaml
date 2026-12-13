@@ -342,6 +342,21 @@ review:
     # Deleting more files than this in one change needs a reviewer, as does
     # deleting more than 30% of a folder's files.
     maxDeletes: 20
+  # The scripts a call runs through npm, pnpm, yarn, bun, make or just are
+  # read from package.json, the makefile or the justfile when the call is
+  # made, and each of their commands is checked as one on the command line
+  # would be: allowing npm run build does not let a curl ... | sh in the
+  # build script through. Only files in the workspace are read, and nothing
+  # is run. A script that cannot be read whole (the file is missing or too
+  # large, the script is not in it, part of it is only known when it runs)
+  # is asked about at access levels 1 and 2 and in manual mode, and only
+  # recorded at level 3. depth is how many levels of scripts are followed (a
+  # script that runs npm run another is one more), 1 to 5. A project may
+  # follow more, never fewer: turning follow off or lowering depth is for
+  # your global settings only.
+  scripts:
+    follow: true
+    depth: 3
 
 # Change capture: what each turn of an agent that may write changed in the
 # workspace is stored as a change set (CS-001, ...) linked to the turn, and

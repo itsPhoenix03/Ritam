@@ -36,6 +36,10 @@ type Env struct {
 	// worse zone of the path as written and as resolved, and the rules see
 	// both (Path.Real).
 	Resolve func(string) string
+	// Scripts lets the parser read the scripts a call runs through npm run,
+	// make, just and the like, and check their lines; the zero value
+	// follows none.
+	Scripts ScriptFiles
 }
 
 // DefaultProtected is the file guard's list: what decides how things run

@@ -39,7 +39,7 @@ func (s *Set) Check(call *facts.Call, env facts.Env) []Finding {
 				continue
 			}
 			if m.command(r.match, c, false) && (r.unless == nil || !m.command(r.unless, c, true)) {
-				add(r, c.Raw)
+				add(r, viaEvidence(c.Via, c.Raw))
 			}
 		}
 	}
@@ -49,7 +49,7 @@ func (s *Set) Check(call *facts.Call, env facts.Env) []Finding {
 		}
 		for _, p := range call.Paths {
 			if m.pathRule(r, p) {
-				add(r, pathEvidence(p))
+				add(r, viaEvidence(p.Via, pathEvidence(p)))
 				break
 			}
 		}
@@ -64,7 +64,7 @@ func (s *Set) Check(call *facts.Call, env facts.Env) []Finding {
 				if c.Path != "" {
 					ev += " " + c.Path
 				}
-				add(r, ev)
+				add(r, viaEvidence(c.Via, ev))
 				break
 			}
 		}
@@ -75,7 +75,7 @@ func (s *Set) Check(call *facts.Call, env facts.Env) []Finding {
 		}
 		for _, u := range call.URLs {
 			if m.url(r.match, u) && (r.unless == nil || !m.url(r.unless, u)) {
-				add(r, u.Raw)
+				add(r, viaEvidence(u.Via, u.Raw))
 				break
 			}
 		}
@@ -107,6 +107,15 @@ func (s *Set) Check(call *facts.Call, env facts.Env) []Finding {
 // equals.
 func sortFindings(f []Finding) {
 	slices.SortStableFunc(f, func(a, b Finding) int { return int(b.Rule.Severity) - int(a.Rule.Severity) })
+}
+
+// viaEvidence is evidence found in a script the call runs, named after it:
+// "via npm run build: rm -rf /". The rest is the call's own.
+func viaEvidence(via, ev string) string {
+	if via == "" {
+		return ev
+	}
+	return "via " + via + ": " + ev
 }
 
 func clipEvidence(s string) string {
@@ -353,6 +362,9 @@ func hostMatch(pattern, host string) bool {
 func (m matcher) meta(k *cond) bool {
 	mf := m.call.Meta
 	if !boolIs(k.parseError, mf.ParseError) || !boolIs(k.limitExceeded, mf.LimitExceeded) || !boolIs(k.unknownTool, mf.UnknownTool) {
+		return false
+	}
+	if !boolIs(k.scriptUnresolved, m.call.ScriptsUnresolved()) {
 		return false
 	}
 	if len(k.tool) > 0 && !slices.Contains(k.tool, string(m.call.Kind)) {

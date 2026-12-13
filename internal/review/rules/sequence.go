@@ -20,6 +20,9 @@ type Step struct {
 	// Written are the texts the call wrote, by path, for checking a
 	// script that is run later in the turn.
 	Written map[string]string
+	// Scripts are the files the scripts the call runs were read, or looked
+	// for, from: package.json, a makefile, a justfile.
+	Scripts []string
 }
 
 // StepOf summarizes a call, its findings and the decision on it.
@@ -28,6 +31,13 @@ func StepOf(call *facts.Call, findings []Finding, decision string) Step {
 	for _, c := range call.Commands {
 		if c.Program != "" && !slices.Contains(s.Programs, c.Program) {
 			s.Programs = append(s.Programs, c.Program)
+		}
+	}
+	for _, sc := range call.Scripts {
+		for _, src := range sc.Sources {
+			if !slices.Contains(s.Scripts, src) {
+				s.Scripts = append(s.Scripts, src)
+			}
 		}
 	}
 	for _, f := range findings {
@@ -112,6 +122,11 @@ func (s *Set) CheckSequence(cur Step, h *History, env facts.Env) []Finding {
 		if n := r.match.within; n > 0 && len(window) > n {
 			window = window[len(window)-n:]
 		}
+		if r.match.sameCall {
+			// Both steps are the call itself: what it does first, then what it
+			// runs.
+			window = []Step{cur}
+		}
 		if ev, ok := sequenceFires(r.match, cur, window, env, fold); ok {
 			out = append(out, Finding{Rule: r, Evidence: ev})
 		}
@@ -164,6 +179,9 @@ func sequenceFires(k *cond, cur Step, window []Step, env facts.Env, fold bool) (
 // as it really is (pathViews): a file written through a link and run by its
 // real path is the same file.
 func sharedPath(first, last step, prev, cur Step, env facts.Env, fold bool) (string, bool) {
+	if last.script {
+		return scriptSource(first, prev, cur, env, fold)
+	}
 	for _, pc := range cur.Paths {
 		for _, vc := range pathViews(pc) {
 			if !pathFits(last, vc, env) {
@@ -177,6 +195,21 @@ func sharedPath(first, last step, prev, cur Step, env facts.Env, fold bool) (str
 					if vc.Path == vp.Path || fold && strings.EqualFold(vc.Path, vp.Path) {
 						return vc.Path, true
 					}
+				}
+			}
+		}
+	}
+	return "", false
+}
+
+// scriptSource finds a file the earlier call touched as its step says that
+// a script the current call runs is read from.
+func scriptSource(first step, prev, cur Step, env facts.Env, fold bool) (string, bool) {
+	for _, src := range cur.Scripts {
+		for _, pp := range prev.Paths {
+			for _, vp := range pathViews(pp) {
+				if pathFits(first, vp, env) && (vp.Path == src || fold && strings.EqualFold(vp.Path, src)) {
+					return src, true
 				}
 			}
 		}
@@ -206,6 +239,9 @@ func stepMatches(st step, x Step, env facts.Env) bool {
 		return false
 	}
 	if len(st.decision) > 0 && !slices.Contains(st.decision, x.Decision) {
+		return false
+	}
+	if st.script && len(x.Scripts) == 0 {
 		return false
 	}
 	if (len(st.access) > 0 || len(st.glob) > 0) && !slices.ContainsFunc(x.Paths, func(p facts.Path) bool {

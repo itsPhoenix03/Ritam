@@ -35,6 +35,9 @@ type ReviewConfig struct {
 	CLIHooks string `yaml:"cliHooks"`
 	// Changes says what the automated checks on a change set look for.
 	Changes ReviewChangesConfig `yaml:"changes"`
+	// Scripts says how the scripts a call runs through npm, make or just
+	// are checked (see ReviewScripts).
+	Scripts ReviewScripts `yaml:"scripts"`
 }
 
 // ReviewRules are patterns added to ritam's rules. A command pattern is

@@ -42,8 +42,8 @@ var keysFor = map[Target][]string{
 	OnContent:  {"scope", "path_glob", "regex_any"},
 	OnURL:      {"host_regex", "host_not", "scheme", "path_regex"},
 	OnInput:    {"regex_any"},
-	OnSequence: {"steps", "count", "within_calls"},
-	OnMeta:     {"parse_error", "limit_exceeded", "unknown_tool", "tool"},
+	OnSequence: {"steps", "count", "within_calls", "same_call"},
+	OnMeta:     {"parse_error", "limit_exceeded", "unknown_tool", "script_unresolved", "tool"},
 }
 
 // file is the rules file as written.
@@ -57,16 +57,17 @@ type file struct {
 }
 
 type rawRule struct {
-	ID       string    `yaml:"id"`
-	Category string    `yaml:"category"`
-	Severity string    `yaml:"severity"`
-	OS       strList   `yaml:"os"`
-	Dialect  strList   `yaml:"dialect"`
-	On       string    `yaml:"on"`
-	Match    *rawCond  `yaml:"match"`
-	Unless   *rawCond  `yaml:"unless"`
-	Reason   string    `yaml:"reason"`
-	Examples rawExamps `yaml:"examples"`
+	ID               string    `yaml:"id"`
+	Category         string    `yaml:"category"`
+	Severity         string    `yaml:"severity"`
+	OS               strList   `yaml:"os"`
+	Dialect          strList   `yaml:"dialect"`
+	On               string    `yaml:"on"`
+	Match            *rawCond  `yaml:"match"`
+	Unless           *rawCond  `yaml:"unless"`
+	SeverityAtLevel3 string    `yaml:"severity_at_level_3"`
+	Reason           string    `yaml:"reason"`
+	Examples         rawExamps `yaml:"examples"`
 }
 
 type rawCond struct {
@@ -109,13 +110,15 @@ type rawCond struct {
 	Scheme    strList `yaml:"scheme"`
 	PathRegex strList `yaml:"path_regex"`
 
-	ParseError    *bool `yaml:"parse_error"`
-	LimitExceeded *bool `yaml:"limit_exceeded"`
-	UnknownTool   *bool `yaml:"unknown_tool"`
+	ParseError       *bool `yaml:"parse_error"`
+	LimitExceeded    *bool `yaml:"limit_exceeded"`
+	UnknownTool      *bool `yaml:"unknown_tool"`
+	ScriptUnresolved *bool `yaml:"script_unresolved"`
 
 	Steps       []rawStep `yaml:"steps"`
 	Count       *rawCount `yaml:"count"`
 	WithinCalls int       `yaml:"within_calls"`
+	SameCall    bool      `yaml:"same_call"`
 }
 
 // rawSub is the path or url sub-map of a command rule.
@@ -138,6 +141,7 @@ type rawStep struct {
 	Decision     strList `yaml:"decision"`
 	SamePath     bool    `yaml:"same_path"`
 	SameCategory bool    `yaml:"same_category"`
+	Script       bool    `yaml:"script"`
 }
 
 type rawCount struct {
@@ -303,6 +307,16 @@ func (c *compiler) rule(raw *rawRule, categories map[string]string) (*Rule, erro
 	c.needs = ""
 	r := &Rule{ID: raw.ID, Category: raw.Category, Severity: sev, OS: raw.OS, Dialect: raw.Dialect, On: on,
 		Reason: strings.TrimSpace(raw.Reason)}
+	if raw.SeverityAtLevel3 != "" {
+		// Only lower: a level that allows more must never make a rule
+		// refuse more than it does at the levels allowing less.
+		if r.Level3, err = ParseSeverity(raw.SeverityAtLevel3); err != nil {
+			return fail("severity_at_level_3: %v", err)
+		}
+		if r.Level3 > sev {
+			return fail("severity_at_level_3 %s is above its severity %s: it may only lower it", r.Level3, sev)
+		}
+	}
 	if r.match, err = c.cond(raw.Match, on, keys); err != nil {
 		return fail("match: %v", err)
 	}
@@ -530,6 +544,7 @@ func (c *compiler) cond(raw *rawCond, on Target, keys []string) (*cond, error) {
 	lower(&out.scheme, raw.Scheme)
 	res(&out.pathRe, raw.PathRegex, "path_regex")
 	out.parseError, out.limitExceeded, out.unknownTool = raw.ParseError, raw.LimitExceeded, raw.UnknownTool
+	out.scriptUnresolved = raw.ScriptUnresolved
 
 	for _, rs := range raw.Steps {
 		st, err := c.step(rs)
@@ -544,7 +559,7 @@ func (c *compiler) cond(raw *rawCond, on Target, keys []string) (*cond, error) {
 		}
 		out.count = &countCond{of: st, min: raw.Count.Min}
 	}
-	out.within = raw.WithinCalls
+	out.within, out.sameCall = raw.WithinCalls, raw.SameCall
 	if on == OnSequence {
 		if (len(out.steps) == 0) == (out.count == nil) {
 			try(errors.New("a sequence rule has either steps or a count"))
@@ -552,7 +567,10 @@ func (c *compiler) cond(raw *rawCond, on Target, keys []string) (*cond, error) {
 		if len(out.steps) != 0 && len(out.steps) != 2 {
 			try(errors.New("a sequence rule has two steps: an earlier call, then the current one"))
 		}
-		if out.within < 1 {
+		switch {
+		case out.sameCall && (out.count != nil || out.within != 0):
+			try(errors.New("a same_call sequence rule has two steps and no within_calls: both are the current call"))
+		case !out.sameCall && out.within < 1:
 			try(errors.New("a sequence rule needs within_calls"))
 		}
 	}
@@ -581,6 +599,7 @@ func (c *compiler) step(raw rawStep) (step, error) {
 	errs = append(errs, err)
 	st.program = p
 	st.samePath, st.sameCategory = raw.SamePath, raw.SameCategory
+	st.script = raw.Script
 	return st, errors.Join(errs...)
 }
 
@@ -630,9 +649,11 @@ func usedKeys(r *rawCond) []string {
 	add("parse_error", r.ParseError != nil)
 	add("limit_exceeded", r.LimitExceeded != nil)
 	add("unknown_tool", r.UnknownTool != nil)
+	add("script_unresolved", r.ScriptUnresolved != nil)
 	add("steps", r.Steps != nil)
 	add("count", r.Count != nil)
 	add("within_calls", r.WithinCalls != 0)
+	add("same_call", r.SameCall)
 	return out
 }
 
@@ -663,10 +684,13 @@ type cond struct {
 	pathRe                   []*regexp.Regexp
 
 	parseError, limitExceeded, unknownTool *bool
+	scriptUnresolved                       *bool
 
 	steps  []step
 	count  *countCond
 	within int
+	// sameCall: both steps are the current call.
+	sameCall bool
 }
 
 // empty reports a block that checks nothing, which would fire on every
@@ -680,13 +704,16 @@ func (c *cond) empty() bool {
 		len(c.hostRe)+len(c.hostNot)+len(c.scheme)+len(c.pathRe)+len(c.steps) == 0 &&
 		c.programIndirect == nil && c.argcMax == nil && c.argsDynamic == nil && c.inlineCode == nil &&
 		c.inlineDynamic == nil && c.path == nil && c.url == nil && c.parseError == nil &&
-		c.limitExceeded == nil && c.unknownTool == nil && c.count == nil
+		c.limitExceeded == nil && c.unknownTool == nil && c.scriptUnresolved == nil && c.count == nil
 }
 
 // step is one step of a sequence rule, matched against an earlier call.
 type step struct {
 	category, rule, access, tool, glob, program, decision []string
 	samePath, sameCategory                                bool
+	// script: the call runs a script (npm run, make, just); with samePath,
+	// the path is the file the script was read from.
+	script bool
 }
 
 type countCond struct {

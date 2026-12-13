@@ -109,6 +109,10 @@ type sh struct {
 	// program writing the items.
 	item     *word
 	itemFrom string
+	// via names the script being parsed, "" outside one; scriptDepth is
+	// how many scripts deep it is.
+	via         string
+	scriptDepth int
 }
 
 // unknownRoot is sh.root for a NEWROOT only known at run time. No path can
@@ -135,6 +139,17 @@ type builder struct {
 	env   Env
 	call  *Call
 	nodes int
+	// files are the runners' files read for the call, by path, so each is
+	// read once and every runner sees the same content.
+	files map[string]readResult
+	// scriptRuns, scriptLines and scriptCmds count what following scripts
+	// took on, against its bounds; scriptCut says a script's commands were
+	// cut off at maxScriptCommands.
+	scriptRuns, scriptLines, scriptCmds int
+	scriptCut                           bool
+	// opaqueTag and opaqueN make the names standing for a runner's values.
+	opaqueTag string
+	opaqueN   int
 }
 
 func (b *builder) limit(note string) {
@@ -155,9 +170,20 @@ func (b *builder) note(n string) {
 	}
 }
 
-// budget counts a node and says whether parsing may go on.
+// budget counts a node and says whether parsing may go on. A script's
+// commands are counted apart, against a bound of their own that leaves the
+// script unresolved: the call's own budget is the call's, and a script
+// that fills it would leave the rest of the call unparsed.
 func (b *builder) budget(st *sh) bool {
-	b.nodes++
+	if st.via != "" {
+		if b.scriptCmds >= maxScriptCommands {
+			b.scriptCut = true
+			return false
+		}
+		b.scriptCmds++
+	} else {
+		b.nodes++
+	}
 	if b.nodes > maxNodes {
 		b.limit("more than 2000 commands")
 		return false
@@ -325,6 +351,7 @@ func (b *builder) command(rc *rawCmd, st *sh, wrapped []string) []*Command {
 	b.writes(c, rc, args, pf, st)
 	out = append(out, inner...)
 	out = append(out, b.unwrap(c, rc, args, pf, st, wrapped)...)
+	b.followScript(c, args, st)
 	if wrappers[c.Program] != wrapScriptBlock {
 		// A script block given to any other command may run: Measure-Command
 		// runs it, Register-EngineEvent -Action runs it later, a function

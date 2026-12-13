@@ -362,7 +362,8 @@ func Default() *Config {
 		TUI:       TUIConfig{DemoOnStart: false, UseMockAgents: true},
 		Backups: BackupConfig{Enabled: true, Keep: 5, Interval: 10 * time.Minute,
 			WhenProjectDeleted: "ask", DeleteAfterDays: 30},
-		Review:  ReviewConfig{Mode: ReviewAuto, AskTimeout: DefaultAskTimeout, Changes: defaultReviewChanges()},
+		Review: ReviewConfig{Mode: ReviewAuto, AskTimeout: DefaultAskTimeout,
+			Changes: defaultReviewChanges(), Scripts: defaultReviewScripts()},
 		Changes: defaultChanges(),
 		Sandbox: defaultSandbox(),
 		Verify:  defaultVerify(),
@@ -648,6 +649,7 @@ func (c *Config) Validate() error {
 		bad("proxy.port must be 1 to 65535, got %d", c.Proxy.Port)
 	}
 	errs = append(errs, c.Review.validate()...)
+	errs = append(errs, c.Review.Scripts.validate()...)
 	errs = append(errs, c.Changes.validate()...)
 	errs = append(errs, c.Sandbox.validate()...)
 	errs = append(errs, c.Verify.validate()...)

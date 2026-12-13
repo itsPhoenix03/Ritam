@@ -314,6 +314,7 @@ func Build(cfg *config.Config, log *logging.Logger) (*System, error) {
 	verifyCtl := newVerifyControl(cfg, cmp.Or(cfg.Runtime.HookRoot, ws.Root))
 	verifyCtl.guard = guard
 	reviewCtl.verify = verifyCtl
+	reviewCtl.level = func() domain.AccessLevel { l, _ := acc.Get(); return l }
 	asks := newApprovals(func(e domain.Event) { orch.Events.Publish(context.Background(), e) })
 	if reviewer != nil {
 		recordToolCalls(reviewer, orch, log)

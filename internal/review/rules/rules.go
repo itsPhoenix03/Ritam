@@ -92,6 +92,10 @@ type Rule struct {
 	ID       string
 	Category string
 	Severity Severity
+	// Level3 is the rule's severity at access level 3 (any command) when
+	// calls are not reviewed by hand, None when it has no other one there
+	// (severity_at_level_3 in the file). It is never above Severity.
+	Level3 Severity
 	// OS and Dialect limit where the rule applies; empty means everywhere.
 	OS, Dialect []string
 	On          Target
@@ -103,6 +107,24 @@ type Rule struct {
 	needs string
 	// Examples are the rule's own test cases.
 	Examples Examples
+}
+
+// AtLevel3 returns findings as they stand at access level 3, where the
+// human allowed any command and calls are not reviewed by hand: a rule with
+// a severity of its own there has it, and the most severe come first
+// again. A finding's Rule is then a copy of the rule with that severity;
+// the set's own rules are never changed.
+func AtLevel3(findings []Finding) []Finding {
+	out := slices.Clone(findings)
+	for i, f := range out {
+		if f.Rule.Level3 != None && f.Rule.Level3 < f.Rule.Severity {
+			r := *f.Rule
+			r.Severity = r.Level3
+			out[i].Rule = &r
+		}
+	}
+	sortFindings(out)
+	return out
 }
 
 // Disabled says why a rule never fires, or "".

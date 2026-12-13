@@ -105,7 +105,12 @@ type Call struct {
 	Paths    []Path
 	URLs     []URL
 	Contents []Content
-	Meta     MetaFacts
+	// Scripts are the scripts the call runs through npm run, make, just and
+	// the like, when Env.Scripts lets the parser follow them. The commands,
+	// paths, URLs and contents of their lines are in the lists above, each
+	// with its Via.
+	Scripts []Script
+	Meta    MetaFacts
 }
 
 // MetaFacts are the parser's findings about the call itself.
@@ -150,6 +155,10 @@ type Command struct {
 	// Remote: the command runs on another machine (ssh host cmd), so its
 	// paths are not this machine's.
 	Remote bool
+	// Via names the script the command is a line of, when the call runs it
+	// through a script runner: npm run build, make all, just test. "" for a
+	// command the call itself holds.
+	Via string
 }
 
 // Argline is the argument values joined by single spaces, a value only
@@ -213,11 +222,15 @@ type Path struct {
 	// Dynamic: part of the path is only known at run time.
 	Dynamic bool
 	Tool    ToolKind
+	// Via names the script it is in, as Command.Via does.
+	Via string
 }
 
 // URL is a URL or remote host a call contacts.
 type URL struct {
 	Raw, Scheme, Host, Path string
+	// Via names the script it is in, as Command.Via does.
+	Via string
 }
 
 // Content is text to scan: an edit's new text, inline code, a here-doc.
@@ -226,4 +239,6 @@ type Content struct {
 	// Path is the file written, for an edit.
 	Path string
 	Text string
+	// Via names the script it is in, as Command.Via does.
+	Via string
 }

@@ -69,6 +69,9 @@ type hookCommand struct {
 	Program string   `json:"program"`
 	Args    []string `json:"args"`
 	Raw     string   `json:"raw"`
+	// Via names the script the command is a line of, when the call runs
+	// one (npm run build); "" for the call's own.
+	Via string `json:"via,omitempty"`
 }
 
 type hookPathFact struct {
@@ -80,6 +83,8 @@ type hookPathFact struct {
 	Pattern string `json:"pattern,omitempty"`
 	Access  string `json:"access"`
 	Zone    string `json:"zone"`
+	// Via names the script the path is in, as a command's does.
+	Via string `json:"via,omitempty"`
 }
 
 // hookResult is one hook's answer.
@@ -120,7 +125,7 @@ func runHooks(ctx context.Context, hooks []Hook, t *Turn, call *Call, fc *facts.
 		ours.Rules = append(ours.Rules, f.Rule.ID)
 	}
 	for _, c := range fc.Commands {
-		hc := hookCommand{Program: c.Program, Raw: c.Raw}
+		hc := hookCommand{Program: c.Program, Raw: c.Raw, Via: c.Via}
 		for _, a := range c.Args {
 			hc.Args = append(hc.Args, a.Value)
 		}
@@ -128,7 +133,7 @@ func runHooks(ctx context.Context, hooks []Hook, t *Turn, call *Call, fc *facts.
 	}
 	for _, pa := range fc.Paths {
 		ours.Paths = append(ours.Paths, hookPathFact{Path: pa.Path, Real: pa.Real, Pattern: pa.Pattern,
-			Access: string(pa.Access), Zone: string(pa.Zone)})
+			Access: string(pa.Access), Zone: string(pa.Zone), Via: pa.Via})
 	}
 	oursJSON, _ := json.Marshal(ours)
 

@@ -51,6 +51,9 @@ type reviewControl struct {
 	// verify lists the project's held verification commands next to its
 	// held hooks; nil lists none.
 	verify *verifyControl
+	// level is the workspace's access level now, which some rules weigh;
+	// nil reads as files only, the strictest.
+	level func() domain.AccessLevel
 }
 
 func newReviewControl(cfg *config.Config, active bool) *reviewControl {
@@ -71,8 +74,14 @@ func newReviewControl(cfg *config.Config, active bool) *reviewControl {
 
 func (c *reviewControl) settings() review.Settings {
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	return review.Settings{Manual: c.live.Manual(), AskTimeout: c.live.Wait()}
+	s := review.Settings{Manual: c.live.Manual(), AskTimeout: c.live.Wait()}
+	level := c.level
+	c.mu.Unlock()
+	// Read outside the lock: the access has its own.
+	if level != nil {
+		s.Level = level()
+	}
+	return s
 }
 
 func (c *reviewControl) info() ports.ReviewInfo {
@@ -233,6 +242,11 @@ func reviewEnv(cfg *config.Config, ws config.Workspace) facts.Env {
 	// config.RealPath follows junctions too, which filepath.EvalSymlinks
 	// stopped doing in Go 1.23.
 	e.Resolve = func(p string) string { return config.RealPath(filepath.FromSlash(p)) }
+	// The scripts a call runs through npm, make or just are read from the
+	// workspace and checked line by line.
+	if s := cfg.Review.Scripts; s.Follow {
+		e.Scripts = review.ScriptFiles(ws.Root, s.Depth)
+	}
 	return e
 }
 

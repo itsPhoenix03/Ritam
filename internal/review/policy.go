@@ -46,7 +46,10 @@ type Policy struct {
 	// Grant checks a shell call against what the turn's agent may run now.
 	// A turn's CLI keeps the flags of the grant it started with, so a
 	// narrowing of the access since reaches the turn only here. nil: no
-	// check.
+	// check. The call's commands include the lines of the scripts it runs
+	// (npm run build), each with its Via: a human who allowed the runner's
+	// command allowed the project's script, so a check against the allowed
+	// commands leaves those out; the rules have checked them already.
 	Grant func(scope ports.TurnScope, call facts.Call) (ok bool, reason string)
 	// Role checks a call that may change something -- any call but a read
 	// or a search -- against what the turn's agent may do on its task now.
@@ -74,6 +77,19 @@ type Settings struct {
 	Manual bool
 	// AskTimeout is how long a call waits for the human's answer.
 	AskTimeout time.Duration
+	// Level is the workspace's access level. A rule may weigh less at level
+	// 3, where the human allowed any command (severity_at_level_3); the
+	// zero value, files only, is the strictest.
+	Level domain.AccessLevel
+}
+
+// weigh gives findings the severities they have under s: at access level 3
+// in auto mode a rule's own severity there; otherwise as they are.
+func (s Settings) weigh(findings []rules.Finding) []rules.Finding {
+	if s.Level == domain.AccessAnyCommand && !s.Manual {
+		return rules.AtLevel3(findings)
+	}
+	return findings
 }
 
 func (p *Policy) settings() Settings {
@@ -185,13 +201,13 @@ func (s *Server) review(ctx context.Context, t *Turn, p payload, raw []byte, cal
 	in := facts.Input{Provider: string(t.scope.Kind), Tool: p.ToolName, ToolInput: p.ToolInput, Cwd: p.Cwd}
 	fc := facts.Build(in, t.env)
 	t.addWritten(fc)
-	findings := pol.Rules.Check(fc, t.env)
 	set := pol.settings()
+	findings := set.weigh(pol.Rules.Check(fc, t.env))
 	d := decide(findings, set, fc.Kind)
 	// The turn's history may make it worse: a refusal tried another way, a
 	// script written then run.
 	cur := rules.StepOf(fc, findings, string(d.decision))
-	if seq := pol.Rules.CheckSequence(cur, t.history, t.env); len(seq) > 0 {
+	if seq := set.weigh(pol.Rules.CheckSequence(cur, t.history, t.env)); len(seq) > 0 {
 		d = decide(append(findings, seq...), set, fc.Kind)
 	}
 

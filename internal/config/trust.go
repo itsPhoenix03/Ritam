@@ -50,6 +50,8 @@ import (
 //   - weaken verification: turn it off, allow shells, isolate less, open
 //     the network, or have ritam run a command of its own that the human
 //     has not approved on this machine (see VerifyConfig).
+//   - check fewer of the scripts a call runs: turn review.scripts.follow
+//     off or lower review.scripts.depth (see ReviewScripts).
 //
 // What is held back can be set in the global settings file instead, which
 // is the user saying so on this machine. The communication settings are
@@ -293,6 +295,7 @@ func (c *Config) RestrictProject(global *Config, root string) (held []string) {
 	c.restrictReviewChanges(global.Review.Changes, hold)
 	c.restrictSandbox(global, hold)
 	c.restrictVerify(global, root, hold)
+	c.restrictScripts(global.Review.Scripts, hold)
 	return held
 }
 

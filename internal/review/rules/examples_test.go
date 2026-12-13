@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"os"
 	"sort"
 	"strings"
@@ -30,6 +31,47 @@ func exampleEnv(os string) facts.Env {
 	}
 	return facts.Env{OS: "linux", Workspace: "/home/me/proj", Build: "/home/me/proj/build", Home: "/home/me",
 		Temp: []string{"/tmp"}, RitamHome: "/home/me/.ritam"}
+}
+
+// exampleScripts are the example workspace's package.json, makefile and
+// justfile, by their names in it: a script npm, make or just runs in an
+// example is read from them.
+var exampleScripts = map[string]string{
+	"package.json": `{"scripts": {"build": "tsc", "test": "jest"}}`,
+	"Makefile":     "all:\n\techo ok\n",
+	"justfile":     "build:\n    echo ok\n",
+}
+
+// withScripts lets env follow the scripts of the example workspace.
+func withScripts(env facts.Env) facts.Env {
+	root := strings.ReplaceAll(env.Workspace, `\`, "/") + "/"
+	env.Scripts = facts.ScriptFiles{Depth: 3, Read: func(p string, limit int64) ([]byte, error) {
+		name, ok := strings.CutPrefix(p, root)
+		if env.OS != "linux" && !ok && strings.HasPrefix(strings.ToLower(p), strings.ToLower(root)) {
+			name, ok = p[len(root):], true
+		}
+		for k, v := range exampleScripts {
+			if ok && (k == name || env.OS != "linux" && strings.EqualFold(k, name)) {
+				return []byte(v), nil
+			}
+		}
+		return nil, fs.ErrNotExist
+	}}
+	return env
+}
+
+// exampleFires reports whether r fires on an example call. A sequence rule
+// whose steps are both the current call is tested on that call alone.
+func exampleFires(s *Set, r *Rule, call *facts.Call, env facts.Env) bool {
+	if r.On != OnSequence {
+		return s.Fires(r, call, env)
+	}
+	for _, f := range s.CheckSequence(StepOf(call, s.Check(call, env), "pass"), &History{}, env) {
+		if f.Rule == r {
+			return true
+		}
+	}
+	return false
 }
 
 // exampleOS picks the machine an example runs on: the rule's first OS, else
@@ -108,18 +150,18 @@ func TestEveryRuleExample(t *testing.T) {
 	var failed []string
 	total := 0
 	for _, r := range s.Rules {
-		if r.On == OnSequence || r.Disabled() != "" {
+		if r.On == OnSequence && !r.match.sameCall || r.Disabled() != "" {
 			continue
 		}
 		check := func(e Example, want bool) {
 			total++
-			env := exampleEnv(exampleOS(r, e))
+			env := withScripts(exampleEnv(exampleOS(r, e)))
 			call := exampleCall(e, env)
 			if call == nil {
 				t.Errorf("%s: unknown example kind %s", r.ID, e.Kind)
 				return
 			}
-			if s.Fires(r, call, env) != want {
+			if exampleFires(s, r, call, env) != want {
 				kind := "hit"
 				if !want {
 					kind = "miss"
