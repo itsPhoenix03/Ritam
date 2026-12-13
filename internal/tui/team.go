@@ -403,6 +403,8 @@ func (m Model) parseRecruit(rest string) (ports.RecruitInput, error) {
 			in.Role = domain.RoleImplementer
 		case "reviewer":
 			in.Role = domain.RoleReviewer
+		case "observer":
+			in.Role = domain.RoleObserver
 		case "writes", "write", "allowwrites":
 			in.AllowWrites = true
 		default:

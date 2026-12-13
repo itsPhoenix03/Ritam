@@ -42,6 +42,8 @@ type TurnScope struct {
 	// Writes says the turn may change the workspace: the agent may edit
 	// files, or run any command. Build commands at the lower levels write
 	// only to the agent's build folder, which change capture leaves out.
+	// The review holds a turn that started writing to what its agent may
+	// do on the task now, since its CLI keeps the tools it started with.
 	Writes bool
 }
 

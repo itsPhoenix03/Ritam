@@ -563,8 +563,10 @@ func (a *ClaudeCodeAdapter) runTurn(ctx context.Context, t *domain.Task, m domai
 		if t != nil {
 			task = t.ID
 		}
+		// Writes tells the review the turn's CLI may change files, so a
+		// role narrowed while it runs still stops its edits (app.roleCheck).
 		hook = a.hooks.BeginTurn(ports.TurnScope{Task: task, Agent: a.id, Kind: domain.AgentKindClaudeCode,
-			BuildDir: g.BuildDir, Began: began})
+			BuildDir: g.BuildDir, Began: began, Writes: writes})
 		env := maps.Clone(runner.Env)
 		if env == nil {
 			env = map[string]string{}

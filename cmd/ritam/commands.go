@@ -536,6 +536,11 @@ func cmdConfig(args []string, out io.Writer) error {
 	if len(cfg.Verify.Commands) > 0 || len(all.Runtime.HeldVerify) > 0 {
 		fmt.Fprintln(out, "\nnote: verification commands are checked and approved, but nothing runs them yet")
 	}
+	// The review policy is stored on every new task, so say what it does
+	// not do yet rather than let a setting look like a gate.
+	fmt.Fprintln(out, "\nnote: review.changes.required, reviewers, allowSelf, human and settle are kept on each new "+
+		"task (and :review-policy, :reviewers and :role change a running one), but no reviewer is asked and "+
+		"no decision waits for one yet")
 	for _, n := range sandboxNotes(runtime.GOOS, cfg.Sandbox) {
 		fmt.Fprintf(out, "\nnote: %s\n", n)
 	}

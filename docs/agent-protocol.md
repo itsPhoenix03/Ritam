@@ -45,7 +45,7 @@ The provider-neutral message protocol agents use to talk to the orchestrator and
 
 `MessageType.RequiresAuthority()` is true for the seven authority-only types. A supporting agent is offered only the others (`domain.AllowedTypes`), and a refusal tells it what to send instead (`domain.SupportingAlternative`): a `REVIEW` with a verdict instead of `APPROVE`/`REJECT`/`REQUEST_CHANGE`, a `QUESTION` instead of `DELEGATE`/`IMPLEMENT`/`TASK_ASSIGNMENT`, a `PROPOSAL` instead of `FINAL_DECISION`.
 
-An agent's role narrows this further (`domain.AllowedTypesFor`, with the role read through `domain.RoleOn`, which takes an unknown or unset role as `IMPLEMENTER`). "Anyone" in the table means any agent whose role allows it:
+An agent's role narrows this further (`domain.AllowedTypesFor`, with the role read through `domain.RoleOn`, which takes an unknown or unset role as `IMPLEMENTER`). The role is the one the agent was registered with, unless the task gives it a narrower one (`Task.Roles`, set with `:role`): a task's role never widens the agent's, and one stored that cannot be read, `AUTHORITY` among them, counts as `OBSERVER`. The agent's prompt, its tools and what it may send all follow the role on the task, and change from its next turn when the human changes it. "Anyone" in the table means any agent whose role allows it:
 
 | Role | May send |
 |---|---|

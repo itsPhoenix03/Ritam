@@ -300,6 +300,26 @@ review:
   # project may add globs and patterns and lower the limits; dropping one
   # your global settings list, or raising a limit, is held back.
   changes:
+    # How a change set is to be reviewed. Each new task keeps these as its
+    # review policy, which :review-policy and :reviewers change on a running
+    # task, but no reviewer is asked and no decision waits for one yet.
+    # required: the approvals each change set needs (0 for none).
+    required: 1
+    # reviewers: auto, or a list of agent names to ask first; a name the
+    # team does not have makes a new task fail. Those not on a task are
+    # left out of its list.
+    reviewers: auto
+    # allowSelf: the author of a change may be one of its reviewers. Only
+    # your global settings may allow it.
+    allowSelf: false
+    # human: the human must approve each change set too.
+    human: false
+    # settle: how long to wait for a newer change set before asking for a
+    # review, 0s to 10m.
+    settle: 20s
+    # A project may ask for more approvals or for the human's, and may name
+    # its own reviewers and settle; fewer approvals, allowSelf, or dropping
+    # the human's approval your global settings ask for, is held back.
     # Files that run automation or CI: a change to one needs a reviewer.
     sensitive: [.github/**, .gitlab-ci.yml, azure-pipelines.yml, Jenkinsfile,
       .circleci/**, .husky/**, .pre-commit-config.yaml, .git/**,

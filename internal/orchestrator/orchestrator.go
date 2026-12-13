@@ -479,6 +479,11 @@ func (o *Orchestrator) remind(ctx context.Context, t *domain.Task, q *domain.Mes
 
 // CreateTask records a new task.
 func (o *Orchestrator) CreateTask(ctx context.Context, in ports.CreateTaskInput) (*domain.Task, error) {
+	for agent, role := range in.Roles {
+		if err := o.checkNarrows(agent, role); err != nil {
+			return nil, fmt.Errorf("create task: the role of %s: %w", agent, err)
+		}
+	}
 	t, err := o.Tasks.Create(ctx, in)
 	if err != nil {
 		return nil, err

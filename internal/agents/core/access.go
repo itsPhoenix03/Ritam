@@ -102,6 +102,24 @@ func (a *Access) SetRole(id domain.AgentID, role domain.AgentRole) {
 	a.roles[id] = role
 }
 
+// RoleOn is the role agent id plays on task t (domain.RoleOn), from the
+// role it was registered with.
+func (a *Access) RoleOn(t *domain.Task, id domain.AgentID) domain.AgentRole {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return domain.RoleOn(t, id, a.roles[id])
+}
+
+// WritesOn reports whether agent id may change files on task t now: it
+// was let write, and its role there is not a read-only one. A turn that
+// started able to write is held to it through the review, since its CLI
+// keeps the tools it started with.
+func (a *Access) WritesOn(t *domain.Task, id domain.AgentID) bool {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return a.writesLocked(t, id)
+}
+
 // readOnlyLocked reports whether agent id's role on task t keeps it from
 // changing anything (domain.AgentRole.ReadOnly). The caller holds a.mu.
 func (a *Access) readOnlyLocked(t *domain.Task, id domain.AgentID) bool {

@@ -692,7 +692,7 @@ func (m Model) focusedAgentBox(id domain.AgentID, width, height int) []string {
 	head := line{
 		st(stateGlyph(a.State), stateSty), txt(" "),
 		st(string(a.ID), emphStyle), txt("  "),
-		st(string(a.Role)+" "+gl().vert+" "+string(a.Kind), dimStyle),
+		st(string(m.roleOn(a))+" "+gl().vert+" "+string(a.Kind), dimStyle),
 	}
 	body := []line{spread(head, line{st(string(a.State), stateSty)}, inner), blank()}
 

@@ -308,13 +308,16 @@ func (m Model) agentInspectorLines(sel agentIdent, inner int) []line {
 	stateSty := lipgloss.NewStyle().Foreground(agentStateColor(a.State))
 	buf := m.activity[a.ID]
 
+	// The role on the selected task, which the task may have narrowed; an
+	// authority that is a reviewer or an observer there is still read-only.
+	role := m.roleOn(a)
 	body := []line{
 		{st("state ", dimStyle), st(string(a.State), stateSty),
-			st(" "+dot()+" role ", dimStyle), st(string(a.Role), bodyStyle)},
+			st(" "+dot()+" role ", dimStyle), st(string(role), bodyStyle)},
 		{st("cli ", dimStyle), st(string(a.Kind), bodyStyle)},
 	}
 	chip := st(" READ-ONLY ", badgeQuietStyle)
-	if a.Role.CanImplement() {
+	if role.CanImplement() && !domain.RoleOn(m.currentTask(), a.ID, a.Role).ReadOnly() {
 		chip = st(" MAY IMPLEMENT ", badgeWarnStyle)
 	}
 	body = append(body, line{chip, st(" enforced by the cli sandbox", dimStyle)})

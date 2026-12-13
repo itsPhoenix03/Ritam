@@ -330,6 +330,9 @@ func Build(cfg *config.Config, log *logging.Logger) (*System, error) {
 		}
 		// A narrowing of the access reaches running turns through the review.
 		pol.Grant = access.grantCheck
+		// So does a role on a task narrowed to a read-only one, read from
+		// the task as it stands at each call.
+		pol.Role = roleCheck(acc, store.Tasks)
 		honey.guard(pol, orch)
 		reviewer.Policy = pol
 	}
@@ -437,7 +440,8 @@ func Build(cfg *config.Config, log *logging.Logger) (*System, error) {
 		Access:     acc,
 		closeStore: closeStore,
 		Service: &Service{orch: orch, storage: *store, knowledge: know, team: team, access: access,
-			review: reviewCtl, approvals: asks, changes: capture, verify: verifyCtl},
+			review: reviewCtl, approvals: asks, changes: capture, verify: verifyCtl,
+			reviewDefaults: reviewDefaultsFrom(cfg)},
 		Orchestrator: orch,
 		Agents:       agentMgr,
 		Storage:      *store,

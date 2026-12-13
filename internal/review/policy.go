@@ -48,6 +48,12 @@ type Policy struct {
 	// narrowing of the access since reaches the turn only here. nil: no
 	// check.
 	Grant func(scope ports.TurnScope, call facts.Call) (ok bool, reason string)
+	// Role checks a call that may change something -- any call but a read
+	// or a search -- against what the turn's agent may do on its task now.
+	// A turn's CLI keeps the tools it started with, so an agent made a
+	// reviewer or an observer since is held to it only here. nil: no
+	// check.
+	Role func(scope ports.TurnScope, call facts.Call) (ok bool, reason string)
 	// Asker asks the human; nil when nobody can be asked.
 	Asker Asker
 	// OnStop is told when a critical call stops a turn, after its hook has
@@ -209,6 +215,15 @@ func (s *Server) review(ctx context.Context, t *Turn, p payload, raw []byte, cal
 		if ok, why := pol.Grant(t.scope, *fc); !ok {
 			d.decision = Deny
 			grantRefusal = "not allowed by your access: " + why
+		}
+	}
+	// What the agent's role on the task lets it change now, which its CLI's
+	// tools may no longer reflect; like the access, before the human is
+	// asked.
+	if d.decision != Deny && pol.Role != nil && fc.Kind != facts.ToolRead && fc.Kind != facts.ToolSearch {
+		if ok, why := pol.Role(t.scope, *fc); !ok {
+			d.decision = Deny
+			grantRefusal = "not allowed by your role: " + why
 		}
 	}
 	call.Severity = d.severity.String()

@@ -1,7 +1,10 @@
 package domain
 
 import (
+	"encoding/json"
 	"fmt"
+	"slices"
+	"strings"
 	"time"
 )
 
@@ -201,6 +204,19 @@ type Task struct {
 	// and could not be approved.
 	Closing bool
 
+	// Review is how the task's work is reviewed: how many approvals a
+	// change set needs, by whom, and whether the human must approve too. A
+	// new task takes it from the settings (review.changes), and the human
+	// may change it while the task runs.
+	Review ReviewPolicy `json:"review"`
+	// Roles are the roles the human gave agents on this task alone. An
+	// agent not listed plays the role it was registered with, and one
+	// listed plays the narrower of the two (RoleOn): a task can make an
+	// implementer a reviewer or an observer, never a reviewer an
+	// implementer. Authority is not among them: Task.AuthorityAgent alone
+	// decides it.
+	Roles map[AgentID]AgentRole `json:"roles,omitempty"`
+
 	// Usage reported by the agent CLIs, summed over the task's life.
 	CostUSD      float64
 	InputTokens  int64
@@ -270,7 +286,145 @@ func (t *Task) Clone() *Task {
 		v := *t.CompletedAt
 		cp.CompletedAt = &v
 	}
+	cp.Review = t.Review.Clone()
+	if t.Roles != nil {
+		cp.Roles = make(map[AgentID]AgentRole, len(t.Roles))
+		for k, v := range t.Roles {
+			cp.Roles[k] = v
+		}
+	}
 	return &cp
+}
+
+// UnmarshalJSON reads a stored task. A task stored before review policies
+// existed has no review at all, and reads as DefaultReviewPolicy: left at
+// the zero value it would need no approval, which no setting ever chose.
+// Its roles are those the agents were registered with, as before.
+func (t *Task) UnmarshalJSON(data []byte) error {
+	// stored has Task's fields without this method, so decoding into it does
+	// not come back here. What the document leaves out keeps the value set
+	// before decoding.
+	type stored Task
+	s := stored{Review: DefaultReviewPolicy()}
+	if err := json.Unmarshal(data, &s); err != nil {
+		return err
+	}
+	*t = Task(s)
+	return nil
+}
+
+// ReviewPolicy says how a task's work is reviewed. Nothing in it lets an
+// agent decide: approvals are a gate the authority's decision waits for,
+// never a decision of their own.
+type ReviewPolicy struct {
+	// Required is how many approvals each change set needs; 0 needs none,
+	// unless the checks on the change found something suspicious.
+	Required int `json:"required"`
+	// Reviewers are the agents asked first, in this order; empty, they are
+	// chosen from the task's agents.
+	Reviewers []AgentID `json:"reviewers,omitempty"`
+	// AllowSelf lets the author of a change set count as one of its
+	// reviewers. Only the global settings may turn it on.
+	AllowSelf bool `json:"allowSelf,omitempty"`
+	// Human says the human must approve each change set as well.
+	Human bool `json:"human,omitempty"`
+	// Scope is what is reviewed: ReviewScopeChanges (the default),
+	// ReviewScopeDecision or ReviewScopeBoth.
+	Scope string `json:"scope,omitempty"`
+}
+
+// What a review policy covers.
+const (
+	// ReviewScopeChanges reviews each change set.
+	ReviewScopeChanges = "changes"
+	// ReviewScopeDecision reviews the final decision.
+	ReviewScopeDecision = "decision"
+	// ReviewScopeBoth reviews both.
+	ReviewScopeBoth = "both"
+)
+
+// DefaultReviewPolicy is the policy when nothing chose one: one approval
+// per change set from an agent that is not its author, chosen from the
+// task's agents.
+func DefaultReviewPolicy() ReviewPolicy {
+	return ReviewPolicy{Required: 1, Scope: ReviewScopeChanges}
+}
+
+// Clone returns a copy that shares nothing with p.
+func (p ReviewPolicy) Clone() ReviewPolicy {
+	p.Reviewers = slices.Clone(p.Reviewers)
+	return p
+}
+
+// ReviewsChanges reports whether each change set is reviewed. A scope that
+// cannot be read reviews both, the most there is.
+func (p ReviewPolicy) ReviewsChanges() bool { return p.Scope != ReviewScopeDecision }
+
+// ReviewsDecision reports whether the final decision is reviewed. A scope
+// that cannot be read reviews both, the most there is.
+func (p ReviewPolicy) ReviewsDecision() bool { return p.Scope != ReviewScopeChanges }
+
+// CheckFor reports what is wrong with p as a policy for task t: a negative
+// count, an unknown scope, or a reviewer named twice, reserved, or not
+// taking part in t. An empty scope is the default's.
+func (p ReviewPolicy) CheckFor(t *Task) error {
+	if p.Required < 0 {
+		return fmt.Errorf("review policy: required must be 0 or more, got %d", p.Required)
+	}
+	switch p.Scope {
+	case "", ReviewScopeChanges, ReviewScopeDecision, ReviewScopeBoth:
+	default:
+		return fmt.Errorf("review policy: scope must be %s, %s or %s, got %q",
+			ReviewScopeChanges, ReviewScopeDecision, ReviewScopeBoth, p.Scope)
+	}
+	seen := map[AgentID]bool{}
+	for _, r := range p.Reviewers {
+		switch {
+		case seen[r]:
+			return fmt.Errorf("review policy: %s is named twice as a reviewer", r)
+		case IsReservedAgentID(r):
+			return fmt.Errorf("review policy: %q is not an agent", r)
+		case !t.HasParticipant(r):
+			return fmt.Errorf("review policy: %s does not take part in the task", r)
+		}
+		seen[r] = true
+	}
+	return nil
+}
+
+// Summary describes p in one line, in the words of the settings
+// (review.changes) and of :review-policy, for the events and the UI.
+func (p ReviewPolicy) Summary() string {
+	scope := p.Scope
+	if scope == "" {
+		scope = ReviewScopeChanges
+	}
+	s := fmt.Sprintf("required %d, reviewers %s, human %s, scope %s", p.Required, ReviewerNames(p.Reviewers),
+		yesNo(p.Human), scope)
+	if p.AllowSelf {
+		s += ", allowSelf yes"
+	}
+	return s
+}
+
+// ReviewerNames lists reviewers as the settings write them: "auto" for
+// none named.
+func ReviewerNames(ids []AgentID) string {
+	if len(ids) == 0 {
+		return "auto"
+	}
+	names := make([]string, len(ids))
+	for i, r := range ids {
+		names[i] = string(r)
+	}
+	return strings.Join(names, ",")
+}
+
+func yesNo(b bool) string {
+	if b {
+		return "yes"
+	}
+	return "no"
 }
 
 // IsDropped reports whether agent was taken off the task (see Dropped).

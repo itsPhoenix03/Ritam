@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 
+	"ritam/internal/config"
 	"ritam/internal/domain"
 	"ritam/internal/knowledge"
 	"ritam/internal/orchestrator"
@@ -35,6 +36,9 @@ type Service struct {
 	// verify holds the verification commands that may run and the
 	// project's held ones.
 	verify *verifyControl
+	// reviewDefaults are the settings a new task's review policy comes
+	// from (review.changes); nil leaves it to the orchestrator's default.
+	reviewDefaults *config.ReviewChangesConfig
 
 	runs runSet
 }
@@ -187,6 +191,10 @@ var _ ports.Service = (*Service)(nil)
 
 // CreateTask records a new task without starting it.
 func (s *Service) CreateTask(ctx context.Context, in ports.CreateTaskInput) (*domain.Task, error) {
+	in, err := s.withReviewDefaults(ctx, in)
+	if err != nil {
+		return nil, err
+	}
 	if err := s.prepareBuilder(ctx, in); err != nil {
 		return nil, err
 	}

@@ -1,6 +1,7 @@
 package domain
 
 import (
+	"fmt"
 	"strings"
 	"time"
 )
@@ -35,18 +36,54 @@ const (
 // RoleOn is the role agent id plays on task t, given the role it was
 // registered with in the team. It is the one place a role is looked up: the
 // orchestrator's check of what an agent sends, the agent's grant and rights,
-// and its prompt all go through it, so they cannot disagree, and a role set
-// per task needs adding here alone.
+// and its prompt all go through it, so they cannot disagree, and the role
+// a task sets is read here for all of them.
 //
 // A role is read the way the settings write it, in any case. One that is
 // unknown or unset is IMPLEMENTER, never more: an implementer sends no
 // authority-only type and writes only as far as it was granted.
+//
+// A role the human set on t (Task.Roles) applies only where it narrows the
+// registered one, so a task never lets an agent do more than the settings
+// did; write access still comes from them and the access level. A task's
+// role that cannot be read, AUTHORITY among them, is OBSERVER, the
+// narrowest there is: authority is Task.AuthorityAgent's alone, and a role
+// stored by mistake must not widen what an agent sends.
 func RoleOn(t *Task, id AgentID, registered AgentRole) AgentRole {
+	role := RoleImplementer
 	switch r := AgentRole(strings.ToUpper(strings.TrimSpace(string(registered)))); r {
 	case RoleAuthority, RoleReviewer, RoleObserver:
-		return r
+		role = r
 	}
-	return RoleImplementer
+	if t == nil {
+		return role
+	}
+	set, ok := t.Roles[id]
+	if !ok {
+		return role
+	}
+	onTask := RoleObserver
+	switch r := AgentRole(strings.ToUpper(strings.TrimSpace(string(set)))); r {
+	case RoleImplementer, RoleReviewer:
+		onTask = r
+	}
+	if roleReach(onTask) < roleReach(role) {
+		return onTask
+	}
+	return role
+}
+
+// TaskRole reads a role the human gives an agent on one task: IMPLEMENTER,
+// REVIEWER or OBSERVER, in any case. Authority is not one: it is handed
+// over as the task's authority, never set as a role.
+func TaskRole(s string) (AgentRole, error) {
+	switch r := AgentRole(strings.ToUpper(strings.TrimSpace(s))); r {
+	case RoleImplementer, RoleReviewer, RoleObserver:
+		return r, nil
+	case RoleAuthority:
+		return "", fmt.Errorf("authority is not a role a task gives: hand the task's authority over instead")
+	}
+	return "", fmt.Errorf("a task's role is implementer, reviewer or observer, got %q", s)
 }
 
 // ReadOnly reports whether the role keeps its agent from changing files,

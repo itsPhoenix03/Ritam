@@ -135,6 +135,10 @@ func (tm *TaskManager) Create(ctx context.Context, in ports.CreateTaskInput) (*d
 			return nil, fmt.Errorf("create task: %q is reserved and cannot be an agent's id", p)
 		}
 	}
+	review, roles, err := newTaskReview(participants, in)
+	if err != nil {
+		return nil, fmt.Errorf("create task: %w", err)
+	}
 
 	seq, err := tm.repo.NextSequence(ctx)
 	if err != nil {
@@ -156,6 +160,8 @@ func (tm *TaskManager) Create(ctx context.Context, in ports.CreateTaskInput) (*d
 		Participants:   participants,
 		State:          domain.TaskCreated,
 		Limits:         limits,
+		Review:         review,
+		Roles:          roles,
 		CreatedAt:      now,
 		UpdatedAt:      now,
 		SegmentStart:   now,
@@ -166,7 +172,8 @@ func (tm *TaskManager) Create(ctx context.Context, in ports.CreateTaskInput) (*d
 
 	tm.events.emit(ctx, domain.EvtTaskCreated, t.ID, domain.HumanAgentID,
 		fmt.Sprintf("%s %q authority=%s", t.ID, t.Title, t.AuthorityAgent),
-		map[string]string{"participants": joinAgents(t.Participants)})
+		map[string]string{"participants": joinAgents(t.Participants), "review": t.Review.Summary(),
+			"roles": joinRoles(t.Roles)})
 	return t.Clone(), nil
 }
 

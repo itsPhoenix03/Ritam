@@ -56,6 +56,9 @@ var commands = []command{
 	{name: "tab", usage: "tab <name>", help: "switch the centre column"},
 	{name: "inspect", usage: "inspect <agent>", help: "point the inspector at an agent", argHint: "agent"},
 	{name: "authority", usage: "authority <agent>", help: "hand the task's authority to another participant", argHint: "agent"},
+	{name: "reviewers", usage: "reviewers [task] add|remove <agent>", help: "who reviews a task's changes first, in order (alone: show its review policy)"},
+	{name: "review-policy", usage: "review-policy [task] required=<n> human=<yes|no>", help: "approvals each change set of a task needs, and whether you approve too"},
+	{name: "role", usage: "role [task] <agent> <implementer|reviewer|observer>", help: "narrow an agent's role on a task: a reviewer or an observer stops changing files at once"},
 	{name: "models", usage: "models", help: "list every model you can recruit (the team tab)"},
 	{name: "recruit", usage: "recruit <provider> <model> [name] [role] [writes]", help: "add an agent running a model to the team"},
 	{name: "dismiss", usage: "dismiss <agent>", help: "remove a recruited agent from the team, or a held recruit from team.json", argHint: "agent"},
@@ -337,6 +340,15 @@ func (m Model) runCommand(input string) (Model, tea.Cmd) {
 
 	case "review":
 		return m.reviewCommand(rest)
+
+	case "reviewers":
+		return m.reviewersCommand(rest)
+
+	case "review-policy":
+		return m.reviewPolicyCommand(rest)
+
+	case "role":
+		return m.roleCommand(rest)
 
 	case "hooks":
 		return m.hooksCommand(rest)

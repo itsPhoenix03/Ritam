@@ -193,21 +193,25 @@ func (m Model) agentRoster(inner int) ([]line, []int) {
 	return out, owners
 }
 
-// roleOn is the agent's role on the selected task: whoever holds the task's
-// authority is its authority, whatever role it was configured with, since
-// the human can hand authority to another participant.
+// roleOn is the agent's role on the selected task, as the orchestrator
+// reads it (domain.RoleOn): the one it was registered with, narrowed by the
+// role the task gives it. Whoever holds the task's authority is shown as
+// its authority, whatever its role, since the human can hand authority to
+// another participant; an agent registered as an authority that does not
+// hold it works as an implementer.
 func (m Model) roleOn(a domain.Agent) domain.AgentRole {
 	t := m.currentTask()
+	role := domain.RoleOn(t, a.ID, a.Role)
 	if t == nil || t.AuthorityAgent == "" {
-		return a.Role
+		return role
 	}
 	if t.AuthorityAgent == a.ID {
 		return domain.RoleAuthority
 	}
-	if a.Role == domain.RoleAuthority {
+	if role == domain.RoleAuthority {
 		return domain.RoleImplementer
 	}
-	return a.Role
+	return role
 }
 
 // shortRole abbreviates a role for the one-line roster.

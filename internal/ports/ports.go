@@ -532,6 +532,13 @@ type CreateTaskInput struct {
 	// Builder is who runs builds: domain.BuilderAuto (the default),
 	// domain.BuilderManual, or a participant's id.
 	Builder string
+
+	// Review is the task's review policy; nil takes it from the settings
+	// (review.changes).
+	Review *domain.ReviewPolicy
+	// Roles narrow the roles of some of the task's agents on this task
+	// (domain.Task.Roles). Authority is not among them.
+	Roles map[domain.AgentID]domain.AgentRole
 }
 
 // ModelInfo is one model a provider's CLI can run, as its catalog lists it.
@@ -780,6 +787,17 @@ type Service interface {
 	FollowUp(ctx context.Context, id domain.TaskID, to domain.AgentID, content string) error
 	// SetAuthority hands a task's authority to another participant.
 	SetAuthority(ctx context.Context, id domain.TaskID, to domain.AgentID) error
+
+	// SetReviewPolicy changes how a task's work is reviewed. It is refused
+	// on a finished task, and the author counting as its own reviewer
+	// (AllowSelf) only where the global settings allow it.
+	SetReviewPolicy(ctx context.Context, id domain.TaskID, p domain.ReviewPolicy) error
+	// SetRole gives agent a role on one task: implementer, reviewer or
+	// observer, never wider than the one it was registered with. A
+	// read-only role applies at once: a turn already running may only read
+	// and reply from then on.
+	SetRole(ctx context.Context, id domain.TaskID, agent domain.AgentID, role domain.AgentRole) error
+
 	// Backlog reports how many messages wait undelivered for each agent of
 	// a running task.
 	Backlog(id domain.TaskID) map[domain.AgentID]int

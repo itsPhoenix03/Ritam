@@ -41,6 +41,9 @@ import (
 //   - make the checks on a change set look for less: drop a sensitive or
 //     test glob or a weakening pattern, or raise a limit (see
 //     ReviewChangesConfig).
+//   - ask for less review of a change set: fewer approvals, the author as
+//     one of its reviewers, or no approval of the human's (see
+//     ReviewChangesConfig).
 //   - weaken the sandbox: a weaker backend, not requiring verification or
 //     network isolation, no planted secrets, a looser network, higher or
 //     no limits, the real home, or a low-integrity workspace.
@@ -301,7 +304,8 @@ func HeldNotice(held []string, globalPath string) string {
 	return fmt.Sprintf("this project's settings files ask for things only your own settings may decide, "+
 		"so these were ignored: %v. A cloned or copied project cannot choose the programs ritam runs, "+
 		"their arguments, write access, real agents instead of the scripted ones, places outside the project, "+
-		"looser limits, less change capture, or fewer checks on a change; set them in %s if you mean them",
+		"looser limits, less change capture, fewer checks on a change, or less review of one; set them in %s if you "+
+		"mean them",
 		held, globalPath)
 }
 

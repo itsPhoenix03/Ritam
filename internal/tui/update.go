@@ -328,6 +328,11 @@ func (m Model) applyEvent(ev domain.Event) (Model, loads, tea.Cmd) {
 		asked |= readAccess
 	case domain.EvtReviewMode:
 		asked |= readReview
+		// A task's review policy or an agent's role on it changed: both are
+		// kept with the task, which the roster and the inspector read.
+		if ev.Details["change"] != "" {
+			asked |= readTasks
+		}
 	case domain.EvtToolApproval, domain.EvtToolCall, domain.EvtToolBlocked:
 		if reviewEvent(ev) {
 			asked |= readApprovals
