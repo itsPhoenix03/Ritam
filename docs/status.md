@@ -22,11 +22,11 @@ design. P2 and P3 are not in scope for now.
 
 ## Progress
 
-About 64% of the agreed scope is done by effort. Waves 0 to 2 of the
+About 65% of the agreed scope is done by effort. Waves 0 to 2 of the
 review fixes are done, apart from the steps that need a paid live run
 or a manual check by the owner (below). The design, which is most of
 what remains, has started: S-A1 to S-A4, S-B1 to S-B3, S-B5, M0, M1,
-R-A1 to R-A3, R-B1, R-B2, R-C1, R-C2 and R-D1 are on `dev`, and the
+R-A1 to R-A3, R-B1 to R-B3, R-C1, R-C2 and R-D1 are on `dev`, and the
 next work packages are being built in their own worktrees.
 
 | Part | State |
@@ -36,7 +36,7 @@ next work packages are being built in their own worktrees.
 | Wave 2 (P1), lanes A to G | done |
 | Wave 2, lane H (review engine) | done |
 | Wave 2, lane I (TUI) | done; TUI-06 step 2 is P2 and waits on STO-17 |
-| Design, 48 work packages (12 L, 28 M, 7 S) | S-A1 to S-A4, S-B1 to S-B3, S-B5, M0, M1, R-A1 to R-A3, R-B1, R-B2, R-C1, R-C2 and R-D1 done; R-B3, M2 and R-C3 in progress |
+| Design, 48 work packages (12 L, 28 M, 7 S) | S-A1 to S-A4, S-B1 to S-B3, S-B5, M0, M1, R-A1 to R-A3, R-B1 to R-B3, R-C1, R-C2 and R-D1 done; M2, R-C3 and M5e in progress |
 
 ## Done: one commit per item, on `dev`
 
@@ -154,6 +154,7 @@ M0 and M1 were written as 5 and 6 and renumbered when merged.
 | 20c1132 | R-B2 | Give each task a review policy and roles of its own |
 | 72fbec4 | R-D1 | Follow the scripts npm, pnpm, yarn, bun, make and just run |
 | bd213a8 | R-C2 | Run a verification command in the sandbox and condense its output |
+| 8edc880 | R-B3 | Let the orchestrator ask an agent to review a change set |
 
 ## Still to do in wave 2
 
@@ -352,6 +353,24 @@ on STO-17's incremental reads; P2 is not in the agreed scope.
       not once; an error, a timeout or a cancel is not;
     - `verify.summaryBytes` (6144 by default, 1024 to 65536) caps
       the summary agents are given; a project may only lower it.
+22. R-B3 chose these for asking an agent to review a change set:
+    - a `REVIEW` closes the request only with a verdict, and one whose
+      `change=` names another change set closes nothing, whatever its
+      `re=` says;
+    - a request is refused for a finished task, a task not started
+      yet (its first run would take the request in place of the
+      authority's brief), a change set reverted, superseded or
+      landed, a reviewer that is not an agent on the task, was
+      dropped or is an observer, the author unless `allowSelf`, and
+      an agent asked already for that change set;
+    - the `REVIEW` goes to the author when it is another agent still
+      on the task, else to the authority unless it is the reviewer,
+      else to the human;
+    - a request lists at most 50 files and 20 findings and counts the
+      rest;
+    - a request left unanswered is closed with a note recorded to the
+      reviewer, which wakes nobody;
+    - the human's `REVIEW_REQUEST` is not refused, but opens nothing.
 
 ## Live checks the owner runs (paid, `RITAM_LIVE=1`)
 
@@ -515,7 +534,7 @@ repository or a real project.
     CC-UNICODE finding;
   - a script without an extension is known only by its `#!` line;
   - a lowered coverage threshold is found only within one hunk.
-- Roles and review policy (R-B1 and R-B2):
+- Roles, review policy and review requests (R-B1 to R-B3):
   - each adapter now sets a turn's write mode (tools, permission mode,
     sandbox, write rules, change capture) through `core.TurnWrites`,
     since the access grant alone did not stop a writer's CLI from
@@ -535,7 +554,25 @@ repository or a real project.
   - an authority narrowed to reviewer is still briefed as the
     authority, with read-only tools;
   - `review.changes.reviewers` and `settle` are stored and checked, but
-    nothing reads them until R-B5.
+    nothing reads them until R-B5;
+  - nothing calls `Orchestrator.RequestReview` yet. R-B5 must handle
+    its `ErrReviewRefused`, and can ask another reviewer when
+    `RequestAbandoned` names the request and the change set;
+  - a reviewer cannot read the patch a request names: the review
+    refuses agents' reads of `.ritam/`, so the request marks it as
+    kept for the human. Letting agents read `.ritam/artifacts` is a
+    decision for the owner (M5d needs it too);
+  - the header parser drops `change=CS-007` with its leading zeros,
+    so requests write the short form, `CS-7`;
+  - the change checks' notes still write finding paths raw in
+    multi-line text, where a request quotes them;
+  - two `RequestReview` calls at once may both send;
+  - a request has no verification line until R-C3, and the authority
+    gets no passive copy until M2 is merged;
+  - for R-B4: `domain.ReviewRequestOf(m)` is the one rule for knowing
+    a request, `answersReview` in `ledger.go` decides which `REVIEW`
+    answers it, and the request carries `change=` and `hash=`, so a
+    verdict can be bound to the hash it was asked about.
 - Planted secrets and the sandbox environment (S-B5):
   - nothing calls `sandbox.BuildEnv` or plants the secrets until S-B4
     runs commands in the sandbox. S-B4 must build each command's
