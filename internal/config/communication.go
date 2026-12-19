@@ -55,6 +55,18 @@ type CommunicationConfig struct {
 	// AckMaxBytes is the longest message, in bytes, that can be a pure
 	// acknowledgement.
 	AckMaxBytes int `yaml:"ackMaxBytes"`
+	// BatchBoundary holds a recipient's turn while an agent with a message
+	// waiting for it is still sending the rest of its reply, so the whole
+	// reply is read in one turn; never longer than this, in case the end
+	// of the reply never comes. 0 hands each message over as it comes, as
+	// before.
+	BatchBoundary time.Duration `yaml:"batchBoundary"`
+	// Settle holds an idle agent's turn until no message that wakes it has
+	// come for this long, so messages from several agents that come close
+	// together share one turn; never longer than MaxSettle after the
+	// first. 0 starts the turn at once, as before.
+	Settle    time.Duration `yaml:"settle"`
+	MaxSettle time.Duration `yaml:"maxSettle"`
 }
 
 // DefaultMaxPassiveAge is how long a passive message waits at most unless
@@ -86,10 +98,19 @@ const (
 	MaxAckMaxBytes     = 1000
 )
 
+// The defaults of communication.batchBoundary and communication.maxSettle,
+// and the longest either may be: a turn held longer than that is a stall.
+const (
+	DefaultBatchBoundary = 2 * time.Second
+	DefaultMaxSettle     = 2 * time.Second
+	MaxBatchWait         = time.Minute
+)
+
 func defaultCommunication() CommunicationConfig {
 	return CommunicationConfig{ShortIDs: true, Passive: true, MaxPassiveAge: DefaultMaxPassiveAge,
 		Recap: RecapV2, RecapBytes: 2000, DeltaBoard: true, BoardFullEvery: DefaultBoardFullEvery,
-		DropAcks: true, AckMaxBytes: DefaultAckMaxBytes}
+		DropAcks: true, AckMaxBytes: DefaultAckMaxBytes,
+		BatchBoundary: DefaultBatchBoundary, MaxSettle: DefaultMaxSettle}
 }
 
 func (c CommunicationConfig) validate() []error {
@@ -113,6 +134,18 @@ func (c CommunicationConfig) validate() []error {
 	if c.AckMaxBytes < 1 || c.AckMaxBytes > MaxAckMaxBytes {
 		errs = append(errs, fmt.Errorf("config: communication.ackMaxBytes must be 1 to %d, got %d",
 			MaxAckMaxBytes, c.AckMaxBytes))
+	}
+	if c.BatchBoundary < 0 || c.BatchBoundary > MaxBatchWait {
+		errs = append(errs, fmt.Errorf("config: communication.batchBoundary must be 0 (off) to %s, got %s",
+			MaxBatchWait, c.BatchBoundary))
+	}
+	if c.MaxSettle <= 0 || c.MaxSettle > MaxBatchWait {
+		errs = append(errs, fmt.Errorf("config: communication.maxSettle must be positive and at most %s, got %s",
+			MaxBatchWait, c.MaxSettle))
+	}
+	if c.Settle < 0 || c.Settle > c.MaxSettle {
+		errs = append(errs, fmt.Errorf("config: communication.settle must be 0 (off) to maxSettle (%s), got %s",
+			c.MaxSettle, c.Settle))
 	}
 	return errs
 }

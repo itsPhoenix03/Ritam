@@ -66,6 +66,9 @@ type taskInbox struct {
 	// seen marks messages handed to an agent before, in a turn that never
 	// finished: the agent may have read them.
 	seen map[domain.MessageID]bool
+	// replying is when each sender whose reply is still being read sent
+	// its first message (batch.go).
+	replying map[domain.AgentID]time.Time
 
 	// tmu guards the turns: each agent's turns handed over and not yet
 	// ended (oldest first), its last ended one, and whether it has reported
@@ -87,6 +90,7 @@ func newTaskInbox() *taskInbox {
 		heldSince:    map[domain.AgentID]time.Time{},
 		flushing:     map[domain.AgentID]bool{},
 		seen:         map[domain.MessageID]bool{},
+		replying:     map[domain.AgentID]time.Time{},
 		open:         map[domain.AgentID][]*turnRec{},
 		last:         map[domain.AgentID]*turnRec{},
 		reportsUsage: map[domain.AgentID]bool{},
@@ -422,6 +426,11 @@ func (o *Orchestrator) flushTurn(ctx context.Context, t *domain.Task, ledger []d
 	case !quiet:
 		// Only passive deliveries wait: they ride along with the agent's
 		// next turn, or the quiescence rule starts one for them.
+		return false
+	}
+	// The rest of a sender's reply, or more messages in the settle window,
+	// are about to come: the turn waits for them, briefly (batch.go).
+	if o.batchHeld(t, ib, agent, waiting, batchNow()) {
 		return false
 	}
 	if !o.admitTurn(ctx, t.ID, agent) {
@@ -1233,6 +1242,7 @@ func (o *Orchestrator) killTurns(ctx context.Context, id domain.TaskID) {
 	if ib == nil {
 		return
 	}
+	ib.endReplies()
 	ib.tmu.Lock()
 	defer ib.tmu.Unlock()
 	for agent := range ib.open {

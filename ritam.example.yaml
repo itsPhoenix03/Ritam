@@ -592,3 +592,14 @@ communication:
   # The longest message, in bytes, that can be a pure acknowledgement,
   # 1 to 1000.
   ackMaxBytes: 160
+  # Hold a recipient's turn while an agent with a message waiting for it
+  # is still sending the rest of its reply, so the whole reply is read in
+  # one turn, but never longer than this. 0 hands each message over as it
+  # comes. At most 1m.
+  batchBoundary: 2s
+  # Hold an idle agent's turn until no message that wakes it has come for
+  # this long, so messages from several agents that arrive close together
+  # share one turn (300ms is a reasonable value); never longer than
+  # maxSettle after the first. 0 starts the turn at once.
+  settle: 0s
+  maxSettle: 2s

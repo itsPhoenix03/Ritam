@@ -820,11 +820,15 @@ func (o *Orchestrator) RunTask(ctx context.Context, id domain.TaskID) (err error
 // on. Agent output is untrusted, so a rejected message is recorded and the
 // loop continues rather than aborting the task.
 func (o *Orchestrator) handleOutbound(ctx context.Context, id domain.TaskID, out ports.Outbound) (bool, error) {
+	// A turn's usage report or failure ends its reply, and with it the
+	// hold on whoever waits for the rest of it (batch.go).
 	if out.IsUsageOnly() {
+		o.replyEnded(id, out.AgentID)
 		o.turnUsage(ctx, id, out.AgentID, *out.Usage)
 		return o.recordUsage(ctx, id, out)
 	}
 	if out.Err != nil {
+		o.replyEnded(id, out.AgentID)
 		ft := o.turnFailure(ctx, id, out.AgentID, domain.FailureOf(out.Err).Kind)
 		o.turnFailed(id, out.AgentID)
 		tripped, scrubbed, done, err := o.honeyInFailure(ctx, id, out)
@@ -833,6 +837,7 @@ func (o *Orchestrator) handleOutbound(ctx context.Context, id domain.TaskID, out
 		}
 		return o.handleFailure(ctx, id, scrubbed, ft)
 	}
+	o.replyStarted(id, out.AgentID)
 	rec := o.turnReplied(id, out.AgentID)
 
 	t, err := o.Tasks.Get(ctx, id)

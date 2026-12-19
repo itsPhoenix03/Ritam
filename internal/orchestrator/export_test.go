@@ -102,3 +102,22 @@ func (o *Orchestrator) FlushTurnForTest(ctx context.Context, id domain.TaskID, a
 	}
 	return o.flushTurn(ctx, t, ledger, o.inbox(id), agent, quiet)
 }
+
+// SetBatchClockForTest sets the clock the batch boundary and the settle
+// window are measured by, and returns a function that puts the real one
+// back.
+func SetBatchClockForTest(now func() time.Time) func() {
+	old := batchNow
+	batchNow = now
+	return func() { batchNow = old }
+}
+
+// BusyForTest reports whether anyone on task id is at work, as the idle
+// timer, a follow-up's end and the chase see it.
+func (o *Orchestrator) BusyForTest(ctx context.Context, id domain.TaskID) bool {
+	t, err := o.Tasks.Get(ctx, id)
+	return err == nil && o.busy(id, t)
+}
+
+// KillTurnsForTest ends task id's open turns as a stopping run does.
+func (o *Orchestrator) KillTurnsForTest(ctx context.Context, id domain.TaskID) { o.killTurns(ctx, id) }

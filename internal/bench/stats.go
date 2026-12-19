@@ -145,6 +145,10 @@ type KPIs struct {
 	// Acks are the pure acknowledgements recorded: messages that woke
 	// nobody, each a turn or part of one saved.
 	Acks int `json:"acks"`
+	// MeanBatchSize is how many messages a turn that carried any was
+	// handed, on average: more means fewer turns for the same messages.
+	// 0 with no such turn.
+	MeanBatchSize float64 `json:"meanBatchSize"`
 }
 
 // Summarize computes the report over records.
@@ -161,6 +165,7 @@ func Summarize(records []TaskRecord) Report {
 	var cacheRead int64
 	malformed := 0
 	acks := map[domain.AgentID]int{}
+	var batches, batched int
 	for _, rec := range records {
 		ts := TaskStats{Task: rec.Task.ID, Title: rec.Task.Title}
 		routed := map[domain.MessageID]time.Time{}
@@ -212,6 +217,10 @@ func Summarize(records []TaskRecord) Report {
 				a.MaxContextFill = max(a.MaxContextFill, float64(t.ContextTokens)/float64(t.ContextWindow))
 			}
 			cacheRead += t.CacheReadTokens
+			if len(t.Messages) > 0 {
+				batches++
+				batched += len(t.Messages)
+			}
 			for _, id := range t.Messages {
 				if at, ok := routed[id]; ok && !t.StartedAt.Before(at) {
 					latencies = append(latencies, t.StartedAt.Sub(at))
@@ -256,6 +265,9 @@ func Summarize(records []TaskRecord) Report {
 	if k.Turns > 0 {
 		k.WastedShare = float64(k.WastedTurns) / float64(k.Turns)
 		k.MalformedPer100 = 100 * float64(malformed) / float64(k.Turns)
+	}
+	if batches > 0 {
+		k.MeanBatchSize = float64(batched) / float64(batches)
 	}
 	k.LatencySamples = len(latencies)
 	if len(latencies) > 0 {
@@ -363,6 +375,11 @@ func (r Report) WriteText(w io.Writer) error {
 	fmt.Fprintf(tw, "K5\tmedian latency, routed to turn start\t%s\n", latency)
 	fmt.Fprintf(tw, "K6\tmalformed replies per 100 turns\t%.1f\n", k.MalformedPer100)
 	fmt.Fprintf(tw, "acks\tpure acknowledgements (recorded, woke nobody)\t%d\n", k.Acks)
+	batch := "-"
+	if k.MeanBatchSize > 0 {
+		batch = fmt.Sprintf("%.2f", k.MeanBatchSize)
+	}
+	fmt.Fprintf(tw, "batch\tmean messages per turn that carried any\t%s\n", batch)
 	return tw.Flush()
 }
 

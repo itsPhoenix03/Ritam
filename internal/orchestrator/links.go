@@ -48,6 +48,19 @@ type Communication struct {
 	// bounds how long one may be; zero is domain.DefaultAckMaxBytes.
 	DropAcks    bool
 	AckMaxBytes int
+	// BatchBoundary holds a recipient's turn while a sender with a message
+	// in its inbox is still sending the rest of its reply: until that
+	// sender's usage report or failure is read, and never longer than
+	// this (batch.go). Zero hands each message over as it comes, as
+	// before.
+	BatchBoundary time.Duration
+	// Settle holds an idle agent's turn until this long has passed since
+	// the newest message waiting that wakes it, and never longer than
+	// MaxSettle (zero: defaultMaxSettle) after the oldest, so messages
+	// from several senders that come close together share one turn. Zero
+	// starts the turn at once, as before.
+	Settle    time.Duration
+	MaxSettle time.Duration
 }
 
 // Communication reports how messages are shown to agents, as configured.

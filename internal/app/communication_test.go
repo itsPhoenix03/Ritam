@@ -74,7 +74,8 @@ func TestTheRecapSettingsReachTheOrchestrator(t *testing.T) {
 		want := orchestrator.Communication{ShortIDs: true, Passive: true,
 			MaxPassiveAge: config.DefaultMaxPassiveAge, Recap: orchestrator.RecapV2, RecapBytes: 2000,
 			DeltaBoard: true, BoardFullEvery: config.DefaultBoardFullEvery,
-			DropAcks: true, AckMaxBytes: config.DefaultAckMaxBytes}
+			DropAcks: true, AckMaxBytes: config.DefaultAckMaxBytes,
+			BatchBoundary: config.DefaultBatchBoundary, MaxSettle: config.DefaultMaxSettle}
 		if tc.recap != "" {
 			cfg.Communication.Recap, cfg.Communication.RecapBytes = tc.recap, tc.bytes
 			want.Recap, want.RecapBytes = tc.recap, tc.bytes
@@ -149,5 +150,33 @@ func TestTheAckSettingsReachTheOrchestrator(t *testing.T) {
 	}
 	if c := config.Default().Communication; !c.DropAcks || c.AckMaxBytes != 160 {
 		t.Errorf("default acknowledgements: %+v", c)
+	}
+}
+
+// TestTheBatchSettingsReachTheOrchestrator: communication.batchBoundary,
+// communication.settle and communication.maxSettle are how long the
+// orchestrator holds a turn for the rest of a reply or for more messages:
+// 2s, off and 2s by default, and as the settings say otherwise.
+func TestTheBatchSettingsReachTheOrchestrator(t *testing.T) {
+	d := config.Default().Communication
+	for _, tc := range []struct{ boundary, settle, most time.Duration }{
+		{d.BatchBoundary, d.Settle, d.MaxSettle},
+		{0, 300 * time.Millisecond, time.Second},
+	} {
+		cfg := config.Default()
+		cfg.Storage.Backend = "memory"
+		cfg.Workspace.Root = t.TempDir()
+		cfg.Communication.BatchBoundary, cfg.Communication.Settle, cfg.Communication.MaxSettle = tc.boundary, tc.settle, tc.most
+		sys, err := Build(cfg, logging.NewDiscard())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := sys.Orchestrator.Communication(); got.BatchBoundary != tc.boundary || got.Settle != tc.settle || got.MaxSettle != tc.most {
+			t.Errorf("batchBoundary %s settle %s maxSettle %s reached the orchestrator as %+v", tc.boundary, tc.settle, tc.most, got)
+		}
+		_ = sys.Close()
+	}
+	if d.BatchBoundary != 2*time.Second || d.Settle != 0 || d.MaxSettle != 2*time.Second {
+		t.Errorf("default batching: %+v", d)
 	}
 }

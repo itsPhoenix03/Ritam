@@ -250,3 +250,35 @@ func TestStatsCountsAcks(t *testing.T) {
 		t.Errorf("from 22s on, %d acknowledgements; want 2", r.KPIs.Acks)
 	}
 }
+
+// TestStatsMeanBatchSize: the mean messages per turn is over the turns
+// that carried any, and the report prints it, or a dash with none.
+func TestStatsMeanBatchSize(t *testing.T) {
+	records := statsRecords()
+	// opus's first and third turns and codex's first carry one message
+	// each; one more turn carries three.
+	records[1].Turns[0].Messages = []domain.MessageID{"MSG-7", "MSG-8", "MSG-9"}
+	r := Summarize(records)
+	if r.KPIs.MeanBatchSize != 1.5 {
+		t.Errorf("mean batch size %v, want 6 messages over 4 turns, 1.5", r.KPIs.MeanBatchSize)
+	}
+	batchLine := func(r Report) string {
+		var b bytes.Buffer
+		if err := r.WriteText(&b); err != nil {
+			t.Fatal(err)
+		}
+		for _, l := range strings.Split(b.String(), "\n") {
+			if strings.HasPrefix(l, "batch ") {
+				return strings.Join(strings.Fields(l), " ")
+			}
+		}
+		return ""
+	}
+	if got := batchLine(r); got != "batch mean messages per turn that carried any 1.50" {
+		t.Errorf("batch line %q", got)
+	}
+	none := Summarize([]TaskRecord{{Task: records[1].Task, Turns: records[1].Turns[1:]}})
+	if got := batchLine(none); none.KPIs.MeanBatchSize != 0 || got != "batch mean messages per turn that carried any -" {
+		t.Errorf("no turn carried a message: %v, %q", none.KPIs.MeanBatchSize, got)
+	}
+}

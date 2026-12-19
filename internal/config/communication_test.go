@@ -17,7 +17,8 @@ import (
 func TestCommunicationDefaults(t *testing.T) {
 	if c := Default().Communication; !c.ShortIDs || !c.Passive || c.MaxPassiveAge != 10*time.Minute ||
 		c.Recap != RecapV2 || c.RecapBytes != 2000 || !c.DeltaBoard || c.BoardFullEvery != 10 ||
-		!c.DropAcks || c.AckMaxBytes != 160 {
+		!c.DropAcks || c.AckMaxBytes != 160 ||
+		c.BatchBoundary != 2*time.Second || c.Settle != 0 || c.MaxSettle != 2*time.Second {
 		t.Errorf("defaults %+v", c)
 	}
 	if err := Default().Validate(); err != nil {
@@ -64,6 +65,13 @@ func TestCommunicationInvalidValuesAreRefused(t *testing.T) {
 		{"communication: {ackMaxBytes: -5}", "communication.ackMaxBytes must be 1 to 1000, got -5"},
 		{"communication: {ackMaxBytes: 1001}", "communication.ackMaxBytes must be 1 to 1000, got 1001"},
 		{"communication: {ackMaxBytes: short}", "cannot unmarshal"},
+		{"communication: {batchBoundary: -1s}", "communication.batchBoundary must be 0 (off) to 1m0s, got -1s"},
+		{"communication: {batchBoundary: 61s}", "communication.batchBoundary must be 0 (off) to 1m0s, got 1m1s"},
+		{"communication: {batchBoundary: soon}", "cannot unmarshal"},
+		{"communication: {maxSettle: 0s}", "communication.maxSettle must be positive and at most 1m0s, got 0s"},
+		{"communication: {maxSettle: 2m}", "communication.maxSettle must be positive and at most 1m0s, got 2m0s"},
+		{"communication: {settle: -1ms}", "communication.settle must be 0 (off) to maxSettle (2s), got -1ms"},
+		{"communication: {settle: 3s}", "communication.settle must be 0 (off) to maxSettle (2s), got 3s"},
 	} {
 		p := filepath.Join(t.TempDir(), "ritam.yaml")
 		if err := os.WriteFile(p, []byte(tc.yaml+"\n"), 0o600); err != nil {
@@ -75,7 +83,8 @@ func TestCommunicationInvalidValuesAreRefused(t *testing.T) {
 		}
 	}
 	for _, ok := range []string{"communication: {recap: v1, recapBytes: 500}", "communication: {recap: v2, recapBytes: 100000}",
-		"communication: {ackMaxBytes: 1}", "communication: {ackMaxBytes: 1000}"} {
+		"communication: {ackMaxBytes: 1}", "communication: {ackMaxBytes: 1000}",
+		"communication: {batchBoundary: 0s, settle: 2s, maxSettle: 2s}", "communication: {batchBoundary: 1m, maxSettle: 1m}"} {
 		p := filepath.Join(t.TempDir(), "ritam.yaml")
 		if err := os.WriteFile(p, []byte(ok+"\n"), 0o600); err != nil {
 			t.Fatal(err)
@@ -98,16 +107,20 @@ func TestAProjectMaySetCommunicationEitherWay(t *testing.T) {
 	}{
 		{"communication: {shortIds: true}\n", "communication: {shortIds: false}\n",
 			CommunicationConfig{ShortIDs: false, Passive: true, MaxPassiveAge: DefaultMaxPassiveAge, Recap: RecapV2, RecapBytes: 2000,
-				DeltaBoard: true, BoardFullEvery: DefaultBoardFullEvery, DropAcks: true, AckMaxBytes: DefaultAckMaxBytes}},
+				DeltaBoard: true, BoardFullEvery: DefaultBoardFullEvery, DropAcks: true, AckMaxBytes: DefaultAckMaxBytes,
+				BatchBoundary: DefaultBatchBoundary, MaxSettle: DefaultMaxSettle}},
 		{"communication: {shortIds: false}\n", "communication: {shortIds: true}\n",
 			CommunicationConfig{ShortIDs: true, Passive: true, MaxPassiveAge: DefaultMaxPassiveAge, Recap: RecapV2, RecapBytes: 2000,
-				DeltaBoard: true, BoardFullEvery: DefaultBoardFullEvery, DropAcks: true, AckMaxBytes: DefaultAckMaxBytes}},
+				DeltaBoard: true, BoardFullEvery: DefaultBoardFullEvery, DropAcks: true, AckMaxBytes: DefaultAckMaxBytes,
+				BatchBoundary: DefaultBatchBoundary, MaxSettle: DefaultMaxSettle}},
 		{"communication: {recap: v2, recapBytes: 1000}\n", "communication: {recap: v1, recapBytes: 4000}\n",
 			CommunicationConfig{ShortIDs: true, Passive: true, MaxPassiveAge: DefaultMaxPassiveAge, Recap: RecapV1, RecapBytes: 4000,
-				DeltaBoard: true, BoardFullEvery: DefaultBoardFullEvery, DropAcks: true, AckMaxBytes: DefaultAckMaxBytes}},
+				DeltaBoard: true, BoardFullEvery: DefaultBoardFullEvery, DropAcks: true, AckMaxBytes: DefaultAckMaxBytes,
+				BatchBoundary: DefaultBatchBoundary, MaxSettle: DefaultMaxSettle}},
 		{"communication: {recap: v1, recapBytes: 4000}\n", "communication: {recap: v2, recapBytes: 1000}\n",
 			CommunicationConfig{ShortIDs: true, Passive: true, MaxPassiveAge: DefaultMaxPassiveAge, Recap: RecapV2, RecapBytes: 1000,
-				DeltaBoard: true, BoardFullEvery: DefaultBoardFullEvery, DropAcks: true, AckMaxBytes: DefaultAckMaxBytes}},
+				DeltaBoard: true, BoardFullEvery: DefaultBoardFullEvery, DropAcks: true, AckMaxBytes: DefaultAckMaxBytes,
+				BatchBoundary: DefaultBatchBoundary, MaxSettle: DefaultMaxSettle}},
 	} {
 		cfg, held := restrictChangesFrom(t, tc.global, tc.project)
 		if len(held) != 0 || cfg.Communication != tc.want {
@@ -157,6 +170,21 @@ func TestAProjectMaySetCommunicationEitherWay(t *testing.T) {
 			t.Errorf("%s then %s: held %v, communication %+v", tc.global, tc.project, held, c)
 		}
 	}
+	// The batch boundary and the settle window, either way too.
+	for _, tc := range []struct {
+		global, project        string
+		boundary, settle, most time.Duration
+	}{
+		{"communication: {batchBoundary: 2s}\n", "communication: {batchBoundary: 0s, settle: 300ms, maxSettle: 1s}\n",
+			0, 300 * time.Millisecond, time.Second},
+		{"communication: {batchBoundary: 0s, settle: 1s}\n", "communication: {batchBoundary: 5s, settle: 0s}\n",
+			5 * time.Second, 0, 2 * time.Second},
+	} {
+		cfg, held := restrictChangesFrom(t, tc.global, tc.project)
+		if c := cfg.Communication; len(held) != 0 || c.BatchBoundary != tc.boundary || c.Settle != tc.settle || c.MaxSettle != tc.most {
+			t.Errorf("%s then %s: held %v, communication %+v", tc.global, tc.project, held, c)
+		}
+	}
 }
 
 // TestExplainShowsCommunication: config check lists each communication
@@ -168,7 +196,8 @@ func TestExplainShowsCommunication(t *testing.T) {
 	global, project := filepath.Join(dir, "global.yaml"), filepath.Join(root, "ritam.yaml")
 	_ = os.WriteFile(global, []byte("communication: {shortIds: true, recapBytes: 3000}\n"), 0o600)
 	_ = os.WriteFile(project, []byte("communication: {shortIds: false, passive: false, maxPassiveAge: 5m, recap: v1, "+
-		"deltaBoard: false, boardFullEvery: 4, dropAcks: false, ackMaxBytes: 300}\n"), 0o600)
+		"deltaBoard: false, boardFullEvery: 4, dropAcks: false, ackMaxBytes: 300, "+
+		"batchBoundary: 0s, settle: 250ms, maxSettle: 1s}\n"), 0o600)
 	g, err := LoadLayers(global)
 	if err != nil {
 		t.Fatal(err)
@@ -192,6 +221,9 @@ func TestExplainShowsCommunication(t *testing.T) {
 		"communication.boardFullEvery": {"4", "project (" + project + ")"},
 		"communication.dropAcks":       {"false", "project (" + project + ")"},
 		"communication.ackMaxBytes":    {"300", "project (" + project + ")"},
+		"communication.batchBoundary":  {"0s", "project (" + project + ")"},
+		"communication.settle":         {"250ms", "project (" + project + ")"},
+		"communication.maxSettle":      {"1s", "project (" + project + ")"},
 	}
 	for _, s := range settings {
 		if w, ok := want[s.Key]; ok {
