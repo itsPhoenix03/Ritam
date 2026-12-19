@@ -97,7 +97,7 @@ var Baseline = Policy{Name: "all switches off"}
 
 // AllOn is every switch on.
 var AllOn = Policy{Name: "all switches on", Communication: orchestrator.Communication{ShortIDs: true,
-	Passive: true, Recap: orchestrator.RecapV2, DeltaBoard: true}}
+	Passive: true, Recap: orchestrator.RecapV2, DeltaBoard: true, DropAcks: true}}
 
 // Result is what one replay measured.
 type Result struct {

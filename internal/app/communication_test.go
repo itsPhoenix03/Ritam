@@ -73,7 +73,8 @@ func TestTheRecapSettingsReachTheOrchestrator(t *testing.T) {
 		cfg.Workspace.Root = t.TempDir()
 		want := orchestrator.Communication{ShortIDs: true, Passive: true,
 			MaxPassiveAge: config.DefaultMaxPassiveAge, Recap: orchestrator.RecapV2, RecapBytes: 2000,
-			DeltaBoard: true, BoardFullEvery: config.DefaultBoardFullEvery}
+			DeltaBoard: true, BoardFullEvery: config.DefaultBoardFullEvery,
+			DropAcks: true, AckMaxBytes: config.DefaultAckMaxBytes}
 		if tc.recap != "" {
 			cfg.Communication.Recap, cfg.Communication.RecapBytes = tc.recap, tc.bytes
 			want.Recap, want.RecapBytes = tc.recap, tc.bytes
@@ -117,5 +118,36 @@ func TestTheBoardSettingsReachTheOrchestrator(t *testing.T) {
 	}
 	if every := config.Default().Communication.BoardFullEvery; every != 10 {
 		t.Errorf("default full board every %d deliveries", every)
+	}
+}
+
+// TestTheAckSettingsReachTheOrchestrator: communication.dropAcks and
+// communication.ackMaxBytes are how the orchestrator treats a pure
+// acknowledgement, dropped within 160 bytes by default and as the
+// settings say otherwise.
+func TestTheAckSettingsReachTheOrchestrator(t *testing.T) {
+	for _, tc := range []struct {
+		drop bool
+		max  int
+	}{
+		{true, config.Default().Communication.AckMaxBytes},
+		{false, 400},
+	} {
+		cfg := config.Default()
+		cfg.Storage.Backend = "memory"
+		cfg.Workspace.Root = t.TempDir()
+		cfg.Communication.DropAcks = tc.drop
+		cfg.Communication.AckMaxBytes = tc.max
+		sys, err := Build(cfg, logging.NewDiscard())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := sys.Orchestrator.Communication(); got.DropAcks != tc.drop || got.AckMaxBytes != tc.max {
+			t.Errorf("dropAcks %v ackMaxBytes %d reached the orchestrator as %+v", tc.drop, tc.max, got)
+		}
+		_ = sys.Close()
+	}
+	if c := config.Default().Communication; !c.DropAcks || c.AckMaxBytes != 160 {
+		t.Errorf("default acknowledgements: %+v", c)
 	}
 }

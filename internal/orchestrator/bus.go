@@ -90,7 +90,10 @@ type MessageBus struct {
 	// for its next one (domain.DeliveryModeFor). The mode is queued with the
 	// delivery and handed to Handoff with the message (ports.FYIMetadataKey).
 	// Without it, or for a recipient it leaves out, a delivery wakes, as
-	// every delivery did before passive ones existed.
+	// every delivery did before passive ones existed. It may also mark m,
+	// before it is recorded, as a pure acknowledgement whose deliveries
+	// are dropped: queued already acknowledged and handed to nobody
+	// (ack.go).
 	Modes func(ctx context.Context, t *domain.Task, m *domain.Message, to []domain.AgentID) map[domain.AgentID]domain.DeliveryMode
 
 	// Reviews optionally binds a REVIEW that names a change set to the
@@ -244,8 +247,15 @@ func (b *MessageBus) record(ctx context.Context, m *domain.Message, held map[dom
 			}
 		}
 		for _, to := range sortedKeys(held) {
+			// A dropped acknowledgement is queued as already carried:
+			// nothing will hand it over, and nothing is lost by that
+			// (ack.go).
+			status := domain.DeliveryQueued
+			if modes[to] == deliveryDropped {
+				status = domain.DeliveryAcknowledged
+			}
 			if err := s.Deliveries.Enqueue(ctx, &domain.Delivery{
-				MessageID: m.ID, Recipient: to, TaskID: m.TaskID, Status: domain.DeliveryQueued, QueuedAt: m.Timestamp,
+				MessageID: m.ID, Recipient: to, TaskID: m.TaskID, Status: status, QueuedAt: m.Timestamp,
 				Mode: modeOf(modes, to),
 			}); err != nil {
 				return err
@@ -259,9 +269,10 @@ func (b *MessageBus) record(ctx context.Context, m *domain.Message, held map[dom
 	return b.Store.WithTx(ctx, write)
 }
 
-// modeOf is the mode of the delivery to to: what modes decided, or wake.
+// modeOf is the mode the delivery to to is stored with: what modes
+// decided, passive for a dropped acknowledgement, or wake.
 func modeOf(modes map[domain.AgentID]domain.DeliveryMode, to domain.AgentID) domain.DeliveryMode {
-	if modes[to] == domain.DeliveryPassive {
+	if modes[to] == domain.DeliveryPassive || modes[to] == deliveryDropped {
 		return domain.DeliveryPassive
 	}
 	return domain.DeliveryWake
@@ -301,6 +312,10 @@ func (b *MessageBus) deliver(ctx context.Context, t *domain.Task, m *domain.Mess
 			b.events.emit(ctx, domain.EvtAgentMessageReceived, t.ID, to,
 				fmt.Sprintf("%s received %s from %s (recorded, not invoked)", to, m.Type, m.FromAgent),
 				map[string]string{"messageId": string(m.ID), "invoked": "false"})
+			continue
+		}
+		if held[to] && modes[to] == deliveryDropped {
+			b.dropAck(ctx, t, m, to)
 			continue
 		}
 		delivered := m.Clone()

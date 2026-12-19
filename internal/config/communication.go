@@ -46,6 +46,15 @@ type CommunicationConfig struct {
 	// bounds how long an agent builds on a board its CLI may have dropped
 	// from a compacted session.
 	BoardFullEvery int `yaml:"boardFullEvery"`
+	// DropAcks records a pure acknowledgement ("Thanks, got it.": a short
+	// INFORMATION, STATUS_UPDATE or ANSWER that only says it was heard
+	// and answers no request) and delivers it to nobody. Off, one is
+	// delivered as before: with passive on it waits for its recipient's
+	// next turn.
+	DropAcks bool `yaml:"dropAcks"`
+	// AckMaxBytes is the longest message, in bytes, that can be a pure
+	// acknowledgement.
+	AckMaxBytes int `yaml:"ackMaxBytes"`
 }
 
 // DefaultMaxPassiveAge is how long a passive message waits at most unless
@@ -70,9 +79,17 @@ const (
 // boards unless the settings say otherwise.
 const DefaultBoardFullEvery = 10
 
+// The default and the bounds of communication.ackMaxBytes. Above the most,
+// a message is a report, whatever phrase it opens with.
+const (
+	DefaultAckMaxBytes = 160
+	MaxAckMaxBytes     = 1000
+)
+
 func defaultCommunication() CommunicationConfig {
 	return CommunicationConfig{ShortIDs: true, Passive: true, MaxPassiveAge: DefaultMaxPassiveAge,
-		Recap: RecapV2, RecapBytes: 2000, DeltaBoard: true, BoardFullEvery: DefaultBoardFullEvery}
+		Recap: RecapV2, RecapBytes: 2000, DeltaBoard: true, BoardFullEvery: DefaultBoardFullEvery,
+		DropAcks: true, AckMaxBytes: DefaultAckMaxBytes}
 }
 
 func (c CommunicationConfig) validate() []error {
@@ -92,6 +109,10 @@ func (c CommunicationConfig) validate() []error {
 	if c.BoardFullEvery < 1 {
 		errs = append(errs, fmt.Errorf("config: communication.boardFullEvery must be 1 or more (1 sends the full board every time), got %d",
 			c.BoardFullEvery))
+	}
+	if c.AckMaxBytes < 1 || c.AckMaxBytes > MaxAckMaxBytes {
+		errs = append(errs, fmt.Errorf("config: communication.ackMaxBytes must be 1 to %d, got %d",
+			MaxAckMaxBytes, c.AckMaxBytes))
 	}
 	return errs
 }

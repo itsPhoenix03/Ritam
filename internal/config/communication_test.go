@@ -11,11 +11,13 @@ import (
 // TestCommunicationDefaults: short ids are shown, a message that asks
 // nothing waits for its recipient's next turn for up to ten minutes, the
 // recap is the structured one within 2000 bytes, the team board shows what
-// changed with the full board every ten deliveries, and ritam.example.yaml
-// says so.
+// changed with the full board every ten deliveries, a pure
+// acknowledgement of at most 160 bytes is delivered to nobody, and
+// ritam.example.yaml says so.
 func TestCommunicationDefaults(t *testing.T) {
 	if c := Default().Communication; !c.ShortIDs || !c.Passive || c.MaxPassiveAge != 10*time.Minute ||
-		c.Recap != RecapV2 || c.RecapBytes != 2000 || !c.DeltaBoard || c.BoardFullEvery != 10 {
+		c.Recap != RecapV2 || c.RecapBytes != 2000 || !c.DeltaBoard || c.BoardFullEvery != 10 ||
+		!c.DropAcks || c.AckMaxBytes != 160 {
 		t.Errorf("defaults %+v", c)
 	}
 	if err := Default().Validate(); err != nil {
@@ -56,6 +58,12 @@ func TestCommunicationInvalidValuesAreRefused(t *testing.T) {
 		{"communication: {boardFullEvery: 0}", "communication.boardFullEvery"},
 		{"communication: {boardFullEvery: -3}", "communication.boardFullEvery"},
 		{"communication: {boardFullEvery: often}", "cannot unmarshal"},
+		{"communication: {dropAcks: maybe}", "cannot unmarshal"},
+		{"communication: {dropacks: false}", "dropacks"},
+		{"communication: {ackMaxBytes: 0}", "communication.ackMaxBytes must be 1 to 1000, got 0"},
+		{"communication: {ackMaxBytes: -5}", "communication.ackMaxBytes must be 1 to 1000, got -5"},
+		{"communication: {ackMaxBytes: 1001}", "communication.ackMaxBytes must be 1 to 1000, got 1001"},
+		{"communication: {ackMaxBytes: short}", "cannot unmarshal"},
 	} {
 		p := filepath.Join(t.TempDir(), "ritam.yaml")
 		if err := os.WriteFile(p, []byte(tc.yaml+"\n"), 0o600); err != nil {
@@ -66,7 +74,8 @@ func TestCommunicationInvalidValuesAreRefused(t *testing.T) {
 			t.Errorf("%s: %v, want an error saying %q", tc.yaml, err, tc.want)
 		}
 	}
-	for _, ok := range []string{"communication: {recap: v1, recapBytes: 500}", "communication: {recap: v2, recapBytes: 100000}"} {
+	for _, ok := range []string{"communication: {recap: v1, recapBytes: 500}", "communication: {recap: v2, recapBytes: 100000}",
+		"communication: {ackMaxBytes: 1}", "communication: {ackMaxBytes: 1000}"} {
 		p := filepath.Join(t.TempDir(), "ritam.yaml")
 		if err := os.WriteFile(p, []byte(ok+"\n"), 0o600); err != nil {
 			t.Fatal(err)
@@ -89,16 +98,16 @@ func TestAProjectMaySetCommunicationEitherWay(t *testing.T) {
 	}{
 		{"communication: {shortIds: true}\n", "communication: {shortIds: false}\n",
 			CommunicationConfig{ShortIDs: false, Passive: true, MaxPassiveAge: DefaultMaxPassiveAge, Recap: RecapV2, RecapBytes: 2000,
-				DeltaBoard: true, BoardFullEvery: DefaultBoardFullEvery}},
+				DeltaBoard: true, BoardFullEvery: DefaultBoardFullEvery, DropAcks: true, AckMaxBytes: DefaultAckMaxBytes}},
 		{"communication: {shortIds: false}\n", "communication: {shortIds: true}\n",
 			CommunicationConfig{ShortIDs: true, Passive: true, MaxPassiveAge: DefaultMaxPassiveAge, Recap: RecapV2, RecapBytes: 2000,
-				DeltaBoard: true, BoardFullEvery: DefaultBoardFullEvery}},
+				DeltaBoard: true, BoardFullEvery: DefaultBoardFullEvery, DropAcks: true, AckMaxBytes: DefaultAckMaxBytes}},
 		{"communication: {recap: v2, recapBytes: 1000}\n", "communication: {recap: v1, recapBytes: 4000}\n",
 			CommunicationConfig{ShortIDs: true, Passive: true, MaxPassiveAge: DefaultMaxPassiveAge, Recap: RecapV1, RecapBytes: 4000,
-				DeltaBoard: true, BoardFullEvery: DefaultBoardFullEvery}},
+				DeltaBoard: true, BoardFullEvery: DefaultBoardFullEvery, DropAcks: true, AckMaxBytes: DefaultAckMaxBytes}},
 		{"communication: {recap: v1, recapBytes: 4000}\n", "communication: {recap: v2, recapBytes: 1000}\n",
 			CommunicationConfig{ShortIDs: true, Passive: true, MaxPassiveAge: DefaultMaxPassiveAge, Recap: RecapV2, RecapBytes: 1000,
-				DeltaBoard: true, BoardFullEvery: DefaultBoardFullEvery}},
+				DeltaBoard: true, BoardFullEvery: DefaultBoardFullEvery, DropAcks: true, AckMaxBytes: DefaultAckMaxBytes}},
 	} {
 		cfg, held := restrictChangesFrom(t, tc.global, tc.project)
 		if len(held) != 0 || cfg.Communication != tc.want {
@@ -133,6 +142,21 @@ func TestAProjectMaySetCommunicationEitherWay(t *testing.T) {
 			t.Errorf("%s then %s: held %v, communication %+v", tc.global, tc.project, held, c)
 		}
 	}
+	// Whether acknowledgements are dropped, and how long one may be,
+	// either way too.
+	for _, tc := range []struct {
+		global, project string
+		drop            bool
+		max             int
+	}{
+		{"communication: {dropAcks: true, ackMaxBytes: 160}\n", "communication: {dropAcks: false, ackMaxBytes: 900}\n", false, 900},
+		{"communication: {dropAcks: false, ackMaxBytes: 160}\n", "communication: {dropAcks: true, ackMaxBytes: 20}\n", true, 20},
+	} {
+		cfg, held := restrictChangesFrom(t, tc.global, tc.project)
+		if c := cfg.Communication; len(held) != 0 || c.DropAcks != tc.drop || c.AckMaxBytes != tc.max {
+			t.Errorf("%s then %s: held %v, communication %+v", tc.global, tc.project, held, c)
+		}
+	}
 }
 
 // TestExplainShowsCommunication: config check lists each communication
@@ -144,7 +168,7 @@ func TestExplainShowsCommunication(t *testing.T) {
 	global, project := filepath.Join(dir, "global.yaml"), filepath.Join(root, "ritam.yaml")
 	_ = os.WriteFile(global, []byte("communication: {shortIds: true, recapBytes: 3000}\n"), 0o600)
 	_ = os.WriteFile(project, []byte("communication: {shortIds: false, passive: false, maxPassiveAge: 5m, recap: v1, "+
-		"deltaBoard: false, boardFullEvery: 4}\n"), 0o600)
+		"deltaBoard: false, boardFullEvery: 4, dropAcks: false, ackMaxBytes: 300}\n"), 0o600)
 	g, err := LoadLayers(global)
 	if err != nil {
 		t.Fatal(err)
@@ -166,6 +190,8 @@ func TestExplainShowsCommunication(t *testing.T) {
 		"communication.recapBytes":     {"3000", "global (" + global + ")"},
 		"communication.deltaBoard":     {"false", "project (" + project + ")"},
 		"communication.boardFullEvery": {"4", "project (" + project + ")"},
+		"communication.dropAcks":       {"false", "project (" + project + ")"},
+		"communication.ackMaxBytes":    {"300", "project (" + project + ")"},
 	}
 	for _, s := range settings {
 		if w, ok := want[s.Key]; ok {

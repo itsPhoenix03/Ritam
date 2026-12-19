@@ -223,3 +223,30 @@ func TestStatsLoadFilters(t *testing.T) {
 		t.Error("an unknown task is an error")
 	}
 }
+
+// TestStatsCountsAcks: the pure acknowledgements recorded are counted per
+// sender and in all, from the filter's time on, and printed.
+func TestStatsCountsAcks(t *testing.T) {
+	records := statsRecords()
+	ack := map[string]string{domain.MetaAck: "true"}
+	records[0].Messages = append(records[0].Messages,
+		&domain.Message{ID: "MSG-4", FromAgent: "codex", Timestamp: at(21), Metadata: ack},
+		&domain.Message{ID: "MSG-5", FromAgent: "codex", Timestamp: at(22), Metadata: ack},
+		&domain.Message{ID: "MSG-6", FromAgent: "opus", Timestamp: at(23), Metadata: ack},
+		&domain.Message{ID: "MSG-7", FromAgent: "opus", Timestamp: at(24), Metadata: map[string]string{domain.MetaAck: "false"}})
+	r := Summarize(records)
+	if r.KPIs.Acks != 3 || r.Agents[0].Acks != 2 || r.Agents[1].Acks != 1 {
+		t.Errorf("acks %d, codex %d, opus %d; want 3, 2, 1", r.KPIs.Acks, r.Agents[0].Acks, r.Agents[1].Acks)
+	}
+	var b bytes.Buffer
+	if err := r.WriteText(&b); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(b.String(), "pure acknowledgements (recorded, woke nobody)  3") {
+		t.Errorf("the report does not print the acknowledgements:\n%s", b.String())
+	}
+	records[0].Since = at(22)
+	if r := Summarize(records); r.KPIs.Acks != 2 {
+		t.Errorf("from 22s on, %d acknowledgements; want 2", r.KPIs.Acks)
+	}
+}

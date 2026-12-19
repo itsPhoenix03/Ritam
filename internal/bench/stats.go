@@ -21,11 +21,14 @@ import (
 	"ritam/internal/ports"
 )
 
-// TaskRecord is one task's recorded turns and messages.
+// TaskRecord is one task's recorded turns and messages. Since is the
+// filter's time: messages are counted from it, though older ones are kept
+// for the turns that carried them.
 type TaskRecord struct {
 	Task     *domain.Task
 	Turns    []*domain.Turn
 	Messages []*domain.Message
+	Since    time.Time
 }
 
 // Filter narrows what Load reads: one task, or the turns started since a
@@ -66,7 +69,7 @@ func Load(ctx context.Context, st ports.Storage, f Filter) ([]TaskRecord, error)
 		if err != nil {
 			return nil, fmt.Errorf("messages of %s: %w", t.ID, err)
 		}
-		out = append(out, TaskRecord{Task: t, Turns: turns, Messages: msgs})
+		out = append(out, TaskRecord{Task: t, Turns: turns, Messages: msgs, Since: f.Since})
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].Task.ID < out[j].Task.ID })
 	return out, nil
@@ -102,6 +105,9 @@ type AgentStats struct {
 	// when no window was reported.
 	MaxContextTokens int64   `json:"maxContextTokens"`
 	MaxContextFill   float64 `json:"maxContextFill"`
+	// Acks are the pure acknowledgements the agent sent: recorded, they
+	// woke nobody (communication.dropAcks).
+	Acks int `json:"acks"`
 }
 
 // TaskStats sums one task's turns.
@@ -136,6 +142,9 @@ type KPIs struct {
 	// K6: malformed replies per 100 turns: turns whose reply could not be
 	// used, and messages delivered with protocol problems noted.
 	MalformedPer100 float64 `json:"k6MalformedPer100"`
+	// Acks are the pure acknowledgements recorded: messages that woke
+	// nobody, each a turn or part of one saved.
+	Acks int `json:"acks"`
 }
 
 // Summarize computes the report over records.
@@ -151,6 +160,7 @@ func Summarize(records []TaskRecord) Report {
 	var latencies []time.Duration
 	var cacheRead int64
 	malformed := 0
+	acks := map[domain.AgentID]int{}
 	for _, rec := range records {
 		ts := TaskStats{Task: rec.Task.ID, Title: rec.Task.Title}
 		routed := map[domain.MessageID]time.Time{}
@@ -158,6 +168,10 @@ func Summarize(records []TaskRecord) Report {
 			routed[m.ID] = m.Timestamp
 			if m.Metadata[ports.ProtocolProblemsMetadataKey] != "" {
 				malformed++
+			}
+			if m.Metadata[domain.MetaAck] == "true" && !m.Timestamp.Before(rec.Since) {
+				acks[m.FromAgent]++
+				r.KPIs.Acks++
 			}
 		}
 		var first, last time.Time
@@ -224,6 +238,7 @@ func Summarize(records []TaskRecord) Report {
 		a.MedianPromptBytes = Percentile(a.prompts, 50)
 		a.P90PromptBytes = Percentile(a.prompts, 90)
 		a.MeanSectionBytes = map[string]int{}
+		a.Acks = acks[a.Agent]
 		for s, n := range a.sections {
 			a.MeanSectionBytes[s] = int(math.Round(float64(n) / float64(a.PromptTurns)))
 		}
@@ -294,7 +309,7 @@ func SectionOrder(names map[string]int) []string {
 func (r Report) WriteText(w io.Writer) error {
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(tw, "AGENTS")
-	fmt.Fprintln(tw, "agent\tturns\twake\twasted\tprompt median\tprompt p90\tcache read\tcache write\tcost\tmax context")
+	fmt.Fprintln(tw, "agent\tturns\twake\twasted\tprompt median\tprompt p90\tcache read\tcache write\tcost\tmax context\tacks")
 	all := map[string]int{}
 	for _, a := range r.Agents {
 		fill := "-"
@@ -304,9 +319,9 @@ func (r Report) WriteText(w io.Writer) error {
 		case a.MaxContextTokens > 0:
 			fill = fmt.Sprint(a.MaxContextTokens)
 		}
-		fmt.Fprintf(tw, "%s\t%d\t%d\t%d\t%s\t%s\t%d\t%d\t$%.4f\t%s\n", a.Agent, a.Turns, a.WakeTurns, a.WastedTurns,
+		fmt.Fprintf(tw, "%s\t%d\t%d\t%d\t%s\t%s\t%d\t%d\t$%.4f\t%s\t%d\n", a.Agent, a.Turns, a.WakeTurns, a.WastedTurns,
 			bytesOrDash(a.PromptTurns, a.MedianPromptBytes), bytesOrDash(a.PromptTurns, a.P90PromptBytes),
-			a.CacheReadTokens, a.CacheWriteTokens, a.CostUSD, fill)
+			a.CacheReadTokens, a.CacheWriteTokens, a.CostUSD, fill, a.Acks)
 		for s := range a.MeanSectionBytes {
 			all[s] = 0
 		}
@@ -347,6 +362,7 @@ func (r Report) WriteText(w io.Writer) error {
 	}
 	fmt.Fprintf(tw, "K5\tmedian latency, routed to turn start\t%s\n", latency)
 	fmt.Fprintf(tw, "K6\tmalformed replies per 100 turns\t%.1f\n", k.MalformedPer100)
+	fmt.Fprintf(tw, "acks\tpure acknowledgements (recorded, woke nobody)\t%d\n", k.Acks)
 	return tw.Flush()
 }
 

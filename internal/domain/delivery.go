@@ -11,7 +11,9 @@ const (
 	// DeliverySent was handed to the recipient's adapter in a turn that has
 	// not ended yet.
 	DeliverySent DeliveryStatus = "sent"
-	// DeliveryAcknowledged was carried by a turn that ended without failing.
+	// DeliveryAcknowledged was carried by a turn that ended without failing,
+	// or, with no turn, is a pure acknowledgement's, queued already
+	// acknowledged so that nothing hands it over (IsPureAck).
 	DeliveryAcknowledged DeliveryStatus = "acknowledged"
 )
 

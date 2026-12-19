@@ -100,8 +100,12 @@ func (o *Orchestrator) attachPassive(m *domain.Message) {
 // in it, so that an answer is known to close the request it answers. With
 // passive deliveries off, or the history unreadable, every delivery wakes:
 // a mode that cannot be decided must not leave a message waiting.
+//
+// A pure acknowledgement is decided first, for every recipient alike
+// (ack.go): it is marked as one, and its deliveries are dropped, or
+// passive with DropAcks off.
 func (o *Orchestrator) deliveryModes(ctx context.Context, t *domain.Task, m *domain.Message, to []domain.AgentID) map[domain.AgentID]domain.DeliveryMode {
-	if !o.comm.Passive {
+	if !o.comm.Passive && !o.comm.DropAcks {
 		return nil
 	}
 	history, err := o.storage.Messages.ListByTask(ctx, t.ID)
@@ -111,6 +115,15 @@ func (o *Orchestrator) deliveryModes(ctx context.Context, t *domain.Task, m *dom
 	}
 	ledger := domain.BuildLedger(append(history, m))
 	modes := make(map[domain.AgentID]domain.DeliveryMode, len(to))
+	if mode, ack := o.ackMode(m, ledger); ack {
+		for _, a := range to {
+			modes[a] = mode
+		}
+		return modes
+	}
+	if !o.comm.Passive {
+		return nil
+	}
 	for _, a := range to {
 		modes[a] = domain.DeliveryModeFor(m, a, ledger, o.roleOn(t, a))
 	}

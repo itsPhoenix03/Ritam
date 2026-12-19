@@ -41,6 +41,13 @@ type Communication struct {
 	// with the full board, before the full board is sent again; zero is
 	// defaultBoardFullEvery.
 	BoardFullEvery int
+	// DropAcks records a pure acknowledgement ("Thanks, got it.") and
+	// delivers it to nobody (ack.go). Off, one is delivered as before:
+	// passive with Passive on, and then still marked as an
+	// acknowledgement; with Passive off too, as any message. AckMaxBytes
+	// bounds how long one may be; zero is domain.DefaultAckMaxBytes.
+	DropAcks    bool
+	AckMaxBytes int
 }
 
 // Communication reports how messages are shown to agents, as configured.

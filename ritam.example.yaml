@@ -584,3 +584,11 @@ communication:
   # Send the full board again after this many deliveries, the full one
   # included. 1 sends it every time.
   boardFullEvery: 10
+  # Record a pure acknowledgement ("Thanks, got it.": a short INFORMATION,
+  # STATUS_UPDATE or ANSWER that only says it was heard, and answers no
+  # request) and deliver it to nobody, so it costs no one a turn. false
+  # delivers it as before: with passive on, it waits for the next turn.
+  dropAcks: true
+  # The longest message, in bytes, that can be a pure acknowledgement,
+  # 1 to 1000.
+  ackMaxBytes: 160
