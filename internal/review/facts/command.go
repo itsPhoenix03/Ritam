@@ -150,6 +150,8 @@ type builder struct {
 	// opaqueTag and opaqueN make the names standing for a runner's values.
 	opaqueTag string
 	opaqueN   int
+	// ps is the second reading of PowerShell, when Env.PowerShell is set.
+	ps psSecond
 }
 
 func (b *builder) limit(note string) {

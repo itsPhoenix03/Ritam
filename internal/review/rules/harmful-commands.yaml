@@ -4883,7 +4883,7 @@ rules:
     match:
       script_unresolved: true
     reason: >-
-      Runs a script through npm, pnpm, yarn, bun, make or just whose commands could not all be read and checked:
+      Runs a script through npm, pnpm, yarn, bun, make or just, or a .ps1 script, whose commands could not all be read and checked:
       the file is missing, unreadable or too large, the script is not in it, or part of it is only known when it runs.
     examples:
       hit:

@@ -55,6 +55,8 @@ import (
 //     has not approved on this machine (see VerifyConfig).
 //   - check fewer of the scripts a call runs: turn review.scripts.follow
 //     off or lower review.scripts.depth (see ReviewScripts).
+//   - read PowerShell with ritam's parser alone when the global settings
+//     add PowerShell's own (see ReviewPowerShell).
 //
 // What is held back can be set in the global settings file instead, which
 // is the user saying so on this machine. The communication settings are
@@ -300,6 +302,7 @@ func (c *Config) RestrictProject(global *Config, root string) (held []string) {
 	c.restrictSandbox(global, hold)
 	c.restrictVerify(global, root, hold)
 	c.restrictScripts(global.Review.Scripts, hold)
+	c.restrictPowerShell(global.Review.PowerShell, hold)
 	return held
 }
 

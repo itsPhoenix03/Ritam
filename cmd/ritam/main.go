@@ -25,6 +25,7 @@ import (
 	"ritam/internal/logging"
 	"ritam/internal/ports"
 	"ritam/internal/review"
+	"ritam/internal/review/facts"
 	"ritam/internal/sandbox"
 	"ritam/internal/tui"
 )
@@ -114,6 +115,10 @@ func run(configPath string, demo, headless, useReal, useMock bool, taskTitle str
 	if msg := heldRecruitsNotice(sys.Service.HeldRecruits(context.Background())); msg != "" {
 		log.Warn("recruits held", "notice", msg)
 		pl.notices = append(pl.notices, msg)
+	}
+	if !cfg.TUI.UseMockAgents && powerShellNote(cfg.Review.PowerShell, facts.FindPowerShell) == powerShellMissing {
+		log.Warn("no PowerShell for the review's second reading", "notice", powerShellMissing)
+		pl.notices = append(pl.notices, powerShellMissing)
 	}
 
 	// The local LLM proxy is optional and disabled by default. It is not the

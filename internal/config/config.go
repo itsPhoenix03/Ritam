@@ -366,7 +366,8 @@ func Default() *Config {
 		Backups: BackupConfig{Enabled: true, Keep: 5, Interval: 10 * time.Minute,
 			WhenProjectDeleted: "ask", DeleteAfterDays: 30},
 		Review: ReviewConfig{Mode: ReviewAuto, AskTimeout: DefaultAskTimeout,
-			Changes: defaultReviewChanges(), Scripts: defaultReviewScripts()},
+			Changes: defaultReviewChanges(), Scripts: defaultReviewScripts(),
+			PowerShell: defaultReviewPowerShell()},
 		Changes: defaultChanges(),
 		Lanes:   defaultLanes(),
 		Sandbox: defaultSandbox(),
@@ -654,6 +655,7 @@ func (c *Config) Validate() error {
 	}
 	errs = append(errs, c.Review.validate()...)
 	errs = append(errs, c.Review.Scripts.validate()...)
+	errs = append(errs, c.Review.PowerShell.validate()...)
 	errs = append(errs, c.Changes.validate()...)
 	errs = append(errs, c.Lanes.validate()...)
 	if c.Lanes.Enabled && !c.Changes.Enabled {

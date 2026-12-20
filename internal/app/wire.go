@@ -29,6 +29,7 @@ import (
 	"ritam/internal/ports"
 	"ritam/internal/proxy"
 	"ritam/internal/review"
+	"ritam/internal/review/facts"
 	"ritam/internal/storage"
 )
 
@@ -206,6 +207,8 @@ func Build(cfg *config.Config, log *logging.Logger) (*System, error) {
 	var (
 		reviewer *review.Server
 		hooks    ports.HookMonitor // stays a nil interface without a server
+		// pwshParser is PowerShell's own parser, if the review uses it.
+		pwshParser facts.PowerShellParser
 	)
 	if !cfg.TUI.UseMockAgents {
 		if reviewer, err = startReview(log); err != nil {
@@ -217,6 +220,13 @@ func Build(cfg *config.Config, log *logging.Logger) (*System, error) {
 				_ = reviewer.Close()
 			}
 		}()
+		var stop func()
+		pwshParser, stop = startPowerShellParser(cfg, log)
+		release := closeStore
+		closeStore = func() error {
+			stop()
+			return release()
+		}
 	}
 
 	// Register in a stable order so the TUI and the logs are reproducible.
@@ -339,6 +349,7 @@ func Build(cfg *config.Config, log *logging.Logger) (*System, error) {
 		if err != nil {
 			return nil, err
 		}
+		withPowerShell(pol, pwshParser)
 		// A narrowing of the access reaches running turns through the review.
 		pol.Grant = access.grantCheck
 		// So does a role on a task narrowed to a read-only one, read from

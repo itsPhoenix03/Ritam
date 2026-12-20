@@ -38,6 +38,8 @@ type ReviewConfig struct {
 	// Scripts says how the scripts a call runs through npm, make or just
 	// are checked (see ReviewScripts).
 	Scripts ReviewScripts `yaml:"scripts"`
+	// PowerShell says how PowerShell is read (see ReviewPowerShell).
+	PowerShell ReviewPowerShell `yaml:"powershell"`
 }
 
 // ReviewRules are patterns added to ritam's rules. A command pattern is

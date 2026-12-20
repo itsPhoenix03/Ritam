@@ -46,6 +46,12 @@ type Env struct {
 	// make, just and the like, and check their lines; the zero value
 	// follows none.
 	Scripts ScriptFiles
+	// PowerShell, if set, reads PowerShell a second time, with PowerShell's
+	// own parser: what it finds that ritam's parser missed is added (see
+	// psMerge), and .ps1 scripts a call runs are followed when Scripts
+	// lets the parser follow scripts. Nil reads it with ritam's parser
+	// alone.
+	PowerShell PowerShellParser
 }
 
 // DefaultProtected is the file guard's list: what decides how things run

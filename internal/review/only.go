@@ -18,7 +18,11 @@ const onlyRefusal = "the sandbox check runs only its own command"
 // human's hooks, the access or the human: the command is ritam's own.
 func reviewOnly(t *Turn, p payload, call *Call) {
 	in := facts.Input{Provider: string(t.scope.Kind), Tool: p.ToolName, ToolInput: p.ToolInput, Cwd: p.Cwd}
-	if facts.Build(in, t.env).Kind == facts.ToolShell && shellScript(p.ToolInput) == t.scope.Only {
+	// Only the kind of tool is wanted: PowerShell's own parser would add
+	// nothing to it but time.
+	env := t.env
+	env.PowerShell = nil
+	if facts.Build(in, env).Kind == facts.ToolShell && shellScript(p.ToolInput) == t.scope.Only {
 		call.Decision = Pass
 		return
 	}

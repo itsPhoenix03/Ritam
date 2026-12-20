@@ -21,6 +21,7 @@ import (
 	"ritam/internal/config"
 	"ritam/internal/domain"
 	"ritam/internal/layout"
+	"ritam/internal/review/facts"
 	"ritam/internal/sandbox"
 	"ritam/internal/storage"
 )
@@ -544,8 +545,29 @@ func cmdConfig(args []string, out io.Writer) error {
 	for _, n := range sandboxNotes(runtime.GOOS, cfg.Sandbox) {
 		fmt.Fprintf(out, "\nnote: %s\n", n)
 	}
+	if n := powerShellNote(cfg.Review.PowerShell, facts.FindPowerShell); n != "" {
+		fmt.Fprintf(out, "\nnote: %s\n", n)
+	}
 	return nil
 }
+
+// powerShellNote says which PowerShell reads PowerShell a second time when
+// the settings ask for it, or that none is installed to, so that nobody
+// takes the review for more than it is.
+func powerShellNote(p config.ReviewPowerShell, find func() string) string {
+	if !p.UsesPwsh() {
+		return ""
+	}
+	if exe := find(); exe != "" {
+		return "review.powershell.parser: PowerShell is read a second time, by the parser of " + exe
+	}
+	return powerShellMissing
+}
+
+// powerShellMissing is what start-up and config check say when the
+// settings ask for PowerShell's own parser and there is none.
+const powerShellMissing = "review.powershell.parser is pwsh, but neither pwsh nor Windows PowerShell is " +
+	"installed: PowerShell is read by the review's own parser alone"
 
 // sandboxNotes say what the sandbox the settings choose on goos cannot
 // confine, so nobody takes it for more than it is.

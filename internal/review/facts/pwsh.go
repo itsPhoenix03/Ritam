@@ -14,8 +14,9 @@ import (
 // strings ('', "", here-strings), backtick escapes, variables, $(...),
 // (...), @(...), script blocks, [Type]::Method(...) calls, pipelines,
 // redirections and the keywords' blocks. What it cannot read is a parse
-// error, which the rules treat as suspicious. (command-parsing.md would use
-// PowerShell's own parser in a helper process; this is its fallback.)
+// error, which the rules treat as suspicious. With Env.PowerShell set,
+// PowerShell's own parser reads each text as well, and what it finds is
+// added (see pwsh_merge.go); this parser's reading is never set aside.
 
 type psKind int
 
@@ -424,12 +425,20 @@ func psMatch(src string, i int, open, close byte) int {
 }
 
 func (b *builder) parsePowerShell(src string, st *sh) {
+	second := b.psAsk(src)
 	toks, ok := psLex(src)
 	if !ok {
 		b.parseError("powershell: an unclosed quote or bracket")
 	}
+	if second != nil {
+		b.psRegister(toks, st.depth)
+	}
+	start, cwd := len(b.call.Commands), st.cwd
 	p := &psParser{b: b, st: st}
 	p.statements(toks)
+	if second != nil {
+		b.psMerge(second, start, cwd, st)
+	}
 }
 
 type psParser struct {

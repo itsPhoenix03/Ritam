@@ -367,6 +367,19 @@ review:
   scripts:
     follow: true
     depth: 3
+  # How PowerShell is read: a PowerShell tool call, powershell -Command
+  # "..." in a bash command, -EncodedCommand once decoded, and (with pwsh,
+  # when scripts are followed) a .ps1 file a call runs. builtin reads it with
+  # ritam's own parser alone. pwsh also reads it with PowerShell's own
+  # parser, in a helper process ritam keeps running for as long as it runs
+  # (pwsh when it is on the PATH, else Windows PowerShell; it parses, never
+  # runs, what it is given). That reading only adds: a command ritam's
+  # parser missed is checked too, and text PowerShell would refuse to parse
+  # is asked about. It costs a PowerShell process (about a second to start,
+  # about 80 MB) and up to 200 ms a call; a call it cannot read in time is
+  # read by ritam's parser alone. A project may turn it on, not off.
+  powershell:
+    parser: builtin
 
 # Change capture: what each turn of an agent that may write changed in the
 # workspace is stored as a change set (CS-001, ...) linked to the turn, and

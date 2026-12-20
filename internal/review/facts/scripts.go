@@ -98,6 +98,7 @@ var scriptRunners = map[string]string{"npm": "npm", "pnpm": "pnpm", "yarn": "yar
 // as code c runs. args are c's arguments. The commands found are not c's
 // own: they are in the call, not handed back to a pipeline around c.
 func (b *builder) followScript(c *Command, args []word, st *sh) {
+	b.followPS1(c, st)
 	runner, ok := scriptRunners[c.Program]
 	if !ok || c.Dynamic || st.remote || !b.env.followsScripts() {
 		return
