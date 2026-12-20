@@ -12,13 +12,15 @@ import (
 // nothing waits for its recipient's next turn for up to ten minutes, the
 // recap is the structured one within 2000 bytes, the team board shows what
 // changed with the full board every ten deliveries, a pure
-// acknowledgement of at most 160 bytes is delivered to nobody, and
-// ritam.example.yaml says so.
+// acknowledgement of at most 160 bytes is delivered to nobody, a resumed
+// session is shown only the knowledge it has not been shown, at most six
+// entries in 1500 bytes, and ritam.example.yaml says so.
 func TestCommunicationDefaults(t *testing.T) {
 	if c := Default().Communication; !c.ShortIDs || !c.Passive || c.MaxPassiveAge != 10*time.Minute ||
 		c.Recap != RecapV2 || c.RecapBytes != 2000 || !c.DeltaBoard || c.BoardFullEvery != 10 ||
 		!c.DropAcks || c.AckMaxBytes != 160 ||
-		c.BatchBoundary != 2*time.Second || c.Settle != 0 || c.MaxSettle != 2*time.Second {
+		c.BatchBoundary != 2*time.Second || c.Settle != 0 || c.MaxSettle != 2*time.Second ||
+		!c.KnowledgeDedup || c.KnowledgeLimit != 6 || c.KnowledgeBytes != 1500 {
 		t.Errorf("defaults %+v", c)
 	}
 	if err := Default().Validate(); err != nil {
@@ -72,6 +74,16 @@ func TestCommunicationInvalidValuesAreRefused(t *testing.T) {
 		{"communication: {maxSettle: 2m}", "communication.maxSettle must be positive and at most 1m0s, got 2m0s"},
 		{"communication: {settle: -1ms}", "communication.settle must be 0 (off) to maxSettle (2s), got -1ms"},
 		{"communication: {settle: 3s}", "communication.settle must be 0 (off) to maxSettle (2s), got 3s"},
+		{"communication: {knowledgeDedup: maybe}", "cannot unmarshal"},
+		{"communication: {knowledgededup: false}", "knowledgededup"},
+		{"communication: {knowledgeLimit: 0}", "communication.knowledgeLimit must be 1 to 50, got 0"},
+		{"communication: {knowledgeLimit: -1}", "communication.knowledgeLimit must be 1 to 50, got -1"},
+		{"communication: {knowledgeLimit: 51}", "communication.knowledgeLimit must be 1 to 50, got 51"},
+		{"communication: {knowledgeLimit: many}", "cannot unmarshal"},
+		{"communication: {knowledgeBytes: 199}", "communication.knowledgeBytes must be 0 (no bound) or 200 to 100000, got 199"},
+		{"communication: {knowledgeBytes: -1}", "communication.knowledgeBytes must be 0 (no bound) or 200 to 100000, got -1"},
+		{"communication: {knowledgeBytes: 100001}", "communication.knowledgeBytes must be 0 (no bound) or 200 to 100000, got 100001"},
+		{"communication: {knowledgeBytes: lots}", "cannot unmarshal"},
 	} {
 		p := filepath.Join(t.TempDir(), "ritam.yaml")
 		if err := os.WriteFile(p, []byte(tc.yaml+"\n"), 0o600); err != nil {
@@ -84,7 +96,9 @@ func TestCommunicationInvalidValuesAreRefused(t *testing.T) {
 	}
 	for _, ok := range []string{"communication: {recap: v1, recapBytes: 500}", "communication: {recap: v2, recapBytes: 100000}",
 		"communication: {ackMaxBytes: 1}", "communication: {ackMaxBytes: 1000}",
-		"communication: {batchBoundary: 0s, settle: 2s, maxSettle: 2s}", "communication: {batchBoundary: 1m, maxSettle: 1m}"} {
+		"communication: {batchBoundary: 0s, settle: 2s, maxSettle: 2s}", "communication: {batchBoundary: 1m, maxSettle: 1m}",
+		"communication: {knowledgeLimit: 1, knowledgeBytes: 0}", "communication: {knowledgeLimit: 50, knowledgeBytes: 200}",
+		"communication: {knowledgeBytes: 100000}"} {
 		p := filepath.Join(t.TempDir(), "ritam.yaml")
 		if err := os.WriteFile(p, []byte(ok+"\n"), 0o600); err != nil {
 			t.Fatal(err)
@@ -108,19 +122,23 @@ func TestAProjectMaySetCommunicationEitherWay(t *testing.T) {
 		{"communication: {shortIds: true}\n", "communication: {shortIds: false}\n",
 			CommunicationConfig{ShortIDs: false, Passive: true, MaxPassiveAge: DefaultMaxPassiveAge, Recap: RecapV2, RecapBytes: 2000,
 				DeltaBoard: true, BoardFullEvery: DefaultBoardFullEvery, DropAcks: true, AckMaxBytes: DefaultAckMaxBytes,
-				BatchBoundary: DefaultBatchBoundary, MaxSettle: DefaultMaxSettle}},
+				BatchBoundary: DefaultBatchBoundary, MaxSettle: DefaultMaxSettle,
+				KnowledgeDedup: true, KnowledgeLimit: DefaultKnowledgeLimit, KnowledgeBytes: DefaultKnowledgeBytes}},
 		{"communication: {shortIds: false}\n", "communication: {shortIds: true}\n",
 			CommunicationConfig{ShortIDs: true, Passive: true, MaxPassiveAge: DefaultMaxPassiveAge, Recap: RecapV2, RecapBytes: 2000,
 				DeltaBoard: true, BoardFullEvery: DefaultBoardFullEvery, DropAcks: true, AckMaxBytes: DefaultAckMaxBytes,
-				BatchBoundary: DefaultBatchBoundary, MaxSettle: DefaultMaxSettle}},
+				BatchBoundary: DefaultBatchBoundary, MaxSettle: DefaultMaxSettle,
+				KnowledgeDedup: true, KnowledgeLimit: DefaultKnowledgeLimit, KnowledgeBytes: DefaultKnowledgeBytes}},
 		{"communication: {recap: v2, recapBytes: 1000}\n", "communication: {recap: v1, recapBytes: 4000}\n",
 			CommunicationConfig{ShortIDs: true, Passive: true, MaxPassiveAge: DefaultMaxPassiveAge, Recap: RecapV1, RecapBytes: 4000,
 				DeltaBoard: true, BoardFullEvery: DefaultBoardFullEvery, DropAcks: true, AckMaxBytes: DefaultAckMaxBytes,
-				BatchBoundary: DefaultBatchBoundary, MaxSettle: DefaultMaxSettle}},
+				BatchBoundary: DefaultBatchBoundary, MaxSettle: DefaultMaxSettle,
+				KnowledgeDedup: true, KnowledgeLimit: DefaultKnowledgeLimit, KnowledgeBytes: DefaultKnowledgeBytes}},
 		{"communication: {recap: v1, recapBytes: 4000}\n", "communication: {recap: v2, recapBytes: 1000}\n",
 			CommunicationConfig{ShortIDs: true, Passive: true, MaxPassiveAge: DefaultMaxPassiveAge, Recap: RecapV2, RecapBytes: 1000,
 				DeltaBoard: true, BoardFullEvery: DefaultBoardFullEvery, DropAcks: true, AckMaxBytes: DefaultAckMaxBytes,
-				BatchBoundary: DefaultBatchBoundary, MaxSettle: DefaultMaxSettle}},
+				BatchBoundary: DefaultBatchBoundary, MaxSettle: DefaultMaxSettle,
+				KnowledgeDedup: true, KnowledgeLimit: DefaultKnowledgeLimit, KnowledgeBytes: DefaultKnowledgeBytes}},
 	} {
 		cfg, held := restrictChangesFrom(t, tc.global, tc.project)
 		if len(held) != 0 || cfg.Communication != tc.want {
@@ -185,6 +203,23 @@ func TestAProjectMaySetCommunicationEitherWay(t *testing.T) {
 			t.Errorf("%s then %s: held %v, communication %+v", tc.global, tc.project, held, c)
 		}
 	}
+	// Whether knowledge is shown once per session, and how much of it a
+	// delivery may carry, either way too.
+	for _, tc := range []struct {
+		global, project string
+		dedup           bool
+		limit, bytes    int
+	}{
+		{"communication: {knowledgeDedup: true, knowledgeLimit: 6, knowledgeBytes: 1500}\n",
+			"communication: {knowledgeDedup: false, knowledgeLimit: 20, knowledgeBytes: 0}\n", false, 20, 0},
+		{"communication: {knowledgeDedup: false, knowledgeLimit: 6, knowledgeBytes: 0}\n",
+			"communication: {knowledgeDedup: true, knowledgeLimit: 2, knowledgeBytes: 400}\n", true, 2, 400},
+	} {
+		cfg, held := restrictChangesFrom(t, tc.global, tc.project)
+		if c := cfg.Communication; len(held) != 0 || c.KnowledgeDedup != tc.dedup || c.KnowledgeLimit != tc.limit || c.KnowledgeBytes != tc.bytes {
+			t.Errorf("%s then %s: held %v, communication %+v", tc.global, tc.project, held, c)
+		}
+	}
 }
 
 // TestExplainShowsCommunication: config check lists each communication
@@ -197,7 +232,7 @@ func TestExplainShowsCommunication(t *testing.T) {
 	_ = os.WriteFile(global, []byte("communication: {shortIds: true, recapBytes: 3000}\n"), 0o600)
 	_ = os.WriteFile(project, []byte("communication: {shortIds: false, passive: false, maxPassiveAge: 5m, recap: v1, "+
 		"deltaBoard: false, boardFullEvery: 4, dropAcks: false, ackMaxBytes: 300, "+
-		"batchBoundary: 0s, settle: 250ms, maxSettle: 1s}\n"), 0o600)
+		"batchBoundary: 0s, settle: 250ms, maxSettle: 1s, knowledgeDedup: false, knowledgeLimit: 3}\n"), 0o600)
 	g, err := LoadLayers(global)
 	if err != nil {
 		t.Fatal(err)
@@ -224,6 +259,9 @@ func TestExplainShowsCommunication(t *testing.T) {
 		"communication.batchBoundary":  {"0s", "project (" + project + ")"},
 		"communication.settle":         {"250ms", "project (" + project + ")"},
 		"communication.maxSettle":      {"1s", "project (" + project + ")"},
+		"communication.knowledgeDedup": {"false", "project (" + project + ")"},
+		"communication.knowledgeLimit": {"3", "project (" + project + ")"},
+		"communication.knowledgeBytes": {"1500", ""},
 	}
 	for _, s := range settings {
 		if w, ok := want[s.Key]; ok {

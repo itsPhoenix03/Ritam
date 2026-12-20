@@ -67,6 +67,20 @@ type CommunicationConfig struct {
 	// first. 0 starts the turn at once, as before.
 	Settle    time.Duration `yaml:"settle"`
 	MaxSettle time.Duration `yaml:"maxSettle"`
+	// KnowledgeDedup shows a turn that continues an agent's session only
+	// the project knowledge entries the session has not been shown, or was
+	// shown before they changed, under "KNOWLEDGE (new since your last
+	// turn):". A session that is new or rebuilt, and an agent whose last
+	// turn failed, is shown all of it. Off, every turn carries all its
+	// knowledge, as before.
+	KnowledgeDedup bool `yaml:"knowledgeDedup"`
+	// KnowledgeLimit is how many knowledge entries one delivery may carry.
+	KnowledgeLimit int `yaml:"knowledgeLimit"`
+	// KnowledgeBytes is the most bytes the knowledge of one delivery may
+	// take. The first entry that does not fit whole is cut to fit and
+	// marked as cut, naming the entry; the entries after it wait for a
+	// later turn. 0 sets no bound, as before.
+	KnowledgeBytes int `yaml:"knowledgeBytes"`
 }
 
 // DefaultMaxPassiveAge is how long a passive message waits at most unless
@@ -106,11 +120,25 @@ const (
 	MaxBatchWait         = time.Minute
 )
 
+// The defaults and the bounds of communication.knowledgeLimit and
+// communication.knowledgeBytes. Below the least byte budget an entry's
+// title and the mark of a cut leave too little of its body to be worth
+// showing; above the most, the knowledge would outweigh the turn it
+// serves.
+const (
+	DefaultKnowledgeLimit = 6
+	MaxKnowledgeLimit     = 50
+	DefaultKnowledgeBytes = 1500
+	MinKnowledgeBytes     = 200
+	MaxKnowledgeBytes     = 100000
+)
+
 func defaultCommunication() CommunicationConfig {
 	return CommunicationConfig{ShortIDs: true, Passive: true, MaxPassiveAge: DefaultMaxPassiveAge,
 		Recap: RecapV2, RecapBytes: 2000, DeltaBoard: true, BoardFullEvery: DefaultBoardFullEvery,
 		DropAcks: true, AckMaxBytes: DefaultAckMaxBytes,
-		BatchBoundary: DefaultBatchBoundary, MaxSettle: DefaultMaxSettle}
+		BatchBoundary: DefaultBatchBoundary, MaxSettle: DefaultMaxSettle,
+		KnowledgeDedup: true, KnowledgeLimit: DefaultKnowledgeLimit, KnowledgeBytes: DefaultKnowledgeBytes}
 }
 
 func (c CommunicationConfig) validate() []error {
@@ -146,6 +174,14 @@ func (c CommunicationConfig) validate() []error {
 	if c.Settle < 0 || c.Settle > c.MaxSettle {
 		errs = append(errs, fmt.Errorf("config: communication.settle must be 0 (off) to maxSettle (%s), got %s",
 			c.MaxSettle, c.Settle))
+	}
+	if c.KnowledgeLimit < 1 || c.KnowledgeLimit > MaxKnowledgeLimit {
+		errs = append(errs, fmt.Errorf("config: communication.knowledgeLimit must be 1 to %d, got %d",
+			MaxKnowledgeLimit, c.KnowledgeLimit))
+	}
+	if c.KnowledgeBytes != 0 && (c.KnowledgeBytes < MinKnowledgeBytes || c.KnowledgeBytes > MaxKnowledgeBytes) {
+		errs = append(errs, fmt.Errorf("config: communication.knowledgeBytes must be 0 (no bound) or %d to %d, got %d",
+			MinKnowledgeBytes, MaxKnowledgeBytes, c.KnowledgeBytes))
 	}
 	return errs
 }

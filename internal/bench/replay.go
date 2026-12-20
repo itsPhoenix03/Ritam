@@ -98,7 +98,8 @@ var Baseline = Policy{Name: "all switches off"}
 // AllOn is every switch on, as the settings have them by default. The
 // settle window is off by default, and stays off here.
 var AllOn = Policy{Name: "all switches on", Communication: orchestrator.Communication{ShortIDs: true,
-	Passive: true, Recap: orchestrator.RecapV2, DeltaBoard: true, DropAcks: true, BatchBoundary: 2 * time.Second}}
+	Passive: true, Recap: orchestrator.RecapV2, DeltaBoard: true, DropAcks: true, BatchBoundary: 2 * time.Second,
+	KnowledgeDedup: true, KnowledgeBytes: 1500}}
 
 // Result is what one replay measured.
 type Result struct {

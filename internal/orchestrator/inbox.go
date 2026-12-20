@@ -82,6 +82,12 @@ type taskInbox struct {
 	// both, as a turn's end decides what was read.
 	boards    map[domain.AgentID]*boardMemory
 	boardTurn map[domain.AgentID]*turnRec
+	// knowledge is the knowledge each agent's session is known to hold,
+	// and knowledgeTurn the turn whose knowledge it is reading
+	// (knowledge.go); tmu guards both, as boards. Each is made when first
+	// written.
+	knowledge     map[domain.AgentID]knowledgeMemory
+	knowledgeTurn map[domain.AgentID]*turnRec
 }
 
 func newTaskInbox() *taskInbox {
@@ -545,12 +551,22 @@ func (o *Orchestrator) deliverInbox(ctx context.Context, t *domain.Task, ad port
 			// may have read it, and should not be puzzled to read it again.
 			d.Content = redeliveryNote + "\n\n" + d.Content
 		}
+		// The knowledge it carries is worked out for the whole of the turn,
+		// and for what the agent's session holds (knowledge.go).
+		var know *knowledgeTurn
+		if o.knowledgeAtHandOver() {
+			carried := msgs
+			if !batch {
+				carried = msgs[i : i+1]
+			}
+			know = setKnowledge(d, o.knowledgeFor(ctx, t, ib, agent, carried))
+		}
 		// The turn's spending cap travels with the delivery, out of the agent's
 		// sight (turnbudget.go).
 		o.stampTurnBudget(t.ID, agent, d)
 		// A send that fails leaves the messages queued in the store, for the
 		// next run; they used to be lost with it.
-		if err := o.sendTurn(ctx, t, agent, d, nil, carries[i], passive, board.next); err != nil {
+		if err := o.sendTurnWith(ctx, t, agent, d, nil, carries[i], passive, board.next, know); err != nil {
 			o.log.Error("deliver message", "taskId", string(t.ID), "agentId", string(agent), "error", err)
 			o.Events.emit(ctx, domain.EvtAgentFailed, t.ID, agent, fmt.Sprintf("delivery to %s failed: %v", agent, err), nil)
 			return
@@ -814,6 +830,10 @@ type turnRec struct {
 	// board is what the agent holds of the team board once it has read
 	// this turn's, remembered when the turn is seen to complete (board.go).
 	board *boardMemory
+	// knowledge is what the agent's session holds of the project
+	// knowledge once it has read this turn's, remembered the same way
+	// (knowledge.go).
+	knowledge *knowledgeTurn
 }
 
 // turnReplied notes that agent's oldest open turn has produced a message,
@@ -914,6 +934,13 @@ func (o *Orchestrator) saveTurn(ctx context.Context, rec *turnRec, create bool) 
 // board is what the agent holds of the team board once it has read the
 // turn's (boardFor); nil when the turn carries none to remember.
 func (o *Orchestrator) sendTurn(ctx context.Context, t *domain.Task, agent domain.AgentID, d, orig *domain.Message, ids []domain.MessageID, passive bool, board *boardMemory) error {
+	return o.sendTurnWith(ctx, t, agent, d, orig, ids, passive, board, nil)
+}
+
+// sendTurnWith is sendTurn, the turn also carrying know, what the agent's
+// session holds of the project knowledge once it has read the turn's
+// (knowledgeFor); nil when there is none to remember.
+func (o *Orchestrator) sendTurnWith(ctx context.Context, t *domain.Task, agent domain.AgentID, d, orig *domain.Message, ids []domain.MessageID, passive bool, board *boardMemory, know *knowledgeTurn) error {
 	// What is sent names the turn (ports.TurnIDMetadataKey), so the change
 	// set the turn makes names it too. It is a copy: what a retry sends again
 	// is d, and the retry is a turn of its own.
@@ -962,6 +989,9 @@ func (o *Orchestrator) sendTurn(ctx context.Context, t *domain.Task, agent domai
 	if o.comm.DeltaBoard {
 		ib.handBoard(rec, board)
 	}
+	if o.comm.KnowledgeDedup {
+		ib.handKnowledge(rec, know)
+	}
 	o.saveTurn(ctx, rec, true)
 	if o.durable() && len(ids) > 0 {
 		if err := o.storage.Deliveries.MarkSent(ctx, t.ID, agent, ids, rec.ID, rec.StartedAt); err != nil {
@@ -981,6 +1011,7 @@ func (o *Orchestrator) endTurn(ctx context.Context, ib *taskInbox, rec *turnRec,
 	o.saveTurn(ctx, rec, false)
 	o.settle(ctx, rec)
 	ib.settleBoard(rec)
+	ib.settleKnowledge(rec)
 }
 
 // settle moves what rec carried on by how it ended: acknowledged when it
@@ -1058,6 +1089,7 @@ func (o *Orchestrator) turnUsage(ctx context.Context, id domain.TaskID, agent do
 		addTurnUsage(last, u)
 		o.saveTurn(ctx, last, false)
 		ib.settleBoard(last)
+		ib.settleKnowledge(last)
 		took = last
 	default:
 		now := time.Now()
@@ -1169,6 +1201,7 @@ func (o *Orchestrator) turnFailure(ctx context.Context, id domain.TaskID, agent 
 		o.saveTurn(ctx, last, false)
 		o.settle(ctx, last)
 		ib.settleBoard(last)
+		ib.settleKnowledge(last)
 		return last.failed()
 	}
 	if rec := ib.popOpen(agent); rec != nil {

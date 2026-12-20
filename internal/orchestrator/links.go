@@ -61,6 +61,15 @@ type Communication struct {
 	// starts the turn at once, as before.
 	Settle    time.Duration
 	MaxSettle time.Duration
+	// KnowledgeDedup shows a turn that continues an agent's session only
+	// the knowledge entries the session has not been shown, or was shown
+	// before they changed (knowledge.go). KnowledgeLimit is how many
+	// entries a delivery carries (zero: knowledgeContextLimit), and
+	// KnowledgeBytes how many bytes they may take (zero: no bound). With
+	// KnowledgeDedup off and no bound, knowledge is attached as before.
+	KnowledgeDedup bool
+	KnowledgeLimit int
+	KnowledgeBytes int
 }
 
 // Communication reports how messages are shown to agents, as configured.

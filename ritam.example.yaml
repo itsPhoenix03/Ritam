@@ -603,3 +603,15 @@ communication:
   # maxSettle after the first. 0 starts the turn at once.
   settle: 0s
   maxSettle: 2s
+  # Show a turn that continues an agent's session only the project
+  # knowledge entries the session has not been shown, or was shown before
+  # they changed (KNOWLEDGE (new since your last turn)). A new or rebuilt
+  # session, and an agent whose last turn failed, is shown all of it.
+  # false sends all the relevant knowledge every turn, as before.
+  knowledgeDedup: true
+  # The most knowledge entries one delivery carries, 1 to 50.
+  knowledgeLimit: 6
+  # The most bytes the knowledge of one delivery may take, 200 to 100000.
+  # The first entry that does not fit whole is cut to fit and marked as
+  # cut, naming the entry. 0 sets no bound, as before.
+  knowledgeBytes: 1500

@@ -423,6 +423,25 @@ const TeamChangesHeading = "TEAM CHANGES since your last turn:"
 // TeamNoChanges is the whole board when nothing on it changed.
 const TeamNoChanges = "TEAM: no changes since your last turn."
 
+// KnowledgeNewMetadataKey carries, beside the project knowledge a delivery
+// would show a new session (the "knowledge" key), only the entries its
+// recipient's session has not been shown, or was shown before they
+// changed; KnowledgeNothingNew when there are none. The orchestrator sets
+// it only while it knows what the session was shown. A prompt that
+// continues the agent's session shows it, under KnowledgeNewHeading, in
+// place of the knowledge, and nothing for KnowledgeNothingNew; a prompt
+// that opens a session, new or rebuilt, always shows the knowledge.
+// Absent, the knowledge is shown, as before.
+const KnowledgeNewMetadataKey = "knowledgeNew"
+
+// KnowledgeNewHeading heads the knowledge a resumed session has not been
+// shown.
+const KnowledgeNewHeading = "KNOWLEDGE (new since your last turn):"
+
+// KnowledgeNothingNew is KnowledgeNewMetadataKey's value when the session
+// holds every entry the delivery would show.
+const KnowledgeNothingNew = "(nothing new)"
+
 // ProtocolProblemsMetadataKey carries, on the first message of a reply that
 // was only partly understood, what was wrong with the rest: an unknown type
 // delivered as INFORMATION, a block with no recipient dropped. The

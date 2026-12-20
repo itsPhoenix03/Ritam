@@ -335,7 +335,7 @@ func turnBuilder(t *domain.Task, m domain.Message, d Dialect, rules string, regi
 	}
 
 	p.section(SectionKnowledge)
-	writeKnowledge(b, m)
+	writeNewKnowledge(b, m)
 	writeIncoming(p, t, m, true)
 	writeRuleSection(p, role, authority, d, rules, showsFYI(m))
 	writeReplyFormat(p, t, self, role, d, showsIDs(m))
@@ -411,6 +411,25 @@ func writeKnowledge(b *strings.Builder, m domain.Message) {
 		b.WriteString(ports.QuoteFraming(k))
 		b.WriteString("\n")
 	}
+}
+
+// writeNewKnowledge writes, in a resumed session, only the knowledge the
+// session has not been shown (ports.KnowledgeNewMetadataKey), or nothing
+// when it holds all of it; the knowledge as writeKnowledge does when the
+// orchestrator does not know what the session holds. It is quoted for the
+// same reason.
+func writeNewKnowledge(b *strings.Builder, m domain.Message) {
+	k, ok := m.Metadata[ports.KnowledgeNewMetadataKey]
+	if !ok {
+		writeKnowledge(b, m)
+		return
+	}
+	if k = strings.TrimSpace(k); k == "" || k == ports.KnowledgeNothingNew {
+		return
+	}
+	b.WriteString("\n" + ports.KnowledgeNewHeading + "\n")
+	b.WriteString(ports.QuoteFraming(k))
+	b.WriteString("\n")
 }
 
 // writeRuleSection writes how the agent works with the others, then what it may do

@@ -226,8 +226,63 @@ func goldenInputsWith(ids bool) map[string]goldenInput {
 			goldenRules("codex-1"), domain.RoleImplementer}
 		inputs["team_no_changes_claude"] = goldenInput{true, t, withChanges(review, ports.TeamNoChanges), testDialect, "",
 			domain.RoleReviewer}
+		// Only the knowledge the agent's session has not been shown, in
+		// each CLI's dialect. Only a resumed turn shows it, and with every
+		// switch off the orchestrator attaches the knowledge alone.
+		inputs["knowledge_new_codex"] = goldenInput{true, t, withNewKnowledge(knowledge, goldenNewKnowledge), codexDialect,
+			goldenRules("codex-1"), domain.RoleImplementer}
+		inputs["knowledge_new_claude"] = goldenInput{true, t, withNewKnowledge(knowledge, goldenNewKnowledge), testDialect,
+			goldenRules("codex-1"), domain.RoleImplementer}
 	}
 	return inputs
+}
+
+// goldenNewKnowledge is the knowledge a resumed session has not been
+// shown: an entry recorded since its last turn.
+const goldenNewKnowledge = "- [TEST_RESULT] IMPLEMENTATION_RESULT M14\n" +
+	"  go test ./auth passes; TestLogoutClearsCookie covers the admin logout too."
+
+// withNewKnowledge is m carrying, beside its knowledge, only what is new.
+func withNewKnowledge(m domain.Message, fresh string) domain.Message {
+	cp := m.Clone()
+	cp.Metadata[ports.KnowledgeNewMetadataKey] = fresh
+	return *cp
+}
+
+// TestNewKnowledgeIsShownOnlyInAResumedSession: a resumed turn shows only
+// the knowledge its session has not been shown, under its own heading, and
+// none when nothing is new; a prompt that opens a session, new or rebuilt,
+// holds none of it and shows all of it whatever was attached; and with no
+// new knowledge attached a resumed turn shows all of it, as before.
+func TestNewKnowledgeIsShownOnlyInAResumedSession(t *testing.T) {
+	task := goldenTask()
+	const all = "- [INVESTIGATION] ANSWER M12\n  The cookie is set with Path=/ but cleared with Path=/api."
+	m := domain.Message{FromAgent: "opus-1", ToAgent: "codex-1", Type: domain.MsgImplement, Content: "Fix it.",
+		Metadata: map[string]string{"knowledge": all, ports.KnowledgeNewMetadataKey: goldenNewKnowledge}}
+	turn := RenderTurn(task, m, codexDialect, "", domain.RoleImplementer)
+	if !strings.Contains(turn, "\n"+ports.KnowledgeNewHeading+"\n"+goldenNewKnowledge+"\n") ||
+		strings.Contains(turn, "RELEVANT PROJECT KNOWLEDGE") || strings.Contains(turn, "Path=/api") {
+		t.Errorf("a resumed turn does not show the new knowledge alone:\n%s", turn)
+	}
+	for _, brief := range []string{
+		RenderBrief(task, m, codexDialect, "", domain.RoleImplementer),
+		RenderBrief(task, m, testDialect, goldenRules("codex-1"), domain.RoleImplementer),
+	} {
+		if strings.Contains(brief, ports.KnowledgeNewHeading) || !strings.Contains(brief, "RELEVANT PROJECT KNOWLEDGE") ||
+			!strings.Contains(brief, all) {
+			t.Errorf("a new session's brief does not show all the knowledge:\n%s", brief)
+		}
+	}
+	m.Metadata[ports.KnowledgeNewMetadataKey] = ports.KnowledgeNothingNew
+	if turn := RenderTurn(task, m, codexDialect, "", domain.RoleImplementer); strings.Contains(turn, "KNOWLEDGE") ||
+		strings.Contains(turn, ports.KnowledgeNothingNew) {
+		t.Errorf("with nothing new a resumed turn shows knowledge:\n%s", turn)
+	}
+	delete(m.Metadata, ports.KnowledgeNewMetadataKey)
+	if turn := RenderTurn(task, m, codexDialect, "", domain.RoleImplementer); !strings.Contains(turn, all) ||
+		!strings.Contains(turn, "RELEVANT PROJECT KNOWLEDGE") {
+		t.Errorf("without new knowledge attached a resumed turn does not show it all:\n%s", turn)
+	}
 }
 
 // goldenChanges is the team board as the orchestrator attaches what changed
@@ -485,6 +540,8 @@ func TestPromptStatsSectionsSumToTotal(t *testing.T) {
 		"team_changes_claude":      {SectionRecap, SectionKnowledge, SectionWriteRules, SectionFYI},
 		"team_no_changes_codex":    {SectionRecap, SectionKnowledge, SectionFYI},
 		"team_no_changes_claude":   {SectionRecap, SectionKnowledge, SectionWriteRules, SectionFYI},
+		"knowledge_new_codex":      {SectionRecap, SectionFYI},
+		"knowledge_new_claude":     {SectionRecap, SectionFYI},
 	}
 	golden := goldenPrompts()
 	for name, in := range goldenInputs() {

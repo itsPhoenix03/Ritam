@@ -295,29 +295,26 @@ func (o *Orchestrator) attachKnowledge(ctx context.Context, t *domain.Task, m *d
 		query = t.Title
 	}
 
-	hits, err := o.Knowledge.ContextFor(ctx, t.ID, query, knowledgeContextLimit)
+	hits, err := o.Knowledge.ContextFor(ctx, t.ID, query, o.knowledgeLimit())
 	if err != nil {
 		o.log.Warn("retrieve knowledge context", "taskId", string(t.ID), "error", err)
 		return
 	}
-	if len(hits) == 0 {
-		return
-	}
-
-	var b strings.Builder
+	var entries []*domain.KnowledgeEntry
 	for _, h := range hits {
-		if h.Entry == nil {
-			continue
+		if h.Entry != nil {
+			entries = append(entries, h.Entry)
 		}
-		fmt.Fprintf(&b, "- [%s] %s\n  %s\n", h.Entry.Category, h.Entry.Title, h.Entry.Body)
 	}
-	if b.Len() == 0 {
+	// Within the byte budget when there is one (knowledge.go).
+	text, _ := o.renderKnowledge(t, entries)
+	if text == "" {
 		return
 	}
 	if m.Metadata == nil {
 		m.Metadata = map[string]string{}
 	}
-	m.Metadata["knowledge"] = b.String()
+	m.Metadata["knowledge"] = text
 }
 
 // recapMessages and recapChars bound the transcript attached for an agent
@@ -2026,10 +2023,10 @@ func (o *Orchestrator) recordKnowledge(ctx context.Context, m *domain.Message) {
 	switch m.Type {
 	case domain.MsgAnswer, domain.MsgChallenge:
 		_, err = o.Knowledge.RecordInvestigation(ctx, m.TaskID, m.FromAgent,
-			fmt.Sprintf("%s %s", m.Type, m.ID), m.Content)
+			messageKnowledgeTitle(m), m.Content)
 	case domain.MsgTestResult, domain.MsgImplementationResult:
 		_, err = o.Knowledge.RecordTestResult(ctx, m.TaskID, m.FromAgent,
-			fmt.Sprintf("%s %s", m.Type, m.ID), m.Content)
+			messageKnowledgeTitle(m), m.Content)
 	default:
 		return
 	}

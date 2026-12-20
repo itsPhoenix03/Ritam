@@ -75,7 +75,8 @@ func TestTheRecapSettingsReachTheOrchestrator(t *testing.T) {
 			MaxPassiveAge: config.DefaultMaxPassiveAge, Recap: orchestrator.RecapV2, RecapBytes: 2000,
 			DeltaBoard: true, BoardFullEvery: config.DefaultBoardFullEvery,
 			DropAcks: true, AckMaxBytes: config.DefaultAckMaxBytes,
-			BatchBoundary: config.DefaultBatchBoundary, MaxSettle: config.DefaultMaxSettle}
+			BatchBoundary: config.DefaultBatchBoundary, MaxSettle: config.DefaultMaxSettle,
+			KnowledgeDedup: true, KnowledgeLimit: config.DefaultKnowledgeLimit, KnowledgeBytes: config.DefaultKnowledgeBytes}
 		if tc.recap != "" {
 			cfg.Communication.Recap, cfg.Communication.RecapBytes = tc.recap, tc.bytes
 			want.Recap, want.RecapBytes = tc.recap, tc.bytes
@@ -178,5 +179,36 @@ func TestTheBatchSettingsReachTheOrchestrator(t *testing.T) {
 	}
 	if d.BatchBoundary != 2*time.Second || d.Settle != 0 || d.MaxSettle != 2*time.Second {
 		t.Errorf("default batching: %+v", d)
+	}
+}
+
+// TestTheKnowledgeSettingsReachTheOrchestrator: communication.
+// knowledgeDedup, knowledgeLimit and knowledgeBytes are how the
+// orchestrator shows project knowledge: once per session, six entries in
+// 1500 bytes by default, and as the settings say otherwise.
+func TestTheKnowledgeSettingsReachTheOrchestrator(t *testing.T) {
+	d := config.Default().Communication
+	for _, tc := range []struct {
+		dedup        bool
+		limit, bytes int
+	}{
+		{d.KnowledgeDedup, d.KnowledgeLimit, d.KnowledgeBytes},
+		{false, 12, 0},
+	} {
+		cfg := config.Default()
+		cfg.Storage.Backend = "memory"
+		cfg.Workspace.Root = t.TempDir()
+		cfg.Communication.KnowledgeDedup, cfg.Communication.KnowledgeLimit, cfg.Communication.KnowledgeBytes = tc.dedup, tc.limit, tc.bytes
+		sys, err := Build(cfg, logging.NewDiscard())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := sys.Orchestrator.Communication(); got.KnowledgeDedup != tc.dedup || got.KnowledgeLimit != tc.limit || got.KnowledgeBytes != tc.bytes {
+			t.Errorf("knowledgeDedup %v knowledgeLimit %d knowledgeBytes %d reached the orchestrator as %+v", tc.dedup, tc.limit, tc.bytes, got)
+		}
+		_ = sys.Close()
+	}
+	if !d.KnowledgeDedup || d.KnowledgeLimit != 6 || d.KnowledgeBytes != 1500 {
+		t.Errorf("default knowledge: %+v", d)
 	}
 }

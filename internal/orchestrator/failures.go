@@ -239,6 +239,8 @@ func (o *Orchestrator) retryTurn(ctx context.Context, t *domain.Task, agent doma
 		// board it holds is in doubt: the retry shows the full board, not
 		// the changes since the one the failed turn built on.
 		delete(m.Metadata, ports.TeamDeltaMetadataKey)
+		// So is the knowledge it holds: the retry shows all of it.
+		delete(m.Metadata, ports.KnowledgeNewMetadataKey)
 		// A retry is a turn like any other and spends like one, so it takes
 		// its own share of the budget. It used to go out with the failed
 		// turn's allowance and no reservation, on top of whatever its
