@@ -375,6 +375,9 @@ func (g *gatedKnowledge) Delete(ctx context.Context, id domain.KnowledgeID) erro
 func (g *gatedKnowledge) Search(ctx context.Context, q domain.KnowledgeQuery) ([]domain.KnowledgeHit, error) {
 	return through(g.d, func() ([]domain.KnowledgeHit, error) { return g.r.Search(ctx, q) })
 }
+func (g *gatedKnowledge) Rank(ctx context.Context, q domain.KnowledgeRankQuery) ([]domain.KnowledgeHit, error) {
+	return through(g.d, func() ([]domain.KnowledgeHit, error) { return g.r.Rank(ctx, q) })
+}
 
 type gatedArtifacts struct {
 	d memDoor

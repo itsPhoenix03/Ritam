@@ -64,6 +64,16 @@ type KnowledgeQuery struct {
 	Limit      int
 }
 
+// KnowledgeRankQuery asks for the entries relevant to a delivery: those of
+// TaskID, and the project-wide ones, whose title or body holds any of
+// Terms. Each term is a word or an identifier, found as written (as a
+// phrase when it is more than one word, as "logout.go" is); a term is
+// only ever text to find, never search syntax.
+type KnowledgeRankQuery struct {
+	TaskID TaskID
+	Terms  []string
+}
+
 // KnowledgeHit is a scored search result. Scoring is intentionally naive for
 // now; the interface leaves room for a vector-backed implementation later.
 type KnowledgeHit struct {

@@ -1093,5 +1093,6 @@ func communication(c config.CommunicationConfig) orchestrator.Communication {
 		Recap: c.Recap, RecapBytes: c.RecapBytes, DeltaBoard: c.DeltaBoard, BoardFullEvery: c.BoardFullEvery,
 		DropAcks: c.DropAcks, AckMaxBytes: c.AckMaxBytes,
 		BatchBoundary: c.BatchBoundary, Settle: c.Settle, MaxSettle: c.MaxSettle,
-		KnowledgeDedup: c.KnowledgeDedup, KnowledgeLimit: c.KnowledgeLimit, KnowledgeBytes: c.KnowledgeBytes}
+		KnowledgeDedup: c.KnowledgeDedup, KnowledgeLimit: c.KnowledgeLimit, KnowledgeBytes: c.KnowledgeBytes,
+		KnowledgeRanking: c.KnowledgeRanking}
 }

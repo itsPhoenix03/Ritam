@@ -76,7 +76,8 @@ func TestTheRecapSettingsReachTheOrchestrator(t *testing.T) {
 			DeltaBoard: true, BoardFullEvery: config.DefaultBoardFullEvery,
 			DropAcks: true, AckMaxBytes: config.DefaultAckMaxBytes,
 			BatchBoundary: config.DefaultBatchBoundary, MaxSettle: config.DefaultMaxSettle,
-			KnowledgeDedup: true, KnowledgeLimit: config.DefaultKnowledgeLimit, KnowledgeBytes: config.DefaultKnowledgeBytes}
+			KnowledgeDedup: true, KnowledgeLimit: config.DefaultKnowledgeLimit, KnowledgeBytes: config.DefaultKnowledgeBytes,
+			KnowledgeRanking: true}
 		if tc.recap != "" {
 			cfg.Communication.Recap, cfg.Communication.RecapBytes = tc.recap, tc.bytes
 			want.Recap, want.RecapBytes = tc.recap, tc.bytes
@@ -210,5 +211,24 @@ func TestTheKnowledgeSettingsReachTheOrchestrator(t *testing.T) {
 	}
 	if !d.KnowledgeDedup || d.KnowledgeLimit != 6 || d.KnowledgeBytes != 1500 {
 		t.Errorf("default knowledge: %+v", d)
+	}
+	// communication.knowledgeRanking is whether the knowledge is ranked by
+	// relevance: on by default, and off when the settings say so.
+	if !d.KnowledgeRanking {
+		t.Error("knowledge ranking is off by default")
+	}
+	for _, ranking := range []bool{true, false} {
+		cfg := config.Default()
+		cfg.Storage.Backend = "memory"
+		cfg.Workspace.Root = t.TempDir()
+		cfg.Communication.KnowledgeRanking = ranking
+		sys, err := Build(cfg, logging.NewDiscard())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := sys.Orchestrator.Communication(); got.KnowledgeRanking != ranking {
+			t.Errorf("knowledgeRanking %v reached the orchestrator as %+v", ranking, got)
+		}
+		_ = sys.Close()
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"ritam/internal/domain"
+	"ritam/internal/knowledge"
 	"ritam/internal/ports"
 )
 
@@ -37,6 +38,11 @@ import (
 // With both off, the knowledge is attached as the message is routed, as
 // before (attachKnowledge); with either on, it is worked out again as the
 // turn is handed over, for the whole of what the turn carries.
+//
+// With Communication.KnowledgeRanking on, the entries are those
+// knowledge.Store.Context ranks most relevant to what is said, all of it
+// at once (rankedKnowledge); off, or when the ranking fails, they are
+// found as before, by each message's whole text in turn (knowledgeHits).
 
 // knowledgeMemory is the knowledge an agent's session holds: each entry it
 // was shown, with the time the entry was last changed when it was shown.
@@ -83,11 +89,23 @@ func (o *Orchestrator) knowledgeFor(ctx context.Context, t *domain.Task, ib *tas
 		held, known = ib.knowledge[agent]
 		ib.tmu.Unlock()
 	}
-	limit := o.knowledgeLimit()
-	// Enough to find limit entries the session does not hold, past those
-	// recorded from the messages themselves.
-	hits := o.knowledgeHits(ctx, t, msgs, limit+len(held)+len(msgs))
-	full, opened := o.renderKnowledge(t, hits[:min(limit, len(hits))])
+	all, fresh, ranked := o.rankedKnowledge(ctx, t, agent, msgs, held, known)
+	if !ranked {
+		// Enough to find limit entries the session does not hold, past
+		// those recorded from the messages themselves.
+		limit := o.knowledgeLimit()
+		hits := o.knowledgeHits(ctx, t, msgs, limit+len(held)+len(msgs))
+		all = hits[:min(limit, len(hits))]
+		for _, e := range hits {
+			if at, ok := held[e.ID]; ok && at.Equal(knowledgeStamp(e)) {
+				continue
+			}
+			if fresh = append(fresh, e); len(fresh) == limit {
+				break
+			}
+		}
+	}
+	full, opened := o.renderKnowledge(t, all)
 	out := sentKnowledge{full: full}
 	if !o.comm.KnowledgeDedup {
 		return out
@@ -97,15 +115,6 @@ func (o *Orchestrator) knowledgeFor(ctx context.Context, t *domain.Task, ib *tas
 		// What the session holds is not known, so a resumed prompt shows
 		// all the knowledge, as a new one does.
 		return out
-	}
-	var fresh []*domain.KnowledgeEntry
-	for _, e := range hits {
-		if at, ok := held[e.ID]; ok && at.Equal(knowledgeStamp(e)) {
-			continue
-		}
-		if fresh = append(fresh, e); len(fresh) == limit {
-			break
-		}
 	}
 	text, shown := o.renderKnowledge(t, fresh)
 	out.known, out.fresh = true, text
@@ -153,6 +162,65 @@ func (o *Orchestrator) knowledgeHits(ctx context.Context, t *domain.Task, msgs [
 	return out
 }
 
+// rankedKnowledge is the knowledge for a turn carrying msgs, with
+// Communication.KnowledgeRanking on, ranked by its relevance to all they
+// say (knowledge.Store.Context): all, the entries a prompt that opens a
+// session shows; and fresh, when what the session holds is known, the
+// entries it does not hold. Context leaves out what the session holds and
+// keeps to the limit, each once and in that order, so the held entries
+// never use up the limit; the byte budget is spent as the entries are
+// rendered (renderKnowledge). ok is false when ranking is off or failed:
+// the knowledge is then searched for as before, so an index or a query
+// that fails never sends an agent less.
+//
+// Besides the entries recorded from msgs (knowledgeHits says why), the
+// task's own entry is left out: every prompt states the task, and ranked,
+// its words would find it for nearly every delivery.
+func (o *Orchestrator) rankedKnowledge(ctx context.Context, t *domain.Task, agent domain.AgentID, msgs []*domain.Message, held knowledgeMemory, known bool) (all, fresh []*domain.KnowledgeEntry, ok bool) {
+	if !o.comm.KnowledgeRanking {
+		return nil, nil, false
+	}
+	said, own := []string{}, []string{taskKnowledgeTitle(t)}
+	for _, m := range msgs {
+		if c := strings.TrimSpace(m.Content); c != "" {
+			said = append(said, c)
+		}
+		own = append(own, messageKnowledgeTitle(m))
+	}
+	r := knowledge.ContextRequest{TaskID: t.ID, Text: strings.Join(said, "\n"), Limit: o.knowledgeLimit(), ExcludeTitles: own}
+	if r.Text == "" {
+		r.Text = t.Title
+	}
+	if all, ok = o.contextKnowledge(ctx, t, agent, r); !ok || !known {
+		return all, nil, ok
+	}
+	r.Exclude = held
+	fresh, ok = o.contextKnowledge(ctx, t, agent, r)
+	return all, fresh, ok
+}
+
+// contextKnowledge is the entries Context finds for r, and false, logged,
+// when it fails.
+func (o *Orchestrator) contextKnowledge(ctx context.Context, t *domain.Task, agent domain.AgentID, r knowledge.ContextRequest) ([]*domain.KnowledgeEntry, bool) {
+	hits, err := o.Knowledge.Context(ctx, r)
+	if err != nil {
+		o.log.Warn("rank knowledge; searching for it as before ranking", "taskId", string(t.ID), "agentId", string(agent), "error", err)
+		return nil, false
+	}
+	entries := make([]*domain.KnowledgeEntry, 0, len(hits))
+	for _, h := range hits {
+		if h.Entry != nil {
+			entries = append(entries, h.Entry)
+		}
+	}
+	return entries, true
+}
+
+// taskKnowledgeTitle is the title of the entry CreateTask records for t.
+func taskKnowledgeTitle(t *domain.Task) string {
+	return string(t.ID) + " " + t.Title
+}
+
 // messageKnowledgeTitle is the title of the entry recordKnowledge records
 // from m, which names m.
 func messageKnowledgeTitle(m *domain.Message) string {
@@ -160,12 +228,10 @@ func messageKnowledgeTitle(m *domain.Message) string {
 }
 
 // knowledgeStamp is when e last changed, as a session that was shown it
-// remembers it.
+// remembers it: the time Context compares with what it is told the
+// session holds.
 func knowledgeStamp(e *domain.KnowledgeEntry) time.Time {
-	if e.UpdatedAt.IsZero() {
-		return e.CreatedAt
-	}
-	return e.UpdatedAt
+	return knowledge.ChangedAt(e)
 }
 
 // renderKnowledge writes entries in order, within Communication.

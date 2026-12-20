@@ -159,6 +159,11 @@ func (s *Store) RecordAgentNote(ctx context.Context, taskID domain.TaskID, agent
 // project-wide entries (TaskID == ""), ranked by relevance to query, and
 // returns at most limit hits. This is what an agent's context-assembly step
 // should call instead of reading the full message/event history.
+//
+// Its search finds the query as one substring, so it is the plain search
+// that Context ranks properly. It stays as it was: it is what a delivery's
+// knowledge is found with when ranking is switched off, and when Context
+// fails.
 func (s *Store) ContextFor(ctx context.Context, taskID domain.TaskID, query string, limit int) ([]domain.KnowledgeHit, error) {
 	taskHits, err := s.repo.Search(ctx, domain.KnowledgeQuery{Text: query, TaskID: taskID})
 	if err != nil {

@@ -638,3 +638,10 @@ communication:
   # The first entry that does not fit whole is cut to fit and marked as
   # cut, naming the entry. 0 sets no bound, as before.
   knowledgeBytes: 1500
+  # Find the knowledge for a delivery by the words it says most (up to 12)
+  # in a full-text index, and send the most relevant entries first (BM25,
+  # the title counting twice the body), preferring the task's own entries,
+  # decisions and recent entries; of entries with the same title only the
+  # newest is sent. false finds an entry only when it holds a message's
+  # whole text, as before; that search is also used if the ranking fails.
+  knowledgeRanking: true

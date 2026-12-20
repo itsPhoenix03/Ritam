@@ -325,15 +325,26 @@ func (o *Orchestrator) attachKnowledge(ctx context.Context, t *domain.Task, m *d
 		query = t.Title
 	}
 
-	hits, err := o.Knowledge.ContextFor(ctx, t.ID, query, o.knowledgeLimit())
-	if err != nil {
-		o.log.Warn("retrieve knowledge context", "taskId", string(t.ID), "error", err)
-		return
-	}
+	// Ranked when ranking is on (knowledge.go), leaving out the task's own
+	// entry and the one recorded from the message itself, which a message
+	// handed over again in a later run would find; otherwise, or if the
+	// ranking fails, found as before.
 	var entries []*domain.KnowledgeEntry
-	for _, h := range hits {
-		if h.Entry != nil {
-			entries = append(entries, h.Entry)
+	ranked := false
+	if o.comm.KnowledgeRanking {
+		entries, ranked = o.contextKnowledge(ctx, t, m.ToAgent, knowledge.ContextRequest{TaskID: t.ID, Text: query,
+			Limit: o.knowledgeLimit(), ExcludeTitles: []string{taskKnowledgeTitle(t), messageKnowledgeTitle(m)}})
+	}
+	if !ranked {
+		hits, err := o.Knowledge.ContextFor(ctx, t.ID, query, o.knowledgeLimit())
+		if err != nil {
+			o.log.Warn("retrieve knowledge context", "taskId", string(t.ID), "error", err)
+			return
+		}
+		for _, h := range hits {
+			if h.Entry != nil {
+				entries = append(entries, h.Entry)
+			}
 		}
 	}
 	// Within the byte budget when there is one (knowledge.go).
@@ -567,7 +578,7 @@ func (o *Orchestrator) CreateTask(ctx context.Context, in ports.CreateTaskInput)
 			Category: domain.KnowledgeTask,
 			TaskID:   t.ID,
 			AgentID:  domain.HumanAgentID,
-			Title:    string(t.ID) + " " + t.Title,
+			Title:    taskKnowledgeTitle(t),
 			Body:     t.Description,
 			Refs:     []string{string(t.ID)},
 		}); err != nil {

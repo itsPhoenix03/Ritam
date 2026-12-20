@@ -86,6 +86,12 @@ type KnowledgeRepository interface {
 	Update(ctx context.Context, e *domain.KnowledgeEntry) error
 	Delete(ctx context.Context, id domain.KnowledgeID) error
 	Search(ctx context.Context, q domain.KnowledgeQuery) ([]domain.KnowledgeHit, error)
+	// Rank returns every entry of q.TaskID, and every project-wide entry,
+	// whose title or body holds at least one of q.Terms, each scored by
+	// BM25 over the titles and bodies with the title counting twice: the
+	// higher, the more relevant. Scores are comparable within one call
+	// only, and the two backends' are close but not equal.
+	Rank(ctx context.Context, q domain.KnowledgeRankQuery) ([]domain.KnowledgeHit, error)
 }
 
 // DisagreementRepository records explicit conflicts between agents. Like

@@ -81,6 +81,14 @@ type CommunicationConfig struct {
 	// marked as cut, naming the entry; the entries after it wait for a
 	// later turn. 0 sets no bound, as before.
 	KnowledgeBytes int `yaml:"knowledgeBytes"`
+	// KnowledgeRanking finds the knowledge for a delivery by the words it
+	// says most (up to 12), in a full-text index, and ranks the entries by
+	// relevance (BM25, the title counting twice the body), preferring the
+	// task's own entries, decisions and recent entries; of entries with
+	// the same title only the newest is sent. Off, an entry is found only
+	// when it holds a message's whole text, as before; that search is also
+	// what is used when the ranking fails.
+	KnowledgeRanking bool `yaml:"knowledgeRanking"`
 }
 
 // DefaultMaxPassiveAge is how long a passive message waits at most unless
@@ -138,7 +146,8 @@ func defaultCommunication() CommunicationConfig {
 		Recap: RecapV2, RecapBytes: 2000, DeltaBoard: true, BoardFullEvery: DefaultBoardFullEvery,
 		DropAcks: true, AckMaxBytes: DefaultAckMaxBytes,
 		BatchBoundary: DefaultBatchBoundary, MaxSettle: DefaultMaxSettle,
-		KnowledgeDedup: true, KnowledgeLimit: DefaultKnowledgeLimit, KnowledgeBytes: DefaultKnowledgeBytes}
+		KnowledgeDedup: true, KnowledgeLimit: DefaultKnowledgeLimit, KnowledgeBytes: DefaultKnowledgeBytes,
+		KnowledgeRanking: true}
 }
 
 func (c CommunicationConfig) validate() []error {

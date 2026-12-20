@@ -34,6 +34,11 @@ type SQLite struct {
 	path   string
 	unlock func()
 	opts   Options
+	// made is the rows the migrations wrote as they made a new database:
+	// the full-text index writes rows of its own as it is created.
+	// Changes leaves them out, so a database nobody has written to reads
+	// as unchanged, as it did before there was an index.
+	made int64
 }
 
 // Options adjusts how a database is opened.
@@ -146,11 +151,12 @@ func (s *SQLite) Snapshot(ctx context.Context, path string) error {
 }
 
 // Changes counts the rows changed through this database handle since it was
-// opened. Two equal readings mean nothing was written in between.
+// opened, leaving out those the migrations wrote making a new database.
+// Two equal readings mean nothing was written in between.
 func (s *SQLite) Changes(ctx context.Context) (int64, error) {
 	var n int64
 	err := s.db.QueryRowContext(ctx, "SELECT total_changes()").Scan(&n)
-	return n, err
+	return n - s.made, err
 }
 
 // Storage returns the repositories backed by this database.
@@ -445,6 +451,37 @@ var migrations = []string{
 	CREATE INDEX change_reviews_cs ON change_reviews(change_set, seq);
 	CREATE INDEX change_reviews_task ON change_reviews(task_id, seq);
 	`,
+
+	// 12: a full-text index over the knowledge entries' titles and bodies,
+	// so the knowledge sent with a delivery is ranked by relevance (bm25)
+	// rather than found by a substring. Each row's rowid is its entry's
+	// seq. The entries already stored are indexed here, and triggers keep
+	// the index in step with every write in the statement that makes it,
+	// so a rolled-back write leaves no row behind and the index can never
+	// disagree with the entries after a commit. The JSON keys are the Go
+	// field names: domain.KnowledgeEntry has no JSON tags.
+	`
+	CREATE VIRTUAL TABLE knowledge_fts USING fts5(
+		entry_id UNINDEXED, task_id UNINDEXED, category UNINDEXED,
+		title, body, tokenize = 'porter unicode61');
+	INSERT INTO knowledge_fts(rowid, entry_id, task_id, category, title, body)
+		SELECT seq, id, task_id, category, json_extract(data, '$.Title'), json_extract(data, '$.Body')
+		FROM knowledge;
+	CREATE TRIGGER knowledge_fts_insert AFTER INSERT ON knowledge BEGIN
+		INSERT INTO knowledge_fts(rowid, entry_id, task_id, category, title, body)
+		VALUES (new.seq, new.id, new.task_id, new.category,
+			json_extract(new.data, '$.Title'), json_extract(new.data, '$.Body'));
+	END;
+	CREATE TRIGGER knowledge_fts_update AFTER UPDATE ON knowledge BEGIN
+		DELETE FROM knowledge_fts WHERE rowid = old.seq;
+		INSERT INTO knowledge_fts(rowid, entry_id, task_id, category, title, body)
+		VALUES (new.seq, new.id, new.task_id, new.category,
+			json_extract(new.data, '$.Title'), json_extract(new.data, '$.Body'));
+	END;
+	CREATE TRIGGER knowledge_fts_delete AFTER DELETE ON knowledge BEGIN
+		DELETE FROM knowledge_fts WHERE rowid = old.seq;
+	END;
+	`,
 }
 
 func (s *SQLite) migrate(ctx context.Context) error {
@@ -478,6 +515,13 @@ func (s *SQLite) migrate(ctx context.Context) error {
 		if err := tx.Commit(); err != nil {
 			return fmt.Errorf("sqlite: migration %d: %w", i+1, err)
 		}
+	}
+	if version == 0 {
+		made, err := s.Changes(ctx)
+		if err != nil {
+			return fmt.Errorf("sqlite: read changes: %w", err)
+		}
+		s.made = made
 	}
 	return nil
 }

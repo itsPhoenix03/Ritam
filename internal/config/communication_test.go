@@ -14,13 +14,14 @@ import (
 // changed with the full board every ten deliveries, a pure
 // acknowledgement of at most 160 bytes is delivered to nobody, a resumed
 // session is shown only the knowledge it has not been shown, at most six
-// entries in 1500 bytes, and ritam.example.yaml says so.
+// entries in 1500 bytes, ranked by relevance, and ritam.example.yaml says
+// so.
 func TestCommunicationDefaults(t *testing.T) {
 	if c := Default().Communication; !c.ShortIDs || !c.Passive || c.MaxPassiveAge != 10*time.Minute ||
 		c.Recap != RecapV2 || c.RecapBytes != 2000 || !c.DeltaBoard || c.BoardFullEvery != 10 ||
 		!c.DropAcks || c.AckMaxBytes != 160 ||
 		c.BatchBoundary != 2*time.Second || c.Settle != 0 || c.MaxSettle != 2*time.Second ||
-		!c.KnowledgeDedup || c.KnowledgeLimit != 6 || c.KnowledgeBytes != 1500 {
+		!c.KnowledgeDedup || c.KnowledgeLimit != 6 || c.KnowledgeBytes != 1500 || !c.KnowledgeRanking {
 		t.Errorf("defaults %+v", c)
 	}
 	if err := Default().Validate(); err != nil {
@@ -84,6 +85,8 @@ func TestCommunicationInvalidValuesAreRefused(t *testing.T) {
 		{"communication: {knowledgeBytes: -1}", "communication.knowledgeBytes must be 0 (no bound) or 200 to 100000, got -1"},
 		{"communication: {knowledgeBytes: 100001}", "communication.knowledgeBytes must be 0 (no bound) or 200 to 100000, got 100001"},
 		{"communication: {knowledgeBytes: lots}", "cannot unmarshal"},
+		{"communication: {knowledgeRanking: maybe}", "cannot unmarshal"},
+		{"communication: {knowledgeranking: false}", "knowledgeranking"},
 	} {
 		p := filepath.Join(t.TempDir(), "ritam.yaml")
 		if err := os.WriteFile(p, []byte(tc.yaml+"\n"), 0o600); err != nil {
@@ -123,22 +126,26 @@ func TestAProjectMaySetCommunicationEitherWay(t *testing.T) {
 			CommunicationConfig{ShortIDs: false, Passive: true, MaxPassiveAge: DefaultMaxPassiveAge, Recap: RecapV2, RecapBytes: 2000,
 				DeltaBoard: true, BoardFullEvery: DefaultBoardFullEvery, DropAcks: true, AckMaxBytes: DefaultAckMaxBytes,
 				BatchBoundary: DefaultBatchBoundary, MaxSettle: DefaultMaxSettle,
-				KnowledgeDedup: true, KnowledgeLimit: DefaultKnowledgeLimit, KnowledgeBytes: DefaultKnowledgeBytes}},
+				KnowledgeDedup: true, KnowledgeLimit: DefaultKnowledgeLimit, KnowledgeBytes: DefaultKnowledgeBytes,
+				KnowledgeRanking: true}},
 		{"communication: {shortIds: false}\n", "communication: {shortIds: true}\n",
 			CommunicationConfig{ShortIDs: true, Passive: true, MaxPassiveAge: DefaultMaxPassiveAge, Recap: RecapV2, RecapBytes: 2000,
 				DeltaBoard: true, BoardFullEvery: DefaultBoardFullEvery, DropAcks: true, AckMaxBytes: DefaultAckMaxBytes,
 				BatchBoundary: DefaultBatchBoundary, MaxSettle: DefaultMaxSettle,
-				KnowledgeDedup: true, KnowledgeLimit: DefaultKnowledgeLimit, KnowledgeBytes: DefaultKnowledgeBytes}},
+				KnowledgeDedup: true, KnowledgeLimit: DefaultKnowledgeLimit, KnowledgeBytes: DefaultKnowledgeBytes,
+				KnowledgeRanking: true}},
 		{"communication: {recap: v2, recapBytes: 1000}\n", "communication: {recap: v1, recapBytes: 4000}\n",
 			CommunicationConfig{ShortIDs: true, Passive: true, MaxPassiveAge: DefaultMaxPassiveAge, Recap: RecapV1, RecapBytes: 4000,
 				DeltaBoard: true, BoardFullEvery: DefaultBoardFullEvery, DropAcks: true, AckMaxBytes: DefaultAckMaxBytes,
 				BatchBoundary: DefaultBatchBoundary, MaxSettle: DefaultMaxSettle,
-				KnowledgeDedup: true, KnowledgeLimit: DefaultKnowledgeLimit, KnowledgeBytes: DefaultKnowledgeBytes}},
+				KnowledgeDedup: true, KnowledgeLimit: DefaultKnowledgeLimit, KnowledgeBytes: DefaultKnowledgeBytes,
+				KnowledgeRanking: true}},
 		{"communication: {recap: v1, recapBytes: 4000}\n", "communication: {recap: v2, recapBytes: 1000}\n",
 			CommunicationConfig{ShortIDs: true, Passive: true, MaxPassiveAge: DefaultMaxPassiveAge, Recap: RecapV2, RecapBytes: 1000,
 				DeltaBoard: true, BoardFullEvery: DefaultBoardFullEvery, DropAcks: true, AckMaxBytes: DefaultAckMaxBytes,
 				BatchBoundary: DefaultBatchBoundary, MaxSettle: DefaultMaxSettle,
-				KnowledgeDedup: true, KnowledgeLimit: DefaultKnowledgeLimit, KnowledgeBytes: DefaultKnowledgeBytes}},
+				KnowledgeDedup: true, KnowledgeLimit: DefaultKnowledgeLimit, KnowledgeBytes: DefaultKnowledgeBytes,
+				KnowledgeRanking: true}},
 	} {
 		cfg, held := restrictChangesFrom(t, tc.global, tc.project)
 		if len(held) != 0 || cfg.Communication != tc.want {
@@ -220,6 +227,20 @@ func TestAProjectMaySetCommunicationEitherWay(t *testing.T) {
 			t.Errorf("%s then %s: held %v, communication %+v", tc.global, tc.project, held, c)
 		}
 	}
+	// Whether knowledge is ranked, either way too: it changes which
+	// entries a prompt carries, not what an agent may do.
+	for _, tc := range []struct {
+		global, project string
+		ranking         bool
+	}{
+		{"communication: {knowledgeRanking: true}\n", "communication: {knowledgeRanking: false}\n", false},
+		{"communication: {knowledgeRanking: false}\n", "communication: {knowledgeRanking: true}\n", true},
+	} {
+		cfg, held := restrictChangesFrom(t, tc.global, tc.project)
+		if c := cfg.Communication; len(held) != 0 || c.KnowledgeRanking != tc.ranking {
+			t.Errorf("%s then %s: held %v, communication %+v", tc.global, tc.project, held, c)
+		}
+	}
 }
 
 // TestExplainShowsCommunication: config check lists each communication
@@ -232,7 +253,7 @@ func TestExplainShowsCommunication(t *testing.T) {
 	_ = os.WriteFile(global, []byte("communication: {shortIds: true, recapBytes: 3000}\n"), 0o600)
 	_ = os.WriteFile(project, []byte("communication: {shortIds: false, passive: false, maxPassiveAge: 5m, recap: v1, "+
 		"deltaBoard: false, boardFullEvery: 4, dropAcks: false, ackMaxBytes: 300, "+
-		"batchBoundary: 0s, settle: 250ms, maxSettle: 1s, knowledgeDedup: false, knowledgeLimit: 3}\n"), 0o600)
+		"batchBoundary: 0s, settle: 250ms, maxSettle: 1s, knowledgeDedup: false, knowledgeLimit: 3, knowledgeRanking: false}\n"), 0o600)
 	g, err := LoadLayers(global)
 	if err != nil {
 		t.Fatal(err)
@@ -263,6 +284,7 @@ func TestExplainShowsCommunication(t *testing.T) {
 		"communication.knowledgeLimit": {"3", "project (" + project + ")"},
 		"communication.knowledgeBytes": {"1500", ""},
 	}
+	want["communication.knowledgeRanking"] = [2]string{"false", "project (" + project + ")"}
 	for _, s := range settings {
 		if w, ok := want[s.Key]; ok {
 			if s.Value != w[0] || s.Source != w[1] {

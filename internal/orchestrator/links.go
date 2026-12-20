@@ -70,6 +70,10 @@ type Communication struct {
 	KnowledgeDedup bool
 	KnowledgeLimit int
 	KnowledgeBytes int
+	// KnowledgeRanking finds a delivery's knowledge with knowledge.Store's
+	// Context, ranked by relevance to what it says (knowledge.go). Off, or
+	// when the ranking fails, it is found with ContextFor, as before.
+	KnowledgeRanking bool
 }
 
 // Communication reports how messages are shown to agents, as configured.
