@@ -121,16 +121,18 @@ func TestRefsAreCheckedAndLimited(t *testing.T) {
 }
 
 // TestChangeIsAChangeSetID: change= is kept in its usual form when it reads
-// as a change set id, and dropped with a note otherwise.
+// as a change set id, the stored form with its leading zeros among them,
+// and dropped with a note otherwise.
 func TestChangeIsAChangeSetID(t *testing.T) {
 	r := newLinkRig(t)
-	for in, want := range map[string]string{"CS-7": "CS-7", "cs-12": "CS-12"} {
+	for in, want := range map[string]string{"CS-7": "CS-7", "cs-12": "CS-12", "CS-07": "CS-7", "CS-007": "CS-7",
+		"cs-010": "CS-10"} {
 		got := r.check(domain.Message{Metadata: map[string]string{domain.MetaChange: in}})
 		if got.Metadata[domain.MetaChange] != want || got.Metadata[ports.ProtocolProblemsMetadataKey] != "" {
 			t.Errorf("change=%s: %v", in, got.Metadata)
 		}
 	}
-	for _, in := range []string{"CS-07", "CS-0", "CS-", "CS-+7", "CS-7x", "7", "bogus", ""} {
+	for _, in := range []string{"CS-0", "CS-000", "CS-", "CS-+7", "CS--7", "CS-07x", "CS-7x", "7", "bogus", ""} {
 		got := r.check(domain.Message{Metadata: map[string]string{domain.MetaChange: in}})
 		if _, kept := got.Metadata[domain.MetaChange]; kept ||
 			got.Metadata[ports.ProtocolProblemsMetadataKey] != "change="+in+" is not a change set id such as CS-7 and was ignored" {

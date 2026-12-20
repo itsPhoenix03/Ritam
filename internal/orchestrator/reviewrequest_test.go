@@ -31,6 +31,13 @@ type reviewRig struct {
 // with the authority's word to codex on record.
 func newReviewRig(t *testing.T, started bool) *reviewRig {
 	t.Helper()
+	return newReviewRigWith(t, started, nil)
+}
+
+// newReviewRigWith is newReviewRig with the orchestrator's dependencies
+// changed by tweak, when it is not nil.
+func newReviewRigWith(t *testing.T, started bool, tweak func(d *orchestrator.Deps)) *reviewRig {
+	t.Helper()
 	ctx := context.Background()
 	r := &reviewRig{agents: map[domain.AgentID]*promptAgent{}}
 	gw := newGateway()
@@ -42,7 +49,11 @@ func newReviewRig(t *testing.T, started bool) *reviewRig {
 		gw.add(r.agents[id], role)
 		_ = r.agents[id].Start(ctx)
 	}
-	r.h = newHarness(t, defaultLimits(), time.Minute, gw)
+	if tweak == nil {
+		r.h = newHarness(t, defaultLimits(), time.Minute, gw)
+	} else {
+		r.h = newHarnessOnWith(t, gw, gw, nil, []time.Duration{20 * time.Millisecond}, tweak)
+	}
 	task, err := r.h.orch.CreateTask(ctx, ports.CreateTaskInput{
 		Title:        "Fix the authentication cookie bug",
 		Description:  "Logged-out users keep an authenticated session cookie.",

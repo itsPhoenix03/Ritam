@@ -42,6 +42,13 @@ type ReviewChangesConfig struct {
 	// Settle is how long to wait for a newer change set by the same author
 	// before asking for reviews of the older one.
 	Settle time.Duration `yaml:"settle"`
+	// Gate binds each REVIEW that names a change set to the change it
+	// judged, and holds a FINAL_DECISION until every change set has passed
+	// its gates: its checks, its reviews as the policy asks, its
+	// verification, and the human's approval when asked for. Off, a REVIEW
+	// is advice only and only the verification of the workspace holds a
+	// decision back. Only the global settings may turn it off.
+	Gate bool `yaml:"gate"`
 
 	// Sensitive are the files that run automation and CI, as globs
 	// relative to the workspace in the review rules' syntax: a change to
@@ -114,6 +121,7 @@ func defaultReviewChanges() ReviewChangesConfig {
 		Required:  DefaultReviewRequired,
 		Reviewers: ReviewerList{},
 		Settle:    DefaultReviewSettle,
+		Gate:      true,
 		Sensitive: []string{".github/**", ".gitlab-ci.yml", "azure-pipelines.yml", "Jenkinsfile", ".circleci/**",
 			".husky/**", ".pre-commit-config.yaml", ".git/**", ".vscode/tasks.json", ".devcontainer/**"},
 		Tests: []string{"**/*_test.go", "**/test_*.py", "**/*_test.py", "**/tests/**", "**/*.test.*", "**/*.spec.*",
@@ -230,6 +238,12 @@ func (c *Config) restrictReviewChanges(global ReviewChangesConfig, hold func(str
 	if global.Human && !rc.Human {
 		hold("review.changes.human")
 		rc.Human = true
+	}
+	// Without the gate no review, check or verification of a change set
+	// holds a decision back.
+	if global.Gate && !rc.Gate {
+		hold("review.changes.gate")
+		rc.Gate = true
 	}
 	// Reviewers and settle are a project's to set either way. The list says
 	// who is asked first, not how many approvals count or whether the

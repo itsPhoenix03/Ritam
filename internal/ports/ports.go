@@ -158,6 +158,9 @@ type Storage struct {
 	// Lanes keeps each agent's private working copy of the workspace, one
 	// per task and agent.
 	Lanes LaneRepository
+	// ChangeReviews keeps every verdict on a change set, bound to the
+	// change it judged.
+	ChangeReviews ChangeReviewRepository
 
 	// Tx runs a group of writes as one; the backend sets it. Callers use
 	// WithTx rather than this field.

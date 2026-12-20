@@ -67,6 +67,14 @@ type Deps struct {
 	// verified, and no verification gate holds anything.
 	Verifier   ports.Verifier
 	VerifyPlan ports.VerifyPlan
+	// GateChanges binds each REVIEW that names a change set to the change
+	// it judged, and holds a FINAL_DECISION until every change set that
+	// bears on the workspace has passed its gates: its checks, its
+	// reviews, its verification and the human's approval, as the task's
+	// review policy asks (gates.go, reviews.go). It needs a Checker. Off,
+	// a REVIEW is advice only, and only the verification of the workspace
+	// holds a decision back.
+	GateChanges bool
 }
 
 // Orchestrator coordinates tasks, agents, messages, knowledge and decisions.
@@ -136,6 +144,9 @@ type Orchestrator struct {
 	// either nil: none run.
 	verifier   ports.Verifier
 	verifyPlan ports.VerifyPlan
+	// gateChanges binds reviews to change sets and holds decisions for
+	// the change sets' gates (Deps.GateChanges).
+	gateChanges bool
 }
 
 // New wires an Orchestrator from its dependencies.
@@ -183,8 +194,12 @@ func New(d Deps) *Orchestrator {
 		checker:              d.Checker,
 		verifier:             d.Verifier,
 		verifyPlan:           d.VerifyPlan,
-		failing:              map[domain.TaskID]map[domain.AgentID]map[domain.FailureKind]int{},
-		retrying:             map[domain.TaskID]map[domain.AgentID]int{},
+		// Without a checker no change set is ever checked, and its checks
+		// gate would hold every decision for ever.
+		gateChanges: d.GateChanges && d.Checker != nil && d.Storage.ChangeSets != nil &&
+			d.Storage.ChangeReviews != nil && d.Storage.Tx != nil,
+		failing:  map[domain.TaskID]map[domain.AgentID]map[domain.FailureKind]int{},
+		retrying: map[domain.TaskID]map[domain.AgentID]int{},
 	}
 	if d.Secrets != nil {
 		o.secrets = d.Secrets
@@ -230,6 +245,13 @@ func New(d Deps) *Orchestrator {
 	}
 	o.Bus.Handoff = o.handoff
 	o.Bus.Modes = o.deliveryModes
+	if o.gateChanges {
+		if o.Bus.Store == nil {
+			store := d.Storage
+			o.Bus.Store = &store
+		}
+		o.Bus.Reviews, o.Bus.Reviewed = o.bindReview, o.reviewed
+	}
 	o.Bus.RecordOnly = func(t *domain.Task, m *domain.Message) bool {
 		// A closing note that needs no action is history, not a turn: waking
 		// an agent just to tell it a reply it no longer needs is not coming
@@ -1353,8 +1375,8 @@ func (o *Orchestrator) handleFinalDecision(ctx context.Context, t *domain.Task, 
 			map[string]string{"kind": "AWAITING_HUMAN_ANSWER"})
 	}
 	if verdict.failed() {
-		// Verification that did not pass holds the decision for the human,
-		// who may approve it anyway or reject it.
+		// Verification, or a change set's gate, that did not pass holds the
+		// decision for the human, who may approve it anyway or reject it.
 		held = true
 	}
 	if held {
@@ -2375,6 +2397,9 @@ type taskRun struct {
 	// verify are the run's verification runs (verify.go); nil when none
 	// run.
 	verify *runVerify
+	// gates is where a FINAL_DECISION held back by its gates stands
+	// (gates.go).
+	gates gateWait
 	// done is closed when RunTask has returned and the run has let go of
 	// the task: its inbox, its retries and its turns are gone.
 	done chan struct{}

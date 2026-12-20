@@ -227,8 +227,21 @@ const (
 	EvtVerificationCancelled EventType = "VerificationCancelled"
 	// EvtReviewGateBlocked records a FINAL_DECISION held back by a gate:
 	// verification on the workspace that has not run, is running, or did
-	// not pass. Details: gate, status, reason, refs.
+	// not pass, or a change set's checks, reviews, verification or the
+	// human's approval. Details: gate, status, reason, refs, and the
+	// changeSets held back.
 	EvtReviewGateBlocked EventType = "ReviewGateBlocked"
+
+	// EvtChangeReviewed records a verdict on a change set bound to the
+	// change it judged: an agent's REVIEW naming it (change=), or the
+	// human's approval (:approve-change). Details: changeSet, hash,
+	// reviewer, verdict, messageId, request.
+	EvtChangeReviewed EventType = "ChangeReviewed"
+	// EvtReviewStale records the reviews of a change set that count for
+	// nothing any more: a newer change by the same author changed a file
+	// it changed. Details: changeSet, by (the newer change set),
+	// reviewers, superseded.
+	EvtReviewStale EventType = "ReviewStale"
 )
 
 // Event is one entry in a task's chronological log. Events are append-only.

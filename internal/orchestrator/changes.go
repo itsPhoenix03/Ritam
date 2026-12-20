@@ -30,6 +30,8 @@ func (o *Orchestrator) ChangeReverted(ctx context.Context, cs *domain.ChangeSet,
 			"restored": strconv.Itoa(len(r.Restored)), "removed": strconv.Itoa(len(r.Removed)),
 			"skipped": strconv.Itoa(len(r.Skipped)),
 		})
+	// A change taken out of the workspace no longer holds a decision back.
+	o.gatesMoved(ctx, cs.TaskID)
 	if cs.External() || r.Reverted() == 0 {
 		return
 	}

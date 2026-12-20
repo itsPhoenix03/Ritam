@@ -58,7 +58,7 @@ type ChangeChecker interface {
 }
 
 // ChangeService is what the human does with change sets: list a task's,
-// read one as a unified diff, and revert one.
+// read one as a unified diff, revert one, approve one and waive a finding.
 type ChangeService interface {
 	// ListChanges lists a task's change sets in the order they were made.
 	ListChanges(ctx context.Context, id domain.TaskID) ([]*domain.ChangeSet, error)
@@ -73,6 +73,14 @@ type ChangeService interface {
 	// it. A file changed since is left as it is unless force is set; a file
 	// of which no copy was kept is always left. Its author is told.
 	RevertChange(ctx context.Context, id domain.ChangeSetID, force bool) (RevertReport, error)
+	// ApproveChange records the human's approval of a change set as it
+	// stands, with a note: it passes the change set's review gate, whatever
+	// its reviewers said, and its human gate. A newer change by its author
+	// to one of its files makes the approval stale, as it does an agent's.
+	ApproveChange(ctx context.Context, id domain.ChangeSetID, note string) error
+	// WaiveFinding lets one finding of a change set ("F2") pass its checks
+	// gate. The reason is required, and recorded with the finding.
+	WaiveFinding(ctx context.Context, id domain.ChangeSetID, finding, reason string) error
 }
 
 // RevertReport is what a revert did, file by file.

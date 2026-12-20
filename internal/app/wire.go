@@ -305,6 +305,7 @@ func Build(cfg *config.Config, log *logging.Logger) (*System, error) {
 		Checker:              checker.checker(),
 		Verifier:             verifier,
 		VerifyPlan:           verifyCtl,
+		GateChanges:          cfg.Review.Changes.Gate,
 	})
 	honey.follow(orch)
 

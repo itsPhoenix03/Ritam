@@ -92,6 +92,16 @@ type MessageBus struct {
 	// Without it, or for a recipient it leaves out, a delivery wakes, as
 	// every delivery did before passive ones existed.
 	Modes func(ctx context.Context, t *domain.Task, m *domain.Message, to []domain.AgentID) map[domain.AgentID]domain.DeliveryMode
+
+	// Reviews optionally binds a REVIEW that names a change set to the
+	// change it judged (reviews.go), once its links are checked. The review
+	// it returns is stored with the message, in the same transaction, so a
+	// verdict is never kept without the REVIEW it came in, nor the other
+	// way round; it needs Store. An error refuses the message, as
+	// Authorize's do. Reviewed is then told of the review, once the message
+	// is delivered.
+	Reviews  func(ctx context.Context, t *domain.Task, m *domain.Message) (*domain.ChangeReview, error)
+	Reviewed func(ctx context.Context, t *domain.Task, m *domain.Message, r *domain.ChangeReview)
 }
 
 // NewMessageBus builds a MessageBus.
@@ -118,30 +128,25 @@ func (b *MessageBus) Route(ctx context.Context, t *domain.Task, m *domain.Messag
 	m.Round = t.Round
 
 	if err := b.authority.Authorize(t, m); err != nil {
-		var v *Violation
-		if errors.As(err, &v) {
-			evtType := domain.EvtValidationRejected
-			// A role exceeded is an authority exceeded: what the agent may
-			// send was decided for it, by its authority or by its role.
-			if v.Kind == ViolationAuthority || v.Kind == ViolationRole {
-				evtType = domain.EvtAuthorityViolation
-			}
-			b.events.emit(ctx, evtType, t.ID, m.FromAgent, v.Error(), map[string]string{
-				"kind":        string(v.Kind),
-				"messageType": string(m.Type),
-				"to":          string(m.ToAgent),
-			})
-		}
+		b.refused(ctx, t, m, err)
 		return err
 	}
 
 	b.checkLinks(ctx, t, m)
+	var review *domain.ChangeReview
+	if b.Reviews != nil && b.Store != nil {
+		var err error
+		if review, err = b.Reviews(ctx, t, m); err != nil {
+			b.refused(ctx, t, m, err)
+			return err
+		}
+	}
 	held := b.heldFor(ctx, t, m)
 	var modes map[domain.AgentID]domain.DeliveryMode
 	if b.Modes != nil && len(held) > 0 {
 		modes = b.Modes(ctx, t, m, sortedKeys(held))
 	}
-	if err := b.record(ctx, m, held, modes); err != nil {
+	if err := b.record(ctx, m, held, modes, review); err != nil {
 		return fmt.Errorf("record message: %w", err)
 	}
 
@@ -158,7 +163,31 @@ func (b *MessageBus) Route(ctx context.Context, t *domain.Task, m *domain.Messag
 			fmt.Sprintf("%s challenged %s", m.FromAgent, m.ToAgent), nil)
 	}
 
-	return b.deliver(ctx, t, m, held, modes)
+	err := b.deliver(ctx, t, m, held, modes)
+	if review != nil && b.Reviewed != nil {
+		b.Reviewed(ctx, t, m, review)
+	}
+	return err
+}
+
+// refused records a refused message as a violation event, when err is
+// one.
+func (b *MessageBus) refused(ctx context.Context, t *domain.Task, m *domain.Message, err error) {
+	var v *Violation
+	if !errors.As(err, &v) {
+		return
+	}
+	evtType := domain.EvtValidationRejected
+	// A role exceeded is an authority exceeded: what the agent may send was
+	// decided for it, by its authority or by its role.
+	if v.Kind == ViolationAuthority || v.Kind == ViolationRole {
+		evtType = domain.EvtAuthorityViolation
+	}
+	b.events.emit(ctx, evtType, t.ID, m.FromAgent, v.Error(), map[string]string{
+		"kind":        string(v.Kind),
+		"messageType": string(m.Type),
+		"to":          string(m.ToAgent),
+	})
 }
 
 // targets lists who m is for: its recipient, or every other participant of
@@ -196,17 +225,23 @@ func (b *MessageBus) heldFor(ctx context.Context, t *domain.Task, m *domain.Mess
 	return held
 }
 
-// record appends m and queues its deliveries to held, each with its mode,
-// in one transaction, so a crash never leaves a recorded message that no
-// inbox will hand over. The events about it are published by the caller,
-// after the commit.
-func (b *MessageBus) record(ctx context.Context, m *domain.Message, held map[domain.AgentID]bool, modes map[domain.AgentID]domain.DeliveryMode) error {
-	if len(held) == 0 {
+// record appends m, stores the review it carries, and queues its
+// deliveries to held, each with its mode, in one transaction, so a crash
+// never leaves a recorded message that no inbox will hand over, nor a
+// review without its message. The events about it are published by the
+// caller, after the commit.
+func (b *MessageBus) record(ctx context.Context, m *domain.Message, held map[domain.AgentID]bool, modes map[domain.AgentID]domain.DeliveryMode, review *domain.ChangeReview) error {
+	if len(held) == 0 && review == nil {
 		return b.messages.Append(ctx, m)
 	}
 	write := func(s *ports.Storage) error {
 		if err := s.Messages.Append(ctx, m); err != nil {
 			return err
+		}
+		if review != nil {
+			if err := s.ChangeReviews.Create(ctx, review); err != nil {
+				return err
+			}
 		}
 		for _, to := range sortedKeys(held) {
 			if err := s.Deliveries.Enqueue(ctx, &domain.Delivery{

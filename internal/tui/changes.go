@@ -67,6 +67,60 @@ func revertCmd(ctx context.Context, svc ports.Service, id domain.ChangeSetID, fo
 	}
 }
 
+// The actions the gate verbs report as done.
+const (
+	ActionApproveChange Action = "approve_change"
+	ActionWaiveFinding  Action = "waive_finding"
+)
+
+// gateCommand runs the verbs that let a change set through its gates as
+// the human: approve-change, with an optional note, and waive, which needs
+// a finding and a reason.
+func (m Model) gateCommand(verb, rest string) (Model, tea.Cmd) {
+	first, more := splitVerb(strings.TrimSpace(rest))
+	id, ok := domain.ParseChangeSetID(first)
+	task := m.currentTaskID
+	if verb == "approve-change" {
+		if !ok {
+			m.setStatus("usage: approve-change <CS-7> [note]")
+			return m, nil
+		}
+		m.setStatus("approving %s...", id)
+		return m, approveChangeCmd(m.ctx, m.svc, task, id, unquote(more))
+	}
+	finding, reason := splitVerb(more)
+	reason = unquote(reason)
+	if !ok || !isFindingID(finding) || reason == "" {
+		m.setStatus("usage: waive <CS-7> <F2> <reason>")
+		return m, nil
+	}
+	m.setStatus("waiving %s of %s...", strings.ToUpper(finding), id)
+	return m, waiveFindingCmd(m.ctx, m.svc, task, id, strings.ToUpper(finding), reason)
+}
+
+// isFindingID reports whether s names a finding as the checks number
+// them: F1, f12.
+func isFindingID(s string) bool {
+	if len(s) < 2 || s[0] != 'F' && s[0] != 'f' {
+		return false
+	}
+	return strings.Trim(s[1:], "0123456789") == ""
+}
+
+func approveChangeCmd(ctx context.Context, svc ports.Service, task domain.TaskID, id domain.ChangeSetID, note string) tea.Cmd {
+	return func() tea.Msg {
+		err := svc.ApproveChange(ctx, id, note)
+		return actionResultMsg{action: ActionApproveChange, taskID: task, err: err}
+	}
+}
+
+func waiveFindingCmd(ctx context.Context, svc ports.Service, task domain.TaskID, id domain.ChangeSetID, finding, reason string) tea.Cmd {
+	return func() tea.Msg {
+		err := svc.WaiveFinding(ctx, id, finding, reason)
+		return actionResultMsg{action: ActionWaiveFinding, taskID: task, err: err}
+	}
+}
+
 // changeCommand runs the verbs changes, diff and revert.
 func (m Model) changeCommand(verb, rest string) (Model, tea.Cmd) {
 	switch verb {

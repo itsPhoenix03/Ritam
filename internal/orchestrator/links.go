@@ -141,11 +141,12 @@ func seenBy(m *domain.Message, agent domain.AgentID) bool {
 	return m.FromAgent == agent || sentTo(m, agent)
 }
 
-// changeSetID reads a change set id as an agent may write it (CS-7, cs-7)
-// and returns it in its usual form. Only the form is checked here; whether
-// the change set exists is for what acts on it to check.
+// changeSetID reads a change set id as an agent may write it (CS-7, cs-7,
+// or CS-007 as the id is stored) and returns it in its usual form. Only the
+// form is checked here; whether the change set exists is for what acts on
+// it to check.
 func changeSetID(s string) (string, bool) {
-	if len(s) < 4 || !strings.EqualFold(s[:3], "CS-") || s[3] == '0' || s[3] == '+' {
+	if len(s) < 4 || !strings.EqualFold(s[:3], "CS-") || s[3] == '+' {
 		return "", false
 	}
 	n, err := strconv.Atoi(s[3:])

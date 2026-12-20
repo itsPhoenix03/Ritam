@@ -91,6 +91,16 @@ func (f *fakeService) RevertChange(_ context.Context, id domain.ChangeSetID, for
 		Reason: map[string]string{"b.go": "changed since " + string(id)}}, nil
 }
 
+func (f *fakeService) ApproveChange(_ context.Context, id domain.ChangeSetID, note string) error {
+	f.record("ApproveChange " + string(id) + " " + note)
+	return nil
+}
+
+func (f *fakeService) WaiveFinding(_ context.Context, id domain.ChangeSetID, finding, reason string) error {
+	f.record("WaiveFinding " + string(id) + " " + finding + " " + reason)
+	return nil
+}
+
 // run runs a command's tea.Cmd and hands its message back to the model.
 func runResult(t *testing.T, m Model, cmd tea.Cmd) Model {
 	t.Helper()
@@ -181,5 +191,46 @@ func TestRevertEventsAreShown(t *testing.T) {
 	conf := domain.Event{Type: domain.EvtChangeConflicted, Summary: "the revert of CS-001 stopped"}
 	if !convShowsEvent(rev) || !convShowsEvent(conf) || isFailureEvent(rev.Type) || !isFailureEvent(conf.Type) {
 		t.Error("reverts are shown; a stopped one as a failure")
+	}
+}
+
+// TestTheGateCommands: :approve-change approves a change set, with the
+// note given or none, and :waive waives one finding, with its reason; each
+// says how to use it when something is missing, and calls nothing then.
+func TestTheGateCommands(t *testing.T) {
+	svc := newFakeService()
+	m := populatedModel(svc)
+	mm, cmd := m.runCommand(`approve-change cs-7 "looks fine"`)
+	m = runResult(t, mm, cmd)
+	if svc.callCount("ApproveChange CS-007 looks fine") != 1 || !strings.Contains(m.statusLine, "approve_change ok") {
+		t.Errorf("approved with its note: %q", m.statusLine)
+	}
+	mm, cmd = m.runCommand("approve-change 7")
+	m = runResult(t, mm, cmd)
+	if svc.callCount("ApproveChange CS-007 ") != 1 {
+		t.Error("a note is not required")
+	}
+	mm, cmd = m.runCommand("waive CS-7 f2 the folder is meant to go")
+	m = runResult(t, mm, cmd)
+	if svc.callCount("WaiveFinding CS-007 F2 the folder is meant to go") != 1 ||
+		!strings.Contains(m.statusLine, "waive_finding ok") {
+		t.Errorf("waived with its reason: %q", m.statusLine)
+	}
+	for _, bad := range []string{"approve-change", "approve-change F2", "waive", "waive CS-7", "waive CS-7 F2",
+		"waive CS-7 F2 \"\"", "waive CS-7 2 why", "waive F2 CS-7 why", "waive CS-x F2 why"} {
+		mm, cmd := m.runCommand(bad)
+		if cmd != nil || !strings.Contains(mm.statusLine, "usage:") {
+			t.Errorf("%q: says how to use it: %q", bad, mm.statusLine)
+		}
+	}
+}
+
+// TestGateEventsAreShown: a verdict on a change, reviews gone stale and a
+// decision held back by its gates each have a line in the conversation.
+func TestGateEventsAreShown(t *testing.T) {
+	for _, tp := range []domain.EventType{domain.EvtChangeReviewed, domain.EvtReviewStale, domain.EvtReviewGateBlocked} {
+		if !convShowsEvent(domain.Event{Type: tp}) {
+			t.Errorf("%s is not shown", tp)
+		}
 	}
 }

@@ -185,10 +185,14 @@ func (o *Orchestrator) applyCheck(ctx context.Context, id domain.TaskID, rc *run
 	if cs == nil {
 		return false, nil
 	}
+	// A newer change by the same author leaves the reviews of the files it
+	// changed again stale.
+	o.supersede(ctx, id, cs)
 	done, err := o.actOnCheck(ctx, id, cs)
 	if err == nil && !done {
 		// A change set that passed its checks is verified next.
 		o.verifyChange(ctx, id, cs)
+		o.gatesMoved(ctx, id)
 	}
 	return done, err
 }

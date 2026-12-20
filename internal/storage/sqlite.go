@@ -428,6 +428,23 @@ var migrations = []string{
 		UNIQUE (task_id, agent_id)
 	);
 	`,
+
+	// 11: each verdict on a change set, bound to the exact change it judged,
+	// so an approval does not carry over to content changed after it. A
+	// review counts only while the change set's hash is still the one in it
+	// and it is not stale.
+	`
+	CREATE TABLE change_reviews (
+		seq        INTEGER PRIMARY KEY AUTOINCREMENT, -- creation order
+		task_id    TEXT NOT NULL,
+		change_set TEXT NOT NULL,
+		reviewer   TEXT NOT NULL,                     -- an agent, or human
+		message_id TEXT NOT NULL UNIQUE,              -- the REVIEW, or the human's own id
+		data       TEXT NOT NULL                      -- JSON domain.ChangeReview
+	);
+	CREATE INDEX change_reviews_cs ON change_reviews(change_set, seq);
+	CREATE INDEX change_reviews_task ON change_reviews(task_id, seq);
+	`,
 }
 
 func (s *SQLite) migrate(ctx context.Context) error {

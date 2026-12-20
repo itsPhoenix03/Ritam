@@ -96,6 +96,11 @@ func convShowsEvent(e domain.Event) bool {
 		// What the checks found in a change is what the human acts on: a
 		// critical finding has paused the task.
 		return true
+	case domain.EvtChangeReviewed, domain.EvtReviewStale, domain.EvtReviewGateBlocked:
+		// A verdict on a change, one that counts no more, and a decision
+		// held back by its gates: what holds the task up, and what the
+		// human may approve or waive to let it through.
+		return true
 	}
 	return false
 }

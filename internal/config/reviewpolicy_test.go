@@ -155,3 +155,39 @@ func TestAProjectMayAskForMoreReview(t *testing.T) {
 		t.Errorf("a project may refuse the author as a reviewer: %+v, held %q", cfg.Review.Changes, held)
 	}
 }
+
+// TestTheChangeGateIsOnAndGlobalOnly: the change sets' gates hold a
+// decision unless the settings say otherwise; config check shows it; only
+// the global settings may turn it off, and a project that tries is held
+// back and named. A project may leave it on when the global settings turn
+// it off.
+func TestTheChangeGateIsOnAndGlobalOnly(t *testing.T) {
+	if !Default().Review.Changes.Gate {
+		t.Fatal("the gate is off by default")
+	}
+	settings, err := Explain(Default(), nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	shown := false
+	for _, s := range settings {
+		shown = shown || s.Key == "review.changes.gate" && s.Value == "true"
+	}
+	if !shown {
+		t.Error("config check does not show review.changes.gate: true")
+	}
+	if c, err := loadChanges(t, "gate: false"); err != nil || c.Review.Changes.Gate {
+		t.Errorf("the global settings may turn it off: %v", err)
+	}
+	if _, err := loadChanges(t, "gate: sometimes"); err == nil || !strings.Contains(err.Error(), "cannot unmarshal") {
+		t.Errorf("a gate that is not a yes or a no: %v", err)
+	}
+	cfg, held := restrictChangesFrom(t, "review:\n  changes: {}\n", "review:\n  changes: {gate: false}\n")
+	if !cfg.Review.Changes.Gate || !slices.Equal(held, []string{"review.changes.gate"}) {
+		t.Errorf("a project turning the gate off: gate %v, held %q", cfg.Review.Changes.Gate, held)
+	}
+	cfg, held = restrictChangesFrom(t, "review:\n  changes: {gate: false}\n", "review:\n  changes: {gate: true}\n")
+	if !cfg.Review.Changes.Gate || len(held) != 0 {
+		t.Errorf("a project keeping the gate on: gate %v, held %q", cfg.Review.Changes.Gate, held)
+	}
+}

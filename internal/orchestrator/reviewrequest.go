@@ -85,13 +85,11 @@ func (o *Orchestrator) RequestReview(ctx context.Context, id domain.ChangeSetID,
 // nothing recorded, so a request queued before then would take the
 // briefing's place.
 //
-// The reviewer must be an agent on the task that can answer: not the human
-// or the orchestrator, not one dropped, and not an observer, which judges
-// nothing. The author reviews its own change only where the task's policy
-// allows it (AllowSelf). A request already open for the same change set
-// and reviewer is not sent again. And a change set whose id the request
-// could not carry is refused, since no REVIEW could then name it and the
-// request would open nothing the ledger tracks.
+// The reviewer must be one whose review could count (reviewerBarred). A
+// request already open for the same change set and reviewer is not sent
+// again. And a change set whose id the request could not carry is refused,
+// since no REVIEW could then name it and the request would open nothing
+// the ledger tracks.
 func (o *Orchestrator) refuseReview(t *domain.Task, history []*domain.Message, cs *domain.ChangeSet, reviewer domain.AgentID) string {
 	asked, named := domain.ParseChangeSetID(string(cs.ID))
 	switch {
@@ -103,17 +101,9 @@ func (o *Orchestrator) refuseReview(t *domain.Task, history []*domain.Message, c
 		return fmt.Sprintf("%s is %s: there is nothing left to review", cs.ID.Short(), cs.State)
 	case !named:
 		return fmt.Sprintf("%q is not a change set id a review can name", cs.ID)
-	case domain.IsReservedAgentID(reviewer):
-		return fmt.Sprintf("%q is not an agent", reviewer)
-	case !t.HasParticipant(reviewer):
-		return fmt.Sprintf("%q does not take part in %s", reviewer, t.ID)
-	case t.IsDropped(reviewer):
-		return fmt.Sprintf("%s was dropped from %s", reviewer, t.ID)
-	case o.Authority.RoleOf(t, reviewer) == domain.RoleObserver:
-		return fmt.Sprintf("%s is an observer on %s, and an observer reviews nothing", reviewer, t.ID)
-	case reviewer == cs.AgentID && !t.Review.AllowSelf:
-		return fmt.Sprintf("%s made %s, and %s's review policy does not let an author review its own change",
-			reviewer, cs.ID.Short(), t.ID)
+	}
+	if why := o.reviewerBarred(t, cs, reviewer); why != "" {
+		return why
 	}
 	for _, r := range domain.OpenRequests(domain.BuildLedger(history)) {
 		if id, ok := domain.ReviewRequestOf(r.Message); ok && id == asked && r.Message.ToAgent == reviewer {

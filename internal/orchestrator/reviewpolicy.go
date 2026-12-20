@@ -177,6 +177,7 @@ func (o *Orchestrator) SetReviewPolicy(ctx context.Context, id domain.TaskID, p 
 		map[string]string{"change": "policy", "required": strconv.Itoa(r.Required),
 			"reviewers": domain.ReviewerNames(r.Reviewers), "allowSelf": strconv.FormatBool(r.AllowSelf),
 			"human": strconv.FormatBool(r.Human), "scope": r.Scope})
+	o.gatesMoved(ctx, id)
 	return nil
 }
 
@@ -218,5 +219,8 @@ func (o *Orchestrator) SetRole(ctx context.Context, id domain.TaskID, agent doma
 	o.Events.emit(ctx, domain.EvtReviewMode, id, domain.HumanAgentID, summary,
 		map[string]string{"change": "role", "agent": string(agent), "role": string(set),
 			"from": string(from), "to": string(to)})
+	// An observer's review counts for nothing, so a role decides whose
+	// reviews pass a gate.
+	o.gatesMoved(ctx, id)
 	return nil
 }

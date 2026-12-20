@@ -302,8 +302,11 @@ review:
   changes:
     # How a change set is to be reviewed. Each new task keeps these as its
     # review policy, which :review-policy and :reviewers change on a running
-    # task, but no reviewer is asked and no decision waits for one yet.
-    # required: the approvals each change set needs (0 for none).
+    # task. A FINAL_DECISION waits until every change set has the approvals
+    # it needs (see gate); the reviewers the policy names are asked when it
+    # waits, and nobody yet when it names none.
+    # required: the approvals each change set needs (0 for none; a change
+    # the checks find suspicious needs one all the same).
     required: 1
     # reviewers: auto, or a list of agent names to ask first; a name the
     # team does not have makes a new task fail. Those not on a task are
@@ -317,6 +320,13 @@ review:
     # settle: how long to wait for a newer change set before asking for a
     # review, 0s to 10m.
     settle: 20s
+    # gate: a REVIEW naming a change set (change=CS-7) counts for the exact
+    # change it judged, and a FINAL_DECISION waits until every change set
+    # has passed its checks, its reviews, its verification and, with human,
+    # your :approve-change. Off, a REVIEW is advice only and only the
+    # verification of the workspace holds a decision. Only your global
+    # settings may turn it off.
+    gate: true
     # A project may ask for more approvals or for the human's, and may name
     # its own reviewers and settle; fewer approvals, allowSelf, or dropping
     # the human's approval your global settings ask for, is held back.

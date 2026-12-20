@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -445,6 +446,7 @@ func (o *Orchestrator) applyVerify(ctx context.Context, id domain.TaskID, rv *ru
 	switch res.job.trigger {
 	case ports.VerifyAfterChange:
 		o.changeVerified(ctx, id, res)
+		o.gatesMoved(ctx, id)
 	case ports.VerifyBeforeDecision:
 		o.decisionVerified(ctx, id, rv)
 	}
@@ -500,9 +502,10 @@ func failureReport(run *domain.VerificationRun) string {
 	return s
 }
 
-// decisionVerify is where the verification of the workspace stands for a
-// FINAL_DECISION: the commands that run before a decision, on the
-// workspace as it stands now (key).
+// decisionVerify is where the gates stand for a FINAL_DECISION: the
+// commands that run before a decision, on the workspace as it stands now
+// (key), and, with change set gates on, the gates of each change set that
+// bears on the workspace (decisionGates).
 type decisionVerify struct {
 	key string
 	// missing are the commands with no run on key that ended with a
@@ -516,29 +519,138 @@ type decisionVerify struct {
 	// flaky are the latest runs that passed after a failed attempt, on the
 	// workspace and on the change sets still standing.
 	flaky []*domain.VerificationRun
+	// sets are the change sets' gates; setsErr says they could not be
+	// read, which holds the decision back as a gate that waits does.
+	sets    setGates
+	setsErr error
 }
 
-// waiting reports whether the decision must wait for verification.
-func (v decisionVerify) waiting() bool { return len(v.missing) > 0 || v.err != nil }
+// waiting reports whether the decision must wait: for verification of the
+// workspace, or for a change set's gate that has not been decided yet.
+func (v decisionVerify) waiting() bool {
+	return len(v.missing) > 0 || v.err != nil || v.setsWaiting()
+}
 
-// failed reports whether the verification gate of the workspace failed.
-func (v decisionVerify) failed() bool { return v.gate.Status == domain.GateFailed }
+// setsWaiting reports whether a change set's gate has not been decided
+// yet, and no other gate of that change set failed.
+func (v decisionVerify) setsWaiting() bool {
+	return v.setsErr != nil || len(v.unmet(false)) > 0
+}
+
+// failed reports whether a gate failed: the verification gate of the
+// workspace, or one of a change set's.
+func (v decisionVerify) failed() bool {
+	return v.gate.Status == domain.GateFailed || len(v.unmet(true)) > 0
+}
+
+// unmet are the change sets' gates that failed (blocked true), or that
+// wait, in change sets none of whose gates failed (blocked false). A
+// change set with a gate that failed is held for its failure: what else it
+// waits for comes after it is put right.
+func (v decisionVerify) unmet(blocked bool) []domain.GateResult {
+	var out []domain.GateResult
+	for _, r := range v.sets.reports {
+		if r.Blocked() != blocked || r.Passed() {
+			continue
+		}
+		for _, g := range r.Results {
+			if g.Status != domain.GatePassed && g.Status != domain.GateWaived && (g.Status != domain.GatePending) == blocked {
+				out = append(out, g)
+			}
+		}
+	}
+	return out
+}
 
 // waits says what the decision waits for, nothing when it need not.
 func (v decisionVerify) waits() []string {
+	var out []string
 	switch {
 	case v.err != nil:
-		return []string{fmt.Sprintf("the verification runs could not be read (%v)", v.err)}
+		out = append(out, fmt.Sprintf("the verification runs could not be read (%v)", v.err))
 	case len(v.missing) > 0:
-		return []string{"verification of the workspace by " + strings.Join(v.missing, ", ")}
+		out = append(out, "verification of the workspace by "+strings.Join(v.missing, ", "))
 	}
-	return nil
+	if v.setsErr != nil {
+		out = append(out, fmt.Sprintf("the change sets' gates, which could not be read (%v)", v.setsErr))
+	}
+	for _, g := range v.unmet(false) {
+		out = append(out, g.Reason)
+	}
+	return out
 }
 
-// decisionVerification works out the verification of the workspace for a
-// FINAL_DECISION. Every before-decision command runs, whatever its paths:
-// the workspace as a whole is what is decided on. It is the zero value,
-// which holds nothing, when the task's run verifies nothing.
+// failures are the reasons of the gates that failed: the change sets',
+// then the workspace's verification.
+func (v decisionVerify) failures() []string {
+	var out []string
+	for _, g := range v.unmet(true) {
+		out = append(out, g.Reason)
+	}
+	if v.gate.Status == domain.GateFailed {
+		out = append(out, v.gate.Reason)
+	}
+	return out
+}
+
+// failureKey names what failed, "" when nothing did: a failure the
+// authority was told of is not told again.
+func (v decisionVerify) failureKey() string {
+	return strings.Join(v.failures(), "\n")
+}
+
+// failureNote tells the authority of the gates that failed, with the
+// report of each verification run that failed them.
+func (v decisionVerify) failureNote() string {
+	var reports []string
+	for _, r := range v.sets.failedRuns {
+		reports = append(reports, failureReport(r))
+	}
+	for _, r := range v.failedRuns {
+		reports = append(reports, failureReport(r))
+	}
+	s := "Note from the orchestrator: a gate your FINAL_DECISION waits on did not pass: " +
+		strings.Join(v.failures(), "; ") + "."
+	if len(reports) > 0 {
+		s += "\n\n" + strings.Join(reports, "\n\n")
+	}
+	s += "\n\nA FINAL_DECISION sent while it stands is held for the human, who may approve it anyway or reject " +
+		"it. Or have it put right first: a newer change is checked, reviewed and verified again, and you are " +
+		"told when every gate has passed."
+	if w := v.waits(); len(w) > 0 {
+		s += " It also waits for: " + strings.Join(w, "; ") + "."
+	}
+	return s
+}
+
+// passedNote tells the authority that every gate passed.
+func (v decisionVerify) passedNote() string {
+	var passed []string
+	for _, r := range v.sets.reports {
+		for _, g := range r.Results {
+			// That a change set passed its checks goes without saying;
+			// that it did with findings waived does not.
+			if g.Kind != domain.GateChecks || strings.Contains(g.Reason, "waived") {
+				passed = append(passed, g.Reason)
+			}
+		}
+	}
+	if len(v.gate.Refs) > 0 {
+		passed = append(passed, v.gate.Reason)
+	}
+	if len(passed) == 0 {
+		passed = append(passed, "every change set passed its checks")
+	}
+	return "Note from the orchestrator: every gate passed: " + strings.Join(passed, "; ") +
+		". Send your FINAL_DECISION again to complete the task."
+}
+
+// decisionVerification works out the gates for a FINAL_DECISION: the
+// verification of the workspace and, with change set gates on, the change
+// sets' (decisionGates). Every before-decision command runs, whatever its
+// paths: the workspace as a whole is what is decided on. The verification
+// of the workspace is left at its zero value, which holds nothing, when
+// the task's run verifies nothing.
 //
 // The workspace is named by its key, which the task's change sets make up:
 // a new change, or one reverted, makes a new key, and the commands run
@@ -546,6 +658,9 @@ func (v decisionVerify) waits() []string {
 // would make the next one due.
 func (o *Orchestrator) decisionVerification(ctx context.Context, t *domain.Task) decisionVerify {
 	var v decisionVerify
+	if o.gateChanges {
+		v.sets, v.setsErr = o.decisionGates(ctx, t)
+	}
 	if o.liveVerify(t.ID) == nil {
 		return v
 	}
@@ -615,9 +730,12 @@ func flakyRuns(sets []*domain.ChangeSet, runs []*domain.VerificationRun, key str
 	return out
 }
 
-// deferForVerification starts the before-decision commands that have not
-// run on the workspace as it stands, and tells the authority its
-// FINAL_DECISION waits for them: it is told again when they end.
+// deferForVerification holds back a FINAL_DECISION for its gates, which
+// were first only the verification of the workspace: it starts the
+// before-decision commands that have not run on the workspace as it stands,
+// and what the change sets' gates wait for (startGateWork), and tells the
+// authority, once, what its decision waits for: it is told again when that
+// is settled.
 func (o *Orchestrator) deferForVerification(ctx context.Context, t *domain.Task, m *domain.Message, v decisionVerify) {
 	if rv := o.liveVerify(t.ID); rv != nil && len(v.missing) > 0 {
 		jobs := make([]*verifyJob, 0, len(v.missing))
@@ -630,6 +748,15 @@ func (o *Orchestrator) deferForVerification(ctx context.Context, t *domain.Task,
 		rv.decision = true
 		rv.mu.Unlock()
 		o.enqueueVerify(rv, jobs)
+	}
+	if o.gateChanges && o.startGateWork(ctx, t, v.sets) {
+		// The reasons say who was asked.
+		v.sets, v.setsErr = o.decisionGates(ctx, t)
+	}
+	o.holdForGates(t.ID, v)
+	if v.setsWaiting() || len(v.unmet(true)) > 0 {
+		o.deferForGates(ctx, t, m, v)
+		return
 	}
 	what := strings.Join(v.waits(), "; ")
 	o.Events.emit(ctx, domain.EvtDecisionDeferred, t.ID, m.FromAgent, "decision not taken up until "+what,
@@ -652,10 +779,65 @@ func (o *Orchestrator) deferForVerification(ctx context.Context, t *domain.Task,
 	o.notice(ctx, t, t.AuthorityAgent, "decision-deferred", content)
 }
 
+// deferForGates reports a FINAL_DECISION held back by a change set's gate,
+// with every gate it waits for and every gate that failed, the workspace's
+// verification among them: one DecisionDeferred, one ReviewGateBlocked and
+// one note to the authority.
+func (o *Orchestrator) deferForGates(ctx context.Context, t *domain.Task, m *domain.Message, v decisionVerify) {
+	unmet := v.unmet(true)
+	unmet = append(unmet, v.unmet(false)...)
+	if len(v.missing) > 0 || v.err != nil || v.gate.Status == domain.GateFailed {
+		gate := v.gate
+		if v.err != nil || len(v.missing) > 0 {
+			gate = domain.GateResult{Kind: domain.GateVerification, Status: domain.GatePending, Reason: v.waits()[0]}
+		}
+		unmet = append(unmet, gate)
+	}
+	if v.setsErr != nil {
+		unmet = append(unmet, domain.GateResult{Status: domain.GatePending,
+			Reason: fmt.Sprintf("the change sets' gates could not be read (%v)", v.setsErr)})
+	}
+	var kinds, reasons, refs, sets []string
+	status := domain.GatePending
+	for _, g := range unmet {
+		if g.Kind != "" && !slices.Contains(kinds, string(g.Kind)) {
+			kinds = append(kinds, string(g.Kind))
+		}
+		if g.Status != domain.GatePending {
+			status = domain.GateFailed
+		}
+		reasons = append(reasons, g.Reason)
+		refs = append(refs, g.Refs...)
+	}
+	for _, r := range v.sets.reports {
+		if !r.Passed() {
+			sets = append(sets, string(r.ChangeSet))
+		}
+	}
+	what := strings.Join(reasons, "; ")
+	o.Events.emit(ctx, domain.EvtDecisionDeferred, t.ID, m.FromAgent, "decision not taken up until its gates pass: "+what,
+		map[string]string{"messageId": string(m.ID), "count": strconv.Itoa(len(unmet)), "gate": strings.Join(kinds, ",")})
+	o.Events.emit(ctx, domain.EvtReviewGateBlocked, t.ID, m.FromAgent, "FINAL_DECISION waits for its gates: "+what,
+		map[string]string{"gate": strings.Join(kinds, ","), "status": string(status), "reason": what,
+			"refs": strings.Join(refs, ","), "changeSets": strings.Join(sets, ","), "messageId": string(m.ID)})
+	content := "Note from the orchestrator: your FINAL_DECISION was not taken up yet."
+	if w := v.waits(); len(w) > 0 {
+		content += " It waits for: " + strings.Join(w, "; ") + "."
+	}
+	if f := v.failures(); len(f) > 0 {
+		content += " These did not pass: " + strings.Join(f, "; ") + "; have them put right, or the decision " +
+			"is held for the human once nothing else waits."
+	}
+	content += " You will be told when every gate has passed; then send FINAL_DECISION again."
+	o.notice(ctx, t, t.AuthorityAgent, "decision-deferred", o.scrub(content))
+}
+
 // decisionVerified tells the authority how the before-decision runs went,
 // once the last of them has ended: the gate passed, and it is to send its
 // FINAL_DECISION again; or it failed, and that decision will be held for
-// the human; or the workspace changed meanwhile.
+// the human; or the workspace changed meanwhile. With change set gates on,
+// it tells it where every gate stands (tellGates), and nothing while a
+// change set's gate still waits.
 func (o *Orchestrator) decisionVerified(ctx context.Context, id domain.TaskID, rv *runVerify) {
 	rv.mu.Lock()
 	if !rv.decision || rv.has(ports.VerifyBeforeDecision) {
@@ -666,6 +848,13 @@ func (o *Orchestrator) decisionVerified(ctx context.Context, id domain.TaskID, r
 	rv.mu.Unlock()
 	t, err := o.Tasks.Get(ctx, id)
 	if err != nil || t.State.IsTerminal() || t.State == domain.TaskPaused || t.AuthorityAgent == "" {
+		return
+	}
+	if gw := o.gateWaitOf(id); o.gateChanges && gw != nil {
+		gw.mu.Lock()
+		defer gw.mu.Unlock()
+		gw.held = true
+		o.tellGates(ctx, t, gw, o.decisionVerification(ctx, t))
 		return
 	}
 	v := o.decisionVerification(ctx, t)
@@ -693,9 +882,10 @@ func (o *Orchestrator) decisionVerified(ctx context.Context, id domain.TaskID, r
 }
 
 // verificationCaveats records, on a FINAL_DECISION taken up, what the
-// verification runs say it must be read with: a run that passed only
-// after a failed attempt, and a gate that failed, which holds the decision
-// for the human. Each goes into the decision's evidence too.
+// gates say it must be read with: a run that passed only after a failed
+// attempt, and a gate that failed, the workspace's verification or a
+// change set's, which holds the decision for the human. Each goes into the
+// decision's evidence too.
 func (o *Orchestrator) verificationCaveats(ctx context.Context, t *domain.Task, m *domain.Message, v decisionVerify) {
 	var notes []string
 	if len(v.flaky) > 0 {
@@ -709,7 +899,7 @@ func (o *Orchestrator) verificationCaveats(ctx context.Context, t *domain.Task, 
 			map[string]string{"kind": "FLAKY_VERIFICATION", "runs": strings.Join(ids, ",")})
 		notes = append(notes, note)
 	}
-	if v.failed() {
+	if v.gate.Status == domain.GateFailed {
 		var lines []string
 		for _, r := range v.failedRuns {
 			lines = append(lines, verificationLine(r))
@@ -720,6 +910,19 @@ func (o *Orchestrator) verificationCaveats(ctx context.Context, t *domain.Task, 
 				"or reject it to have it put right",
 			map[string]string{"kind": "VERIFICATION_FAILED", "refs": strings.Join(v.gate.Refs, ",")})
 		notes = append(notes, "verification did not pass: "+what)
+	}
+	if failed := v.unmet(true); len(failed) > 0 {
+		var reasons, refs []string
+		for _, g := range failed {
+			reasons = append(reasons, g.Reason)
+			refs = append(refs, g.Refs...)
+		}
+		what := strings.Join(reasons, "; ")
+		o.Events.emit(ctx, domain.EvtDecisionCaveat, t.ID, m.FromAgent,
+			"decision held for you: a change set's gate did not pass: "+what+"; approve it anyway, or reject it "+
+				"to have it put right",
+			map[string]string{"kind": "GATES_FAILED", "refs": strings.Join(refs, ",")})
+		notes = append(notes, "gates did not pass: "+what)
 	}
 	if len(notes) == 0 {
 		return

@@ -470,6 +470,16 @@ func (s *Service) RevertChange(ctx context.Context, id domain.ChangeSetID, force
 	return s.changes.revert(ctx, id, force)
 }
 
+// ApproveChange records the human's approval of a change set as it stands.
+func (s *Service) ApproveChange(ctx context.Context, id domain.ChangeSetID, note string) error {
+	return s.orch.ApproveChange(ctx, id, note)
+}
+
+// WaiveFinding lets one finding of a change set pass its checks gate.
+func (s *Service) WaiveFinding(ctx context.Context, id domain.ChangeSetID, finding, reason string) error {
+	return s.orch.WaiveFinding(ctx, id, finding, reason)
+}
+
 // Subscribe registers an event handler and returns an unsubscribe function.
 func (s *Service) Subscribe(h domain.EventHandler) func() {
 	return s.orch.Events.Subscribe(h)

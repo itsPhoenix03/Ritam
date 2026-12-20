@@ -34,6 +34,7 @@ func storageOn(db dbtx, tx ports.Transactor) *ports.Storage {
 
 		VerificationRuns: &sqlVerificationRuns{db},
 		Lanes:            &sqlLanes{db},
+		ChangeReviews:    &sqlChangeReviews{db},
 	}
 }
 

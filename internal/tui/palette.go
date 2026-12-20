@@ -74,6 +74,8 @@ var commands = []command{
 	{name: "changes", usage: "changes", help: "list the task's change sets: what each writing turn changed"},
 	{name: "diff", usage: "diff <CS-7>", help: "show a change set as a patch (also written to .ritam/artifacts)"},
 	{name: "revert", usage: "revert <CS-7> [--force]", help: "put a change set's files back as they were (asks first); --force overwrites files changed since"},
+	{name: "approve-change", usage: "approve-change <CS-7> [note]", help: "approve a change set as it stands: it passes its review gate, whatever its reviewers said, and yours"},
+	{name: "waive", usage: "waive <CS-7> <F2> <reason>", help: "let one finding of a change set pass its checks gate, saying why"},
 	{name: "export", usage: "export jsonl [path]", help: "dump the event log seen by this UI"},
 	{name: "help", usage: "help", help: "show the key and command reference"},
 	{name: "quit", usage: "quit", help: "leave ritam: running tasks are stopped (asks first) and resume next time"},
@@ -448,6 +450,9 @@ func (m Model) runCommand(input string) (Model, tea.Cmd) {
 
 	case "changes", "diff", "revert":
 		return m.changeCommand(verb, rest)
+
+	case "approve-change", "waive":
+		return m.gateCommand(verb, rest)
 
 	case "help":
 		m.mode, m.page = modeHelp, nil
