@@ -67,6 +67,25 @@ func laneSystem(t *testing.T, cfg *config.Config, logFile string) *System {
 
 // writeInALane starts a task whose authority, opus, writes two files in a
 // turn, and returns the task and the change set the turn left.
+// landWhenTheLaneIsIdle lands id, trying again while a turn of the lane's
+// agent runs in the lane. The note telling an agent its change did not
+// land wakes that agent, so its turn can still be running in the lane
+// when the test lands the next change set, and a landing is refused then
+// by design.
+func landWhenTheLaneIsIdle(ctx context.Context, t *testing.T, lander ports.ChangeLander,
+	id domain.ChangeSetID) (ports.LandReport, error) {
+	t.Helper()
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		rep, err := lander.LandChange(ctx, id)
+		if err == nil || !strings.Contains(err.Error(), "a turn of the lane's agent is running") ||
+			time.Now().After(deadline) {
+			return rep, err
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
 func writeInALane(t *testing.T, sys *System, logFile string) (*domain.Task, *domain.ChangeSet) {
 	t.Helper()
 	captured := make(chan domain.Event, 4)
@@ -400,7 +419,7 @@ func TestALaneChangeLandsThroughTheRealWiring(t *testing.T) {
 	if err := sys.Storage.ChangeSets.Update(ctx, cur); err != nil {
 		t.Fatal(err)
 	}
-	rep, err = lander.LandChange(ctx, cs.ID)
+	rep, err = landWhenTheLaneIsIdle(ctx, t, lander, cs.ID)
 	if err != nil || !slices.Equal(rep.Written, []string{"NOTES.txt", "README.md", "src/cookie.go"}) {
 		t.Fatalf("landing: %+v, %v", rep, err)
 	}
