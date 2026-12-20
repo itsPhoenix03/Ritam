@@ -34,6 +34,10 @@ const (
 	// JournalFailed stopped at a file that was not as expected. The steps
 	// not done are left for the human, and a start does not replay it.
 	JournalFailed = "failed"
+	// JournalUndoing is a landing taking back the steps it made, last
+	// first, after one could not be made: a landing changes the workspace
+	// whole or not at all.
+	JournalUndoing = "undoing"
 )
 
 // JournalStep is one file a journal changes.
@@ -47,13 +51,17 @@ type JournalStep struct {
 	Write string `json:"write"`
 	// Mode is the permission bits a written file gets.
 	Mode uint32 `json:"mode,omitempty"`
+	// Was is the permission bits of the file the step expects, which a
+	// landing that is undone gives it back with its content.
+	Was  uint32 `json:"was,omitempty"`
 	Done bool   `json:"done"`
 }
 
 // Journal is the record of one set of changes: "REVERT-CS-007" undoes a
-// change set. Steps are in the order they are made, every deletion after
-// every write, so a file a rename moved back exists in its old place
-// before it goes from the new one.
+// change set, "LAND-CS-007" lands one from its lane. Steps are in the
+// order they are made, every deletion after every write, so a file a
+// rename moved back exists in its old place before it goes from the new
+// one.
 type Journal struct {
 	ID        string             `json:"id"`
 	ChangeSet domain.ChangeSetID `json:"changeSet"`
@@ -61,6 +69,9 @@ type Journal struct {
 	State     string             `json:"state"`
 	// Skipped are the files the plan left out, and why.
 	Skipped map[string]string `json:"skipped,omitempty"`
+	// LaneWas is the state a landing's lane goes back to once the landing
+	// is over.
+	LaneWas domain.LaneState `json:"laneWas,omitempty"`
 }
 
 // journalEvery is how many steps are made between two writes of the
@@ -276,6 +287,7 @@ type fileState struct {
 	file bool
 	hash string
 	perm fs.FileMode
+	size int64
 }
 
 // holds reports whether the path holds hash, "" being nothing at all.
@@ -324,7 +336,7 @@ func stateAt(root *os.Root, rel string) (fileState, error) {
 	if err != nil {
 		return fileState{}, err
 	}
-	return fileState{exists: true, file: true, hash: h, perm: fi.Mode().Perm()}, nil
+	return fileState{exists: true, file: true, hash: h, perm: fi.Mode().Perm(), size: fi.Size()}, nil
 }
 
 // safeParents fails when a folder on the way to rel is a link, or is not a

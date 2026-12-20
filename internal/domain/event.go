@@ -172,8 +172,17 @@ const (
 	// EvtChangeConflicted records that a revert stopped at a file someone
 	// changed while it ran, or while ritam was stopped part-way through it:
 	// the steps not made are left for the human. Details: changeSet,
-	// journal, path, error.
+	// journal, path, error. It also records a lane's change set that did
+	// not land: a file conflicts with the workspace, a path is protected,
+	// or a file changed while it landed, and nothing of it was landed.
+	// Details then: changeSet, author, lane, conflicts (how many), files,
+	// reason, and journal when taking back what it had made stopped.
 	EvtChangeConflicted EventType = "ChangeConflicted"
+	// EvtChangeLanded records that a lane's change set was applied to the
+	// workspace, merged with what the workspace gained since the lane was
+	// made. Details: changeSet, author, lane, hash, written, merged,
+	// removed, already, skipped (how many of each), files.
+	EvtChangeLanded EventType = "ChangeLanded"
 	// EvtChangeChecked records that the automated checks ran on a change
 	// set: how many findings, the worst of them, and the state the set
 	// moved to. A critical finding pauses the task; a harmful one holds

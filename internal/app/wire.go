@@ -285,6 +285,10 @@ func Build(cfg *config.Config, log *logging.Logger) (*System, error) {
 	// tool call and sandboxed command.
 	honey := newHoneyPot(cfg.Sandbox, log)
 	checker := newChangeChecker(cfg, ws, capture, honey.scanner())
+	if checker != nil {
+		// A landing never writes what the checks find protected.
+		capture.monitor.UseProtected(checker.landingProtected)
+	}
 	// The verification commands, a project's only once approved here. Like
 	// recruits, they are approved for the project; a run without a project
 	// (a test) has only the workspace to go by. The runner takes them from
@@ -429,6 +433,12 @@ func Build(cfg *config.Config, log *logging.Logger) (*System, error) {
 		capture.announce = func(cs *domain.ChangeSet) { orch.ChangeCaptured(context.Background(), cs) }
 		capture.reverted = func(cs *domain.ChangeSet, r ports.RevertReport) {
 			orch.ChangeReverted(context.Background(), cs, r)
+		}
+		capture.landed = func(cs *domain.ChangeSet, r ports.LandReport) {
+			orch.ChangeLanded(context.Background(), cs, r)
+		}
+		capture.notLanded = func(cs *domain.ChangeSet, r ports.LandReport) {
+			orch.ChangeNotLanded(context.Background(), cs, r)
 		}
 		capture.publish = access.publish
 	}

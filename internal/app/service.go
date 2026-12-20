@@ -470,6 +470,15 @@ func (s *Service) RevertChange(ctx context.Context, id domain.ChangeSetID, force
 	return s.changes.revert(ctx, id, force)
 }
 
+// LandChange lands an approved change set of a lane in the workspace
+// (ports.ChangeLander). Nothing calls it yet: the review gate will, and
+// the human through it.
+func (s *Service) LandChange(ctx context.Context, id domain.ChangeSetID) (ports.LandReport, error) {
+	return s.changes.LandChange(ctx, id)
+}
+
+var _ ports.ChangeLander = (*Service)(nil)
+
 // ApproveChange records the human's approval of a change set as it stands.
 func (s *Service) ApproveChange(ctx context.Context, id domain.ChangeSetID, note string) error {
 	return s.orch.ApproveChange(ctx, id, note)

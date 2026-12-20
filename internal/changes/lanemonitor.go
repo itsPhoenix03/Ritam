@@ -21,6 +21,8 @@ type laneTurn struct {
 	// base is the lane's baseline; before is the lane as the turn began.
 	base, before *Manifest
 	began        time.Time
+	// lane names the lane as its change sets do: "<task>/<agent>".
+	lane string
 
 	once sync.Once
 	cs   *domain.ChangeSet
@@ -31,7 +33,9 @@ type laneTurn struct {
 // agent writes there, and no look at the workspace. The lane is
 // snapshotted as the turn begins, so its end can tell whether the turn
 // changed anything. A lane whose baseline cannot be read, or was taken of
-// another folder, is refused: its changes could not be told.
+// another folder, is refused: its changes could not be told. So is a lane a
+// change is landing from: the landing reads it, and the turn would change
+// what lands.
 func (m *Monitor) beginLane(ctx context.Context, scope ports.TurnScope) (ports.ChangeTurn, error) {
 	if m.o.Baseline == nil {
 		return nil, fmt.Errorf("changes: %s's turn runs in a lane, and this monitor reads no lane's baseline", scope.Agent)
@@ -54,10 +58,20 @@ func (m *Monitor) beginLane(ctx context.Context, scope ports.TurnScope) (ports.C
 	if err != nil {
 		return nil, err
 	}
+	lane := laneID(scope.Task, scope.Agent)
 	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.landing[lane] {
+		return nil, fmt.Errorf("changes: %s's lane is landing a change, and takes no writing turn until it has", scope.Agent)
+	}
 	m.laneTurns++
-	m.mu.Unlock()
-	return &laneTurn{m: m, scope: scope, opts: opts, base: base, before: before, began: time.Now()}, nil
+	m.inLane[lane]++
+	return &laneTurn{m: m, scope: scope, opts: opts, base: base, before: before, began: time.Now(), lane: lane}, nil
+}
+
+// laneID names agent's lane on task as its change sets do.
+func laneID(task domain.TaskID, agent domain.AgentID) string {
+	return string(task) + "/" + string(agent)
 }
 
 // laneScanOptions are the snapshot options of a lane: a turn's, with
@@ -80,6 +94,9 @@ func (t *laneTurn) End(ctx context.Context) (*domain.ChangeSet, error) {
 		m.mu.Lock()
 		if m.laneTurns--; m.laneTurns == 0 && len(m.open) == 0 {
 			clear(m.restored)
+		}
+		if m.inLane[t.lane]--; m.inLane[t.lane] <= 0 {
+			delete(m.inLane, t.lane)
 		}
 		m.mu.Unlock()
 	})
@@ -118,7 +135,7 @@ func (m *Monitor) storeLane(ctx context.Context, scope ports.TurnScope, files []
 	var cs *domain.ChangeSet
 	if len(files) > 0 {
 		cs = m.newChangeSet(scope.Task, scope.TurnID, scope.Agent, files, "", base)
-		cs.Root, cs.Lane = scope.Lane, string(scope.Task)+"/"+string(scope.Agent)
+		cs.Root, cs.Lane = scope.Lane, laneID(scope.Task, scope.Agent)
 	}
 	for try := 0; ; try++ {
 		err := m.o.Store.WithTx(ctx, func(tx *ports.Storage) error {

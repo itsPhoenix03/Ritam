@@ -74,6 +74,8 @@ func newLaneControl(cfg *config.Config, ws config.Workspace, capture *changeCapt
 		Log:      log,
 	}
 	capture.monitor.UseBaselines(l.baseline)
+	// A lane's change lands through the manager that made the lane.
+	capture.monitor.UseLanes(l.manager)
 	return l
 }
 

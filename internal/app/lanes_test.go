@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -329,5 +330,94 @@ func TestLanesNeedChangeCapture(t *testing.T) {
 	if l := newLaneControl(cfg, config.Workspace{Root: ws, Writable: true}, capture, storage.NewInMemory(), nil, nil,
 		logging.NewDiscard()); l != nil || l.provider() != nil {
 		t.Fatal("lanes off made a lane control")
+	}
+}
+
+// TestALaneChangeLandsThroughTheRealWiring: an approved change set of a
+// lane lands in the workspace through the service, announced as landed;
+// one that writes a file the agents are kept from (CLAUDE.md, in the
+// workspace) lands nothing, is conflicted and announced so, whatever the
+// lane's own paths are.
+func TestALaneChangeLandsThroughTheRealWiring(t *testing.T) {
+	ws := t.TempDir()
+	if err := os.WriteFile(filepath.Join(ws, "README.md"), []byte("# cookies\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(writerHelperEnv, "1")
+	logFile := filepath.Join(t.TempDir(), "app.log")
+	sys := laneSystem(t, laneConfig(t, ws, filepath.Join(t.TempDir(), "ritam.db"), 72*time.Hour), logFile)
+	told := make(chan domain.Event, 8)
+	unsubscribe := sys.Service.Subscribe(func(e domain.Event) {
+		if e.Type == domain.EvtChangeLanded || e.Type == domain.EvtChangeConflicted {
+			told <- e
+		}
+	})
+	defer unsubscribe()
+	task, cs := writeInALane(t, sys, logFile)
+	ctx := context.Background()
+	var lander ports.ChangeLander = sys.Service
+	if _, err := lander.LandChange(ctx, cs.ID); err == nil {
+		t.Fatal("a change set no gate approved was landed")
+	}
+
+	files := []domain.FileChange{{Path: "CLAUDE.md", Op: domain.FileAdded, NewHash: "sha256:" + strings.Repeat("ab", 32),
+		NewSize: 6, NewMode: 0o600}}
+	guarded := &domain.ChangeSet{TaskID: task.ID, AgentID: "opus", Lane: cs.Lane, Root: cs.Root, Files: files,
+		Hash: domain.ChangeSetHash(files), State: domain.ChangeApproved, CreatedAt: time.Now(), UpdatedAt: time.Now()}
+	err := sys.Storage.WithTx(ctx, func(tx *ports.Storage) error {
+		n, err := tx.ChangeSets.NextSequence(ctx)
+		if err != nil {
+			return err
+		}
+		guarded.ID = domain.FormatChangeSetID(n)
+		return tx.ChangeSets.Create(ctx, guarded)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep, err := lander.LandChange(ctx, guarded.ID)
+	if !errors.Is(err, ports.ErrLandConflict) || !slices.Equal(rep.Conflicts, []string{"CLAUDE.md"}) ||
+		!strings.HasPrefix(rep.Reason["CLAUDE.md"], "protected: ") {
+		t.Fatalf("a protected file: %+v, %v", rep, err)
+	}
+	if _, err := os.Stat(filepath.Join(ws, "CLAUDE.md")); !os.IsNotExist(err) {
+		t.Fatalf("the protected file was written: %v", err)
+	}
+	select {
+	case e := <-told:
+		if e.Type != domain.EvtChangeConflicted || e.Details["changeSet"] != string(guarded.ID) {
+			t.Fatalf("announced %+v", e)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the change that did not land was not announced")
+	}
+
+	cur, err := sys.Storage.ChangeSets.Get(ctx, cs.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cur.State = domain.ChangeApproved
+	if err := sys.Storage.ChangeSets.Update(ctx, cur); err != nil {
+		t.Fatal(err)
+	}
+	rep, err = lander.LandChange(ctx, cs.ID)
+	if err != nil || !slices.Equal(rep.Written, []string{"NOTES.txt", "README.md", "src/cookie.go"}) {
+		t.Fatalf("landing: %+v, %v", rep, err)
+	}
+	if data, _ := os.ReadFile(filepath.Join(ws, "README.md")); string(data) != "# cookies\n\nThey are cleared on logout.\n" {
+		t.Fatalf("the workspace's README.md is %q", data)
+	}
+	select {
+	case e := <-told:
+		if e.Type != domain.EvtChangeLanded || e.Details["changeSet"] != string(cs.ID) || e.Details["written"] != "3" {
+			t.Fatalf("announced %+v", e)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the landing was not announced")
+	}
+	sctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	if err := sys.Service.Shutdown(sctx); err != nil {
+		t.Fatal(err)
 	}
 }

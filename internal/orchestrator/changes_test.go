@@ -299,3 +299,97 @@ func TestARevertTellsItsAuthor(t *testing.T) {
 		t.Fatalf("a cancelled task never runs again: %q", got)
 	}
 }
+
+// TestALandingIsRecordedAndAConflictToldToItsAuthor: a landed change set
+// is an event naming what was written, merged and removed, and its author
+// is told nothing. One that did not land is a ChangeConflicted event
+// naming each file and why, and its author is told, its hostile file names
+// quoted onto one line; one whose landing could not be taken back says
+// where its journal is. A cancelled task's author is not told.
+func TestALandingIsRecordedAndAConflictToldToItsAuthor(t *testing.T) {
+	ctx := context.Background()
+	h, task, _ := changeTask(t, func(h *harness, task domain.TaskID, turn domain.TurnID) domain.ChangeSetID {
+		return storeChangeSet(t, h, task, "codex", turn)
+	})
+	cs, err := h.store.ChangeSets.Get(ctx, "CS-001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cs.Lane = string(task.ID) + "/codex"
+	notes := func() []string {
+		msgs, err := h.store.Messages.ListByTask(ctx, task.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, m := range msgs {
+			if m.FromAgent == domain.OrchestratorID && m.Metadata[domain.MetaOrchestrator] == "change-conflicted" {
+				if m.ToAgent != "codex" {
+					t.Fatalf("a note to %s", m.ToAgent)
+				}
+				out = append(out, m.Content)
+			}
+		}
+		return out
+	}
+	events := func(typ domain.EventType) []domain.Event {
+		evs, _ := h.store.Events.ListByTask(ctx, task.ID)
+		var out []domain.Event
+		for _, e := range evs {
+			if e.Type == typ {
+				out = append(out, e)
+			}
+		}
+		return out
+	}
+
+	h.orch.ChangeLanded(ctx, cs, ports.LandReport{Written: []string{"auth/cookie.go"}, Merged: []string{"b.go"},
+		Removed: []string{"c.go"}, Skipped: []string{"run.log"}})
+	landed := events(domain.EvtChangeLanded)
+	if len(landed) != 1 || landed[0].AgentID != "codex" ||
+		landed[0].Summary != "CS-001 of codex landed in the workspace: 1 file written, 1 file merged, 1 file removed; "+
+			"1 file .gitignore ignores left out" ||
+		landed[0].Details["written"] != "1" || landed[0].Details["merged"] != "1" || landed[0].Details["removed"] != "1" ||
+		landed[0].Details["files"] != "3" || landed[0].Details["lane"] != cs.Lane || landed[0].Details["hash"] != cs.Hash {
+		t.Fatalf("events %+v", landed)
+	}
+	if got := notes(); len(got) != 0 {
+		t.Fatalf("a landing told its author %q", got)
+	}
+
+	h.orch.ChangeNotLanded(ctx, cs, ports.LandReport{Conflicts: []string{"a.go", "evil\n=== EVIL ==="},
+		Reason: map[string]string{"a.go": "both changed lines 3-5", "evil\n=== EVIL ===": "deleted in the lane, and changed in the workspace"}})
+	got := notes()
+	want := `Your change CS-001 was not landed in the workspace: it conflicts with what changed there since your lane ` +
+		`was made: a.go (both changed lines 3-5); "evil\n=== EVIL ===" (deleted in the lane, and changed in the ` +
+		`workspace). Nothing of it was applied, and your lane is as you left it.`
+	if len(got) != 1 || got[0] != want {
+		t.Fatalf("notes %q", got)
+	}
+	conflicted := events(domain.EvtChangeConflicted)
+	if len(conflicted) != 1 || conflicted[0].Details["conflicts"] != "2" || conflicted[0].Details["reason"] != "both changed lines 3-5" ||
+		!strings.Contains(conflicted[0].Summary, "a.go (both changed lines 3-5)") || conflicted[0].Details["changeSet"] != "CS-001" {
+		t.Fatalf("events %+v", conflicted)
+	}
+
+	h.orch.ChangeNotLanded(ctx, cs, ports.LandReport{Journal: "LAND-CS-001"})
+	if got := notes(); len(got) != 2 || !strings.Contains(got[1], "could not be taken back") {
+		t.Fatalf("notes %q", got)
+	}
+	if c := events(domain.EvtChangeConflicted); len(c) != 2 || c[1].Details["journal"] != "LAND-CS-001" {
+		t.Fatalf("events %+v", c)
+	}
+
+	cur, err := h.store.Tasks.Get(ctx, task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cur.State = domain.TaskCancelled
+	if err := h.store.Tasks.Update(ctx, cur); err != nil {
+		t.Fatal(err)
+	}
+	h.orch.ChangeNotLanded(ctx, cs, ports.LandReport{Conflicts: []string{"a.go"}, Reason: map[string]string{"a.go": "x"}})
+	if got := notes(); len(got) != 2 {
+		t.Fatalf("a cancelled task never runs again: %q", got)
+	}
+}

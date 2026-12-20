@@ -130,3 +130,34 @@ func (c *changeChecker) Check(ctx context.Context, id domain.ChangeSetID) ([]dom
 	}
 	return changecheck.Run(ctx, in, checks...)
 }
+
+// landingProtected reports, by path, the files of a lane's change set that
+// no landing may write, and why: those CC-PROTECTED finds, with the change
+// set's paths placed in the workspace, where the landing writes them, so
+// that the guard's paths in the workspace and review.rules.protect match
+// them as they would a change made there.
+func (c *changeChecker) landingProtected(ctx context.Context, cs *domain.ChangeSet) (map[string]string, error) {
+	set, err := c.reviewRules()
+	if err != nil {
+		return nil, err
+	}
+	in := cs.Clone()
+	in.Root = c.env.Workspace
+	found, err := changecheck.Run(ctx, changecheck.Input{CS: in, Open: c.open, Env: c.env, Rules: set,
+		Config: c.cfg, Protected: c.protected, Protect: c.protect}, changecheck.Protected{})
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]string{}
+	for _, f := range found {
+		if f.Path == "" {
+			continue
+		}
+		if was, ok := out[f.Path]; ok {
+			out[f.Path] = was + " " + f.Message
+		} else {
+			out[f.Path] = f.Message
+		}
+	}
+	return out, nil
+}

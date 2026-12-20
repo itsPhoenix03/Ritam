@@ -96,6 +96,52 @@ type RevertReport struct {
 // Reverted counts the files the revert put back as they were.
 func (r RevertReport) Reverted() int { return len(r.Restored) + len(r.Removed) }
 
+// ChangeLander lands a lane's change set in the workspace. Nothing calls
+// it on its own: whoever decides that a change lands (the review gate, the
+// authority or the human) calls it once the change set is approved.
+type ChangeLander interface {
+	// LandChange applies change set id, an approved change set of a lane,
+	// to the workspace, merged three ways with what the workspace gained
+	// since the lane was made, through a journal: whole or not at all. A
+	// file that conflicts, a protected path, a binary or too large file
+	// changed on both sides, or a file that changed while the landing ran
+	// lands nothing, leaves the change set conflicted and tells its
+	// author; the error then wraps ErrLandConflict, and the report says
+	// why, file by file. A change set that is not a lane's, or is not
+	// approved, is refused and stays as it is.
+	LandChange(ctx context.Context, id domain.ChangeSetID) (LandReport, error)
+}
+
+// ErrLandConflict is a landing that found the change in conflict with the
+// workspace: nothing of it was landed, and the change set is conflicted.
+var ErrLandConflict = errors.New("the change conflicts with the workspace, and nothing of it was landed")
+
+// LandReport is what a landing did, file by file, or why it did nothing.
+type LandReport struct {
+	// Written are the files given the lane's version, Merged those given
+	// the lane's change merged with the workspace's own, Removed those the
+	// lane deleted, and Already those the workspace held as the landing
+	// leaves them. All are empty when nothing landed.
+	Written, Merged, Removed, Already []string
+	// Conflicts are the files that kept the change from landing. When
+	// there is any, nothing of the change was landed.
+	Conflicts []string
+	// Skipped are the files a landing never writes, which do not keep the
+	// rest from landing: .gitignore ignores them, so no copy was kept.
+	Skipped []string
+	// Reason says why, by path, for each conflict and each file skipped.
+	Reason map[string]string
+	// Journal names the journal left for the human when a landing that had
+	// to be taken back stopped part-way: the workspace holds some of the
+	// change. "" otherwise.
+	Journal string
+}
+
+// Landed counts the files the landing brought to the lane's change.
+func (r LandReport) Landed() int {
+	return len(r.Written) + len(r.Merged) + len(r.Removed) + len(r.Already)
+}
+
 // LaneRepository persists lanes (domain.Lane), one per task and agent.
 type LaneRepository interface {
 	// Create stores a new lane at Version 1 and sets l.Version to it. A

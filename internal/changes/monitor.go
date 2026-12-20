@@ -74,7 +74,21 @@ type MonitorOptions struct {
 	// in the lane (ports.TurnScope.Lane) is compared with. Its contents
 	// must be in the same blob store. Nil refuses every such turn.
 	Baseline func(task domain.TaskID, agent domain.AgentID) (*Manifest, error)
-	Log      *logging.Logger
+	// Lanes returns the lane manager whose lanes' change sets Land lands
+	// (UseLanes). Nil makes one for landing alone: a lane's change set,
+	// and a landing a stop interrupted, may outlive lanes.enabled.
+	Lanes func() (*LaneManager, error)
+	// Protected reports, by path, the files of a lane's change set that no
+	// landing may write, and why: those ritam and the human protect, with
+	// the change set's paths placed in the workspace (UseProtected). Nil
+	// refuses every landing, as nothing could tell.
+	Protected func(ctx context.Context, cs *domain.ChangeSet) (map[string]string, error)
+	// OnLanded is told of each change set landed, with what the landing
+	// did; OnNotLanded of each that landed nothing because of a conflict,
+	// now conflicted, with why.
+	OnLanded    func(*domain.ChangeSet, ports.LandReport)
+	OnNotLanded func(*domain.ChangeSet, ports.LandReport)
+	Log         *logging.Logger
 }
 
 // DefaultMaxDiffLines is the default of MonitorOptions.MaxDiffLines.
@@ -99,7 +113,7 @@ const (
 // in BeginTurn until the first has ended. Off, writing turns overlap, and a
 // change made while two do may be put down to either of them. Either way
 // the lock is held while a turn's start snapshot is taken, and by a revert
-// for all of its run, so a revert never runs beside a writing turn.
+// or a landing for all of its run, so neither runs beside a writing turn.
 type Monitor struct {
 	o    MonitorOptions
 	lock chan struct{}
@@ -127,6 +141,14 @@ type Monitor struct {
 	// laneTurns counts the turns in progress in lanes, which open holds
 	// no record of: restored is kept while any runs.
 	laneTurns int
+	// inLane counts those turns by lane, named as a change set names it
+	// ("<task>/<agent>"); landing are the lanes a change is landing from.
+	// A lane takes no writing turn while it lands, and does not land while
+	// such a turn runs in it.
+	inLane  map[string]int
+	landing map[string]bool
+	// lanes is the lane manager made for landing when none was given.
+	lanes *LaneManager
 	// blobs is the store, once open; opened says the monitor opened it, and
 	// closes it.
 	blobs  *BlobStore
@@ -155,7 +177,7 @@ func NewMonitor(o MonitorOptions) *Monitor {
 		o.MaxDiffLines = DefaultMaxDiffLines
 	}
 	return &Monitor{o: o, lock: make(chan struct{}, 1), open: map[uint64]openTurn{},
-		restored: map[string]restoredFile{}, blobs: o.Blobs}
+		restored: map[string]restoredFile{}, inLane: map[string]int{}, landing: map[string]bool{}, blobs: o.Blobs}
 }
 
 // blobStore is the store contents are kept in, opened the first time it is
@@ -623,8 +645,9 @@ func (m *Monitor) content(hash string, size int64, absent bool) ([]byte, bool) {
 // takes one now and stores what differs from the snapshot before them as an
 // external change set, "interrupted turn of <agent>": what the turn did,
 // and whatever happened while ritam was not running, cannot be told apart.
-// A revert a stop interrupted is finished from its journal first (replay),
-// and what it changed is stored the same way.
+// A landing a stop interrupted is finished or taken back from its journal
+// first (recoverLandings). A revert a stop interrupted is finished from its
+// journal next (replay), and what it changed is stored the same way.
 func (m *Monitor) Recover(ctx context.Context) error {
 	if m == nil || !m.o.Enabled {
 		return nil
@@ -644,13 +667,31 @@ func (m *Monitor) Recover(ctx context.Context) error {
 	m.mu.Lock()
 	m.last, m.fromDisk, m.saved = last, last != nil, last
 	m.mu.Unlock()
-	journals := m.journals()
-	if len(interrupted) == 0 && len(journals) == 0 {
+	lands, journals := landJournals(m.journals())
+	if len(lands) == 0 {
+		// A lane left landing with no journal was stopped before its
+		// landing wrote anything.
+		m.unstickLanes(ctx, nil)
+	}
+	if len(interrupted) == 0 && len(journals) == 0 && len(lands) == 0 {
 		return nil
 	}
 	m.lock <- struct{}{}
 	defer func() { <-m.lock }()
-	// A revert a stop interrupted is finished first; what it changed is
+	// A landing a stop interrupted is finished or taken back first. What
+	// it wrote is the landed change set's, not a change made between
+	// turns: the last snapshot, which it saved before it began, is moved
+	// on by what it wrote.
+	if len(lands) > 0 {
+		last = m.recoverLandings(ctx, lands, last)
+		if len(interrupted) == 0 && len(journals) == 0 {
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			m.last = last
+			return m.saveLocked()
+		}
+	}
+	// A revert a stop interrupted is finished next; what it changed is
 	// then among what differs from the last snapshot, which it saved
 	// before it began.
 	var notes []string

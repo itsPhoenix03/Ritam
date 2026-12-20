@@ -28,10 +28,14 @@ type changeCapture struct {
 	// announce is told of the change sets no turn reports: those made
 	// between turns, and those an interrupted turn left. Build sets it once
 	// the orchestrator exists, before any turn runs, as it sets reverted,
-	// told of each revert (the orchestrator's ChangeReverted), and publish.
-	announce func(*domain.ChangeSet)
-	reverted func(*domain.ChangeSet, ports.RevertReport)
-	publish  func(domain.Event)
+	// told of each revert (the orchestrator's ChangeReverted), landed and
+	// notLanded, told of each landing (ChangeLanded, ChangeNotLanded), and
+	// publish.
+	announce  func(*domain.ChangeSet)
+	reverted  func(*domain.ChangeSet, ports.RevertReport)
+	landed    func(*domain.ChangeSet, ports.LandReport)
+	notLanded func(*domain.ChangeSet, ports.LandReport)
+	publish   func(domain.Event)
 }
 
 // newChangeCapture builds the change monitor of a workspace agents may write
@@ -72,7 +76,17 @@ func newChangeCapture(cfg *config.Config, ws config.Workspace, store *ports.Stor
 			}
 		},
 		OnConflict: c.conflicted,
-		Log:        log,
+		OnLanded: func(cs *domain.ChangeSet, r ports.LandReport) {
+			if c.landed != nil {
+				c.landed(cs, r)
+			}
+		},
+		OnNotLanded: func(cs *domain.ChangeSet, r ports.LandReport) {
+			if c.notLanded != nil {
+				c.notLanded(cs, r)
+			}
+		},
+		Log: log,
 	})
 	return c
 }
@@ -200,6 +214,19 @@ func (c *changeCapture) revert(ctx context.Context, id domain.ChangeSetID, force
 		return ports.RevertReport{}, err
 	}
 	return c.monitor.Revert(ctx, cs, force)
+}
+
+// LandChange lands change set id, an approved change set of a lane, in
+// the workspace (ports.ChangeLander, changes.Monitor.Land).
+func (c *changeCapture) LandChange(ctx context.Context, id domain.ChangeSetID) (ports.LandReport, error) {
+	if c == nil {
+		return ports.LandReport{}, errNoCapture
+	}
+	cs, err := c.store.ChangeSets.Get(ctx, id)
+	if err != nil {
+		return ports.LandReport{}, err
+	}
+	return c.monitor.Land(ctx, cs)
 }
 
 // conflicted records a revert that stopped part-way, the steps it did not
