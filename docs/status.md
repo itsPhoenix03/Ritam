@@ -22,19 +22,19 @@ design. P2 and P3 are not in scope for now.
 
 ## Progress
 
-About 62% of the agreed scope is done by effort. Waves 0 to 2 of the
+About 64% of the agreed scope is done by effort. Waves 0 to 2 of the
 review fixes are done, apart from the steps that need a paid live run
 or a manual check by the owner (below). The design, which is most of
-what remains, has started: S-A1 to S-A4, S-B1 to S-B3, S-B5, M0 to M2,
-M5b, M5e, R-A1 to R-A3, R-B1 to R-B3, R-C1 to R-C3 and R-D1 are on
-`dev`. No work package is in progress; "Next work packages" below
-says which can start.
+what remains, has started: S-A1 to S-A4, S-B1 to S-B3, S-B5, S-C1, M0
+to M2, M5b, M5e, R-A1 to R-A3, R-B1 to R-B3, R-C1 to R-C3 and R-D1
+are on `dev`. R-B4, and M3 to M4 with M5c, are being built in their
+own worktrees; "Next work packages" below says what can start.
 
 Effort is counted with the plans' own sizes, at the middle of each
 range (XS 2 hours, S 1 day, M 3 days, L 7.5 days): the review fixes in
 scope (G, P0 and P1) come to about 114 days, all done, and the
-design's 52 work packages to about 198, of which about 78 are done. Of
-the 38% left, about 24 points can be built now and about 14 wait on a
+design's 52 work packages to about 198, of which about 86 are done. Of
+the 36% left, about 21 points can be built now and about 15 wait on a
 paid probe or an owner decision. Earlier versions of this report added
 about a point per work package and counted 48 of them, which read
 about 7 points high.
@@ -46,7 +46,7 @@ about 7 points high.
 | Wave 2 (P1), lanes A to G | done |
 | Wave 2, lane H (review engine) | done |
 | Wave 2, lane I (TUI) | done; TUI-06 step 2 is P2 and waits on STO-17 |
-| Design, 52 work packages (13 L, 31 M, 8 S; M9 is design only) | S-A1 to S-A4, S-B1 to S-B3, S-B5, M0 to M2, M5b, M5e, R-A1 to R-A3, R-B1 to R-B3, R-C1 to R-C3 and R-D1 done; none in progress |
+| Design, 52 work packages (13 L, 31 M, 8 S; M9 is design only) | S-A1 to S-A4, S-B1 to S-B3, S-B5, S-C1, M0 to M2, M5b, M5e, R-A1 to R-A3, R-B1 to R-B3, R-C1 to R-C3 and R-D1 done; R-B4, M3, M4 and M5c in progress |
 
 ## Done: one commit per item, on `dev`
 
@@ -140,9 +140,9 @@ mutants, all killed after 1fd92e8 added the tests that were missing.
 Each body ends with `Design WP <id> (design/<doc> §x). I1-I17 checked.`
 and a `Verify:` line. The design is in the `design/design/` folder.
 Storage migrations are numbered by their place in the list: S-A3 took
-5, M0 6, M1 7, M2 8 and R-C3 9, so the next work package that adds
-one takes 10. M0, M1 and R-C3 were written lower and renumbered when
-merged.
+5, M0 6, M1 7, M2 8, R-C3 9 and S-C1 10, so the next work package
+that adds one takes 11. M0, M1 and R-C3 were written lower and
+renumbered when merged.
 
 | Commit | WP | Title |
 |---|---|---|
@@ -171,15 +171,18 @@ merged.
 | 0a072e7 | M5e | Tell an agent with no memory of its task where the task stands |
 | 264dceb | R-C3 | Verify each change set and the workspace before a decision |
 | 30895c8 | M5b | Show each agent only what changed on the team board since its last |
+| e0db55d | S-C1 | Add the lane manager: each agent's private copy of the workspace |
 
 ## Next work packages
 
-No work package is in progress. By the design's dependencies
+In progress, each in its own worktree: R-B4, and M3, M4 and M5c (one
+commit each). By the design's dependencies
 (`design/design/README.md`):
 
-- Can start now, about 24% of the scope: R-B4 (then R-B5, and R-E1
-  after R-B4), R-C4, M3, M4, M5c, M5d, M7, R-D4, S-C1 (then S-C2 to
-  S-C5, and R-E2 after S-C3 and R-E1), S-D1, S-D2, S-D3 and S-D5.
+- Can start now, about 21% of the scope with the work in progress:
+  R-B4 (then R-B5, and R-E1 after R-B4), R-C4, M3, M4, M5c, M5d, M7,
+  R-D4, S-C2 (then S-C3 to S-C5, and R-E2 after S-C3 and R-E1),
+  S-D1, S-D2, S-D3 and S-D5.
   S-D2 and S-D3 can only be vetted on this machine; their tests need
   Linux and macOS.
 - Waiting on a paid probe or an owner decision, about 14% of the
@@ -475,6 +478,21 @@ on STO-17's incremental reads; P2 is not in the agreed scope.
       column a shown row changed in, even one the full board drops;
       the `(unchanged: ...)` summary is shown only when some row
       changed.
+27. S-C1 chose these for lanes, each the safer choice:
+    - `.git` is never copied into a copy lane: a lane's changes land
+      as files, never as history, and a copy would let an agent
+      rewrite history in its lane (git worktrees are S-C5's mode);
+    - links, pipes and devices are left out of a lane and its
+      baseline, since a copied link could lead back into the
+      workspace;
+    - a folder in `lanes.share` is copied whole and kept out of the
+      baseline, because no sandbox verifies `write-confine` until
+      S-B4, and linking is not built;
+    - a disk whose free space cannot be read refuses the lane;
+    - GC keeps the lanes of tasks it does not know;
+    - a project may turn lanes on, drop a shared folder and keep
+      lanes longer; turning them off, `mode: git-worktree`, a shared
+      folder of its own and a shorter `keep` are held back.
 
 ## Live checks the owner runs (paid, `RITAM_LIVE=1`)
 
@@ -755,6 +773,36 @@ repository or a real project.
     starts with `ports.RecapHeading`;
   - for R-B4: the recap prints whatever state a change set's record
     holds, so `in-review` needs no change to it.
+- Lanes (S-C1):
+  - nothing calls the lane manager yet and `lanes.enabled` is
+    `false`; S-C2 builds it and runs its GC;
+  - a lane's git commands would find the workspace's `.git` above
+    the lane, so S-C2 must stop them, for example with
+    `GIT_CEILING_DIRECTORIES`;
+  - the scanner matches folder names case-sensitively, so on Windows
+    a `.GIT` or `.Ritam` folder is read (a lane still never holds
+    one, since lanes filter them themselves);
+  - the first lane of a new manager, with no snapshot to reuse, took
+    17.6 to 33.6 s for 10,000 files (81.8 MB) against 8.2 to 8.9 s
+    for a plain copy, because the blob store writes every blob
+    again; with the monitor's snapshot passed in
+    (`LaneOptions.Latest`) a lane took 9.2 to 9.6 s, within the
+    design's copy time plus 20%;
+  - there is no Windows block clone (the drives here are NTFS); the
+    seam is `cloneFile`. Linux `FICLONE` and macOS `fclonefileat`
+    were only vetted, and folder permissions, which apply only on
+    Unix, are untested here;
+  - two of 51 mutants live on here, the checks of the folders on the
+    way to `.ritam/lanes` and of a task's folder before a delete: no
+    link this machine lets a test make reaches them. CI on Linux
+    and macOS should kill both;
+  - a verification lane named `_verify-<id>` (design 02) fails the
+    name check, claims are held in one process only, and nothing
+    sets the `finished` state yet;
+  - for S-C2 to S-C5: `LaneOptions.Latest` and `ShareCheck`,
+    `Baseline(task, agent)`, `CanTransitionLane` (a landing lane
+    cannot be removed), the lane is stored as JSON so new fields
+    need no migration, and `Create` refuses `git-worktree` for S-C5.
 - Team board as changes (M5b):
   - there is no session key, since only the adapter knows whether a
     turn resumes its session: every delivery carries the full board
