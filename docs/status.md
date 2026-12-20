@@ -22,20 +22,21 @@ design. P2 and P3 are not in scope for now.
 
 ## Progress
 
-About 67% of the agreed scope is done by effort. Waves 0 to 2 of the
+About 71% of the agreed scope is done by effort. Waves 0 to 2 of the
 review fixes are done, apart from the steps that need a paid live run
 or a manual check by the owner (below). The design, which is most of
-what remains, has started: S-A1 to S-A4, S-B1 to S-B3, S-B5, S-C1, M0
-to M4, M5b, M5c, M5e, R-A1 to R-A3, R-B1 to R-B4, R-C1 to R-C3 and
-R-D1 are on `dev`. S-C2 and R-D4 are being built in their own
-worktrees; "Next work packages" below says what can start.
+what remains, has started: S-A1 to S-A4, S-B1 to S-B3, S-B5, S-C1,
+S-C2, M0 to M4, M5b, M5c, M5e, R-A1 to R-A3, R-B1 to R-B4, R-C1 to
+R-C3, R-D1 and R-D4 are on `dev`. R-B5 and S-C3 are being built in
+their own worktrees; "Next work packages" below says what can
+start.
 
 Effort is counted with the plans' own sizes, at the middle of each
 range (XS 2 hours, S 1 day, M 3 days, L 7.5 days): the review fixes in
 scope (G, P0 and P1) come to about 114 days, all done, and the
-design's 52 work packages to about 198, of which about 96 are done. Of
-the 33% left, about 18 points can be built now and about 15 wait on a
-paid probe or an owner decision. Earlier versions of this report added
+design's 52 work packages to about 198, of which about 107 are done.
+Of the 29% left, about 15 points can be built now and about 14 wait
+on a paid probe or an owner decision. Earlier versions of this report added
 about a point per work package and counted 48 of them, which read
 about 7 points high.
 
@@ -46,7 +47,7 @@ about 7 points high.
 | Wave 2 (P1), lanes A to G | done |
 | Wave 2, lane H (review engine) | done |
 | Wave 2, lane I (TUI) | done; TUI-06 step 2 is P2 and waits on STO-17 |
-| Design, 52 work packages (13 L, 31 M, 8 S; M9 is design only) | S-A1 to S-A4, S-B1 to S-B3, S-B5, S-C1, M0 to M4, M5b, M5c, M5e, R-A1 to R-A3, R-B1 to R-B4, R-C1 to R-C3 and R-D1 done; S-C2 and R-D4 in progress |
+| Design, 52 work packages (13 L, 31 M, 8 S; M9 is design only) | S-A1 to S-A4, S-B1 to S-B3, S-B5, S-C1, S-C2, M0 to M4, M5b, M5c, M5e, R-A1 to R-A3, R-B1 to R-B4, R-C1 to R-C3, R-D1 and R-D4 done; R-B5 and S-C3 in progress |
 
 ## Done: one commit per item, on `dev`
 
@@ -177,17 +178,18 @@ lower and renumbered when merged.
 | f8eadc7 | M4 | Hand a recipient a sender's whole reply in one turn |
 | c1d60c2 | M5c | Show an agent's session each knowledge entry only once |
 | 5bf2dd0 | S-A2, fix | Read again a file written just before the snapshot it reuses |
+| 57ec7d7 | S-C2 | Run each agent that writes in its own lane |
+| 8a991bd | R-D4 | Read PowerShell a second time with PowerShell's own parser (opt-in) |
 
 ## Next work packages
 
-In progress, each in its own worktree: S-C2 and R-D4. By the design's
+In progress, each in its own worktree: R-B5 and S-C3. By the design's
 dependencies (`design/design/README.md`):
 
-- Can start now, about 18% of the scope with the work in progress:
-  R-B5, R-E1, R-C4, M5d, M7, R-D4, S-C2 (then S-C3 to S-C5, and R-E2
-  after S-C3 and R-E1), S-D1, S-D2, S-D3 and S-D5. R-B5 comes first:
-  until it lands, nobody is asked to review a change on its own (see
-  decision 28).
+- Can start now, about 15% of the scope with the work in progress:
+  R-B5, R-E1, R-C4, M5d, M7, S-C3 (then S-C4 and S-C5, and R-E2 after
+  S-C3 and R-E1), S-D1, S-D2, S-D3 and S-D5. Until R-B5 lands, nobody
+  is asked to review a change on its own (see decision 28).
   S-D2 and S-D3 can only be vetted on this machine; their tests need
   Linux and macOS.
 - Waiting on a paid probe or an owner decision, about 14% of the
@@ -533,6 +535,31 @@ on STO-17's incremental reads; P2 is not in the agreed scope.
       since whether agents may read `.ritam/artifacts` is still open;
       a cut entry is offered again unless it came first, and an entry
       with room for under 40 bytes of its body is passed over.
+30. S-C2 chose these for running agents in lanes, each the safer
+    choice:
+    - git finds no repository in a lane: each process run there gets
+      `GIT_DIR=<lane>/.git` and a ceiling, and the git variables ritam
+      inherited are removed, so an agent's git never reaches the
+      workspace's `.git`;
+    - a turn that cannot get its lane fails rather than run in the
+      workspace;
+    - lanes need change capture (`lanes.enabled` without
+      `changes.enabled` is refused);
+    - the workspace's protected paths stay protected beside the
+      lane's own;
+    - the lanes of a task the store does not know are kept, and
+      their folder is logged once.
+31. R-D4 chose these for PowerShell's own parser, each the stricter
+    choice:
+    - `review.powershell.parser` is `builtin` by default; a project
+      may turn `pwsh` on, but not off when the global settings have it
+      on;
+    - a parse error from PowerShell makes the call a parse error, so
+      it is asked about (Windows PowerShell's errors for `&&` and `||`
+      only add a note);
+    - a function that is defined but never called is checked;
+    - a command that only PowerShell's parser finds runs in an
+      unknown folder if the text changes folder.
 
 ## Live checks the owner runs (paid, `RITAM_LIVE=1`)
 
@@ -819,6 +846,57 @@ repository or a real project.
     starts with `ports.RecapHeading`;
   - for R-B4: the recap prints whatever state a change set's record
     holds, so `in-review` needs no change to it.
+- PowerShell's own parser (R-D4):
+  - the helper is `pwsh` when it is on the path, else Windows
+    PowerShell 5.1; it starts with `-NoProfile -NonInteractive
+    -EncodedCommand` and a fixed embedded script, not the design's
+    `-Command -`, with which an unread line on its input would run as
+    code; requests are one line of printable-ASCII JSON;
+  - on this machine it starts in 1.5 to 1.6 s and takes about 80 MB;
+    a text takes 8.6 to 9.2 ms (median) and 20 to 23 ms at worst; the
+    200 ms limit is per call, texts over 64 KiB are not sent, and a
+    helper that dies before it is ready is tried again after 10 s;
+  - `.ps1` scripts are followed only when `pwsh` and
+    `review.scripts.follow` are both on;
+  - ritam's own parser, found by the corpus and not fixed: a
+    `switch` clause `'a' { ... }` is read as a command named `a`;
+    `$x > file` and `("a") > file` lose the write; a function's body
+    is read only where the function is called;
+  - under Constrained Language Mode the helper cannot start: calls
+    fall back with a note, but `config check` does not warn;
+  - with 5.1 as the helper, PowerShell 7 syntax (`?:`, `??`) is asked
+    about;
+  - a redirect inside `Invoke-Command -ComputerName { }` is added as a
+    local write.
+- Agents in lanes (S-C2):
+  - a lane is made at an agent's first writing turn on a task, in
+    the adapter (`core.PlaceTurn`), so an agent that never writes
+    copies nothing; no task has a read-only flag, so the test is the
+    agent's role (`core.TurnWrites`);
+  - no sandbox confines commands yet, so on Windows a write outside
+    the lane is caught only by the review, as harmful rather than
+    critical; Codex has no deny rules, so in a lane only the guard
+    and the review protect its paths;
+  - a planted gitfile or `git init --separate-git-dir` could point
+    at the workspace's `.git`; only the review stands in the way;
+  - `go build` fails in a lane unless given `-buildvcs=false`;
+  - a lane's change set is verified in the workspace, which does not
+    hold the change;
+  - the review flags reading the workspace from a lane as
+    `escape.read-outside`;
+  - no event is emitted when a change set is superseded;
+  - the scratch folder stays the workspace's `.ritam/tmp`;
+  - for S-B4: `ports.TurnScope.Lane` is the write root, and
+    `TurnPlace.Protected` / `core.LaneProtected` the deny-write list;
+  - for M5d: `ports.LaneProvider.Mirror` copies a task's artifact
+    into `<lane>/.ritam/inbox/<task>/`; nothing calls it, and the
+    review still flags reads of the lane's `.ritam`;
+  - for S-C3: landing or finished lanes refuse writing turns,
+    `LaneOptions.Retiring` is told before a lane's folder is deleted,
+    lane change sets carry `Root` (the lane), `Lane` (task/agent) and
+    `Supersedes`, and `Revert` refuses lane sets;
+  - for S-C4 and S-C5: `core.Session.FitsPlace` rebuilds a session
+    whenever the folder changes.
 - Reviews bound to change sets (R-B4):
   - a `FINAL_DECISION` handled before the same turn's usage report
     arrives (the change set comes in with it) is not held for that
