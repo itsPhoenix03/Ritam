@@ -22,20 +22,20 @@ design. P2 and P3 are not in scope for now.
 
 ## Progress
 
-About 71% of the agreed scope is done by effort. Waves 0 to 2 of the
+About 72% of the agreed scope is done by effort. Waves 0 to 2 of the
 review fixes are done, apart from the steps that need a paid live run
 or a manual check by the owner (below). The design, which is most of
 what remains, has started: S-A1 to S-A4, S-B1 to S-B3, S-B5, S-C1,
-S-C2, M0 to M4, M5b, M5c, M5e, R-A1 to R-A3, R-B1 to R-B4, R-C1 to
-R-C3, R-D1 and R-D4 are on `dev`. R-B5 and S-C3 are being built in
-their own worktrees; "Next work packages" below says what can
-start.
+S-C2, M0 to M4, M5b, M5c, M5e, R-A1 to R-A3, R-B1 to R-B5, R-C1 to
+R-C3, R-D1 and R-D4 are on `dev`. S-C3, M7, R-E1 and R-C4 are being
+built in their own worktrees; "Next work packages" below says what
+can start.
 
 Effort is counted with the plans' own sizes, at the middle of each
 range (XS 2 hours, S 1 day, M 3 days, L 7.5 days): the review fixes in
 scope (G, P0 and P1) come to about 114 days, all done, and the
-design's 52 work packages to about 198, of which about 107 are done.
-Of the 29% left, about 15 points can be built now and about 14 wait
+design's 52 work packages to about 198, of which about 110 are done.
+Of the 28% left, about 14 points can be built now and about 14 wait
 on a paid probe or an owner decision. Earlier versions of this report added
 about a point per work package and counted 48 of them, which read
 about 7 points high.
@@ -47,7 +47,7 @@ about 7 points high.
 | Wave 2 (P1), lanes A to G | done |
 | Wave 2, lane H (review engine) | done |
 | Wave 2, lane I (TUI) | done; TUI-06 step 2 is P2 and waits on STO-17 |
-| Design, 52 work packages (13 L, 31 M, 8 S; M9 is design only) | S-A1 to S-A4, S-B1 to S-B3, S-B5, S-C1, S-C2, M0 to M4, M5b, M5c, M5e, R-A1 to R-A3, R-B1 to R-B4, R-C1 to R-C3, R-D1 and R-D4 done; R-B5 and S-C3 in progress |
+| Design, 52 work packages (13 L, 31 M, 8 S; M9 is design only) | S-A1 to S-A4, S-B1 to S-B3, S-B5, S-C1, S-C2, M0 to M4, M5b, M5c, M5e, R-A1 to R-A3, R-B1 to R-B5, R-C1 to R-C3, R-D1 and R-D4 done; S-C3, M7, R-E1 and R-C4 in progress |
 
 ## Done: one commit per item, on `dev`
 
@@ -180,16 +180,16 @@ lower and renumbered when merged.
 | 5bf2dd0 | S-A2, fix | Read again a file written just before the snapshot it reuses |
 | 57ec7d7 | S-C2 | Run each agent that writes in its own lane |
 | 8a991bd | R-D4 | Read PowerShell a second time with PowerShell's own parser (opt-in) |
+| 3412dd6 | R-B5 | Choose reviewers for each change set and ask them itself |
 
 ## Next work packages
 
-In progress, each in its own worktree: R-B5 and S-C3. By the design's
-dependencies (`design/design/README.md`):
+In progress, each in its own worktree: S-C3, M7, and R-E1 then R-C4.
+By the design's dependencies (`design/design/README.md`):
 
-- Can start now, about 15% of the scope with the work in progress:
-  R-B5, R-E1, R-C4, M5d, M7, S-C3 (then S-C4 and S-C5, and R-E2 after
-  S-C3 and R-E1), S-D1, S-D2, S-D3 and S-D5. Until R-B5 lands, nobody
-  is asked to review a change on its own (see decision 28).
+- Can start now, about 14% of the scope with the work in progress:
+  R-E1, R-C4, M5d, M7, S-C3 (then S-C4 and S-C5, and R-E2 after S-C3
+  and R-E1), S-D1, S-D2, S-D3 and S-D5.
   S-D2 and S-D3 can only be vetted on this machine; their tests need
   Linux and macOS.
 - Waiting on a paid probe or an owner decision, about 14% of the
@@ -503,8 +503,9 @@ on STO-17's incremental reads; P2 is not in the agreed scope.
 28. R-B4 chose these for binding reviews and holding decisions:
     - the gate is on by default (`review.changes.gate: true`), and
       only the global settings can turn it off;
-    - until R-B5, with `reviewers: auto` (the default) nobody is
-      asked to review: with the default `required: 1`, a
+    - until R-B5 (now on `dev`, decision 32), with `reviewers: auto`
+      (the default) nobody was asked to review: with the default
+      `required: 1`, a
       `FINAL_DECISION` on a task whose agents changed files waits for
       a `REVIEW` that names the change set (`change=CS-n`) or for the
       human's `:approve-change CS-n`; the gate's reason says so;
@@ -560,6 +561,28 @@ on STO-17's incremental reads; P2 is not in the agreed scope.
     - a function that is defined but never called is checked;
     - a command that only PowerShell's parser finds runs in an
       unknown folder if the text changes folder.
+32. R-B5 took the design's order and settle, with the stricter reading
+    where the design left room:
+    - reviewers are asked in this order: the policy's reviewers; agents
+      whose role on the task is REVIEWER; the other agents but the
+      authority, those of another kind than the author's first; the
+      authority last. The author is asked only with `allowSelf`, after
+      the authority unless the policy names it;
+    - an agent whose kind cannot be told is not taken for another
+      kind;
+    - an agent whose last turn failed, with nothing readable from it
+      since, is skipped until it answers again;
+    - an agent with a request open on another live change set of the
+      task is asked once it answers;
+    - nobody is asked while the checks gate has failed: a harmful
+      finding waits for the human's waiver;
+    - `review.changes.settle` (20 s) delays asking, and holds an
+      author's change sets while a newer one of theirs is still being
+      checked; a decision that is held asks at once;
+    - with no agent left, the human is asked on the status line
+      (`ReviewGateBlocked` with `ask=human`), once per change set and
+      hash in a run; there is no new prompt or verb;
+    - no new setting: `review.changes.gate` stays the kill switch.
 
 ## Live checks the owner runs (paid, `RITAM_LIVE=1`)
 
@@ -897,6 +920,28 @@ repository or a real project.
     `Supersedes`, and `Revert` refuses lane sets;
   - for S-C4 and S-C5: `core.Session.FitsPlace` rebuilds a session
     whenever the folder changes.
+- Reviewers chosen and asked (R-B5):
+  - requests open on a change set that is later superseded, or that
+    the human approves, are not closed at once; the chase closes them
+    in time;
+  - an agent skipped while its turns fail is asked again only at the
+    next gate move (a review, a check, the policy, a role, or a closed
+    request), not as soon as it recovers;
+  - a newer change set that changed only some of an older one's files
+    leaves both open, and both are asked for;
+  - the replay benchmark does not turn the change-set gates on, so its
+    figures are unchanged;
+  - `TestTheHumanApprovesAChangeWhileADecisionIsHeld` asserted R-B4's
+    interim state (nobody asked); it now has the reviewer asked but
+    silent, and still proves the human's approval lets the held
+    decision through once;
+  - the README's "Not implemented" row still says change-set gates do
+    not exist; R-E1 fixes it;
+  - for R-E1 and R-E2: `RequestReview` emits `ChangeReviewRequested`
+    (change set, hash, reviewer, request) and moves a change set from
+    checked to in-review only; nothing sets `approved` yet;
+    `Deps.ReviewSettle` takes 0 for the 20 s default and
+    `NoReviewSettle` to ask at once.
 - Reviews bound to change sets (R-B4):
   - a `FINAL_DECISION` handled before the same turn's usage report
     arrives (the change set comes in with it) is not held for that
@@ -910,14 +955,14 @@ repository or a real project.
     is never told that turn ended;
   - where a held decision stands lives only in memory, so after a
     restart the authority sends it again;
-  - the `in-review` and `approved` states are never set yet, and
-    verification gates only each author's newest change set;
+  - the `approved` state is never set yet (R-B5 sets `in-review`),
+    and verification gates only each author's newest change set;
   - `change=` now accepts leading zeros (`CS-07`), still refusing
     `CS-0`;
   - for R-B5: `reviewersToAsk` in `gates.go` is the selection hook,
     `askForReviews` and `startGateWork` run on a deferral and when a
-    gate moves, and `reviewerBarred` is the one eligibility rule;
-    `review.changes.settle` is still unused;
+    gate moves, and `reviewerBarred` is the one eligibility rule
+    (R-B5 built on these);
   - for R-E1 and R-E2: `decisionGates` skips landed and reverted
     sets; landing can reuse the per-set reports, set `approved` when
     the review gate passes, and call `supersede`/`MarkStale` for
