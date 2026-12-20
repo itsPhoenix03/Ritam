@@ -121,3 +121,23 @@ func (o *Orchestrator) BusyForTest(ctx context.Context, id domain.TaskID) bool {
 
 // KillTurnsForTest ends task id's open turns as a stopping run does.
 func (o *Orchestrator) KillTurnsForTest(ctx context.Context, id domain.TaskID) { o.killTurns(ctx, id) }
+
+// ReviewersToAskForTest are the agents that may be asked to review change
+// set id, in the order they are asked; nil when it cannot be read.
+func (o *Orchestrator) ReviewersToAskForTest(ctx context.Context, id domain.ChangeSetID) []domain.AgentID {
+	cs, err := o.storage.ChangeSets.Get(ctx, id)
+	if err != nil {
+		return nil
+	}
+	t, err := o.Tasks.Get(ctx, cs.TaskID)
+	if err != nil {
+		return nil
+	}
+	return o.reviewersToAsk(t, cs)
+}
+
+// NoteFailureForTest counts one more failed turn of kind for agent on task
+// id, as a failed turn does.
+func (o *Orchestrator) NoteFailureForTest(id domain.TaskID, agent domain.AgentID, kind domain.FailureKind) {
+	o.noteFailure(id, agent, kind)
+}

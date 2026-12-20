@@ -346,6 +346,12 @@ func (m Model) applyEvent(ev domain.Event) (Model, loads, tea.Cmd) {
 		}
 	case domain.EvtRunStarted, domain.EvtRunUnqueued:
 		m = m.markQueued(ev.TaskID, false)
+	case domain.EvtReviewGateBlocked:
+		// A change no agent is left to review waits for the human, whatever
+		// task is on screen: nothing else asks for it.
+		if ev.Details["ask"] == "human" {
+			m.setStatus("%s: %s", ev.TaskID, ev.Summary)
+		}
 	}
 	return m, asked, nil
 }

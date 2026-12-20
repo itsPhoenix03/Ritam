@@ -75,6 +75,13 @@ type Deps struct {
 	// a REVIEW is advice only, and only the verification of the workspace
 	// holds a decision back.
 	GateChanges bool
+	// ReviewSettle is how long the reviews of an author's change set wait,
+	// once its checks have passed, for a newer change by the same author:
+	// each change set is what one turn changed, and a change still being
+	// made is reviewed once it is made (reviewers.go). 0 is the default,
+	// 20 seconds; NoReviewSettle asks at once. With GateChanges off nobody
+	// is asked for a review on a change set's account.
+	ReviewSettle time.Duration
 }
 
 // Orchestrator coordinates tasks, agents, messages, knowledge and decisions.
@@ -147,6 +154,13 @@ type Orchestrator struct {
 	// gateChanges binds reviews to change sets and holds decisions for
 	// the change sets' gates (Deps.GateChanges).
 	gateChanges bool
+	// reviewSettle is how long an author's change sets wait for a newer
+	// change before their reviews are asked for, 0 for no wait
+	// (Deps.ReviewSettle).
+	reviewSettle time.Duration
+	// asking is held while reviewers are chosen and asked, so that two
+	// looks at once never both ask (askForReviews).
+	asking sync.Mutex
 }
 
 // New wires an Orchestrator from its dependencies.
@@ -205,6 +219,12 @@ func New(d Deps) *Orchestrator {
 		o.secrets = d.Secrets
 		events.redact = d.Secrets.Redact
 	}
+	switch {
+	case d.ReviewSettle == 0:
+		o.reviewSettle = defaultReviewSettle
+	case d.ReviewSettle > 0:
+		o.reviewSettle = d.ReviewSettle
+	}
 	if len(o.retryBackoff) == 0 {
 		o.retryBackoff = defaultRetryBackoff
 	}
@@ -251,6 +271,16 @@ func New(d Deps) *Orchestrator {
 			o.Bus.Store = &store
 		}
 		o.Bus.Reviews, o.Bus.Reviewed = o.bindReview, o.reviewed
+		// A review request closed as unanswered, or with its agent dropped
+		// (which closes each request open to it), leaves its change set's
+		// review to someone else, who is asked on the run loop
+		// (requestReviews). The request is closed after the event, so it is
+		// looked at then, not here.
+		o.Events.Subscribe(func(e domain.Event) {
+			if e.Type == domain.EvtRequestAbandoned {
+				o.reviewsDue(e.TaskID)
+			}
+		})
 	}
 	o.Bus.RecordOnly = func(t *domain.Task, m *domain.Message) bool {
 		// A closing note that needs no action is history, not a turn: waking
@@ -686,6 +716,7 @@ func (o *Orchestrator) RunTask(ctx context.Context, id domain.TaskID) (err error
 	// sets the task already has unchecked are checked from now.
 	checks := o.openChecks(runCtx, id, r)
 	verify := o.openVerify(runCtx, id, r)
+	reviews := o.openReviews(runCtx, id, r)
 	if err := o.kickoff(runCtx, t); err != nil {
 		return err
 	}
@@ -740,6 +771,9 @@ func (o *Orchestrator) RunTask(ctx context.Context, id domain.TaskID) (err error
 			if done, err := o.applyVerify(runCtx, id, verify, res); err != nil || done {
 				return err
 			}
+
+		case <-reviews.dueC():
+			o.requestReviews(runCtx, id, reviews, checks)
 
 		case <-settle.C:
 			if done, err := o.settleClosing(runCtx, id); err != nil || done {
@@ -2402,6 +2436,9 @@ type taskRun struct {
 	// gates is where a FINAL_DECISION held back by its gates stands
 	// (gates.go).
 	gates gateWait
+	// reviews is where asking for the change sets' reviews stands
+	// (reviewers.go); nil when change sets have no gates.
+	reviews *runReviews
 	// done is closed when RunTask has returned and the run has let go of
 	// the task: its inbox, its retries and its turns are gone.
 	done chan struct{}

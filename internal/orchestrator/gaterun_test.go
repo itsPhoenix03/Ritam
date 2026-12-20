@@ -660,18 +660,18 @@ func TestAFailedGateHoldsTheDecisionForTheHuman(t *testing.T) {
 	}
 }
 
-// TestTheHumanApprovesAChangeWhileADecisionIsHeld: with no agent able to
-// review, the decision is held with a reason that tells the human how to
-// approve the change, and the human's :approve-change lets it through.
+// TestTheHumanApprovesAChangeWhileADecisionIsHeld: with no reviewer
+// named, the decision is held for a review the orchestrator asks of the
+// task's reviewer, which does not give it; the human's :approve-change
+// lets it through all the same.
 func TestTheHumanApprovesAChangeWhileADecisionIsHeld(t *testing.T) {
 	p := domain.DefaultReviewPolicy()
-	r := newGateRun(t, gateOpts{policy: &p})
+	r := newGateRun(t, gateOpts{policy: &p, verdict: func(string, int) string { return "" }})
 	blockedOut := r.once(domain.EvtReviewGateBlocked, nil)
 	r.start()
 	wait10(blockedOut)
 	b := r.h.eventsFor(domain.EvtReviewGateBlocked, r.task.ID)
-	if len(b) != 1 || !strings.Contains(b[0].Summary, "nobody has been asked") ||
-		!strings.Contains(b[0].Summary, ":approve-change CS-1") {
+	if len(b) != 1 || !strings.Contains(b[0].Summary, "CS-001 waits for 1 review (asked sonnet)") {
 		t.Fatalf("blocked %+v", b)
 	}
 	if err := r.h.orch.ApproveChange(context.Background(), "CS-001", "fine"); err != nil {
@@ -682,8 +682,8 @@ func TestTheHumanApprovesAChangeWhileADecisionIsHeld(t *testing.T) {
 	if n := r.notes(t, "gates-passed"); len(n) != 1 || !strings.Contains(n[0].Content, "CS-001 was approved by the human") {
 		t.Errorf("gates passed %+v", n)
 	}
-	if n := len(reviewRequests(t, r.h, r.task.ID)); n != 0 {
-		t.Errorf("%d review requests, with no reviewer named", n)
+	if n := len(reviewRequests(t, r.h, r.task.ID)); n != 1 || requestsFor(t, r.h, r.task.ID, "sonnet", "CS-1") != 1 {
+		t.Errorf("%d review requests, want sonnet's alone", n)
 	}
 }
 

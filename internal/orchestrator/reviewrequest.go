@@ -73,7 +73,28 @@ func (o *Orchestrator) RequestReview(ctx context.Context, id domain.ChangeSetID,
 	if err := o.deliverOrQueue(ctx, t, m); err != nil {
 		return nil, fmt.Errorf("request a review of %s from %s: %w", cs.ID.Short(), reviewer, err)
 	}
+	o.Events.emit(ctx, domain.EvtChangeReviewRequested, t.ID, reviewer,
+		fmt.Sprintf("%s was asked to review %s", reviewer, cs.ID),
+		map[string]string{"changeSet": string(cs.ID), "hash": cs.Hash, "reviewer": string(reviewer),
+			"request": string(m.ID)})
+	o.markInReview(ctx, cs.ID)
 	return m, nil
+}
+
+// markInReview moves change set id, checked, to in-review, as a review of
+// it has been asked for. One not checked yet stays as it is: its checks
+// come first, and it is moved once they have passed and a request is
+// still open (requestReviews).
+func (o *Orchestrator) markInReview(ctx context.Context, id domain.ChangeSetID) {
+	if _, err := o.updateChange(ctx, id, func(c *domain.ChangeSet) bool {
+		if c.State != domain.ChangeChecked {
+			return false
+		}
+		c.State = domain.ChangeInReview
+		return true
+	}); err != nil {
+		o.log.Warn("mark a change set in review", "changeSet", string(id), "error", err)
+	}
 }
 
 // refuseReview says why reviewer may not be asked to review cs, on task t

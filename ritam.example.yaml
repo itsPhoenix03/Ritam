@@ -303,8 +303,14 @@ review:
     # How a change set is to be reviewed. Each new task keeps these as its
     # review policy, which :review-policy and :reviewers change on a running
     # task. A FINAL_DECISION waits until every change set has the approvals
-    # it needs (see gate); the reviewers the policy names are asked when it
-    # waits, and nobody yet when it names none.
+    # it needs (see gate). Once a change set's checks pass, ritam asks for
+    # its reviews itself, from the agents in this order: the reviewers named
+    # below; agents whose role is REVIEWER; the other agents but the
+    # authority, those of another kind than the author's first (claude for
+    # a codex agent's change); the authority. It never asks the author
+    # (unless allowSelf), an observer, a dropped agent, or one whose last
+    # turn failed. A reviewer that leaves its request unanswered, or is
+    # dropped, is replaced by the next; with nobody left, you are asked.
     # required: the approvals each change set needs (0 for none; a change
     # the checks find suspicious needs one all the same).
     required: 1
@@ -317,8 +323,9 @@ review:
     allowSelf: false
     # human: the human must approve each change set too.
     human: false
-    # settle: how long to wait for a newer change set before asking for a
-    # review, 0s to 10m.
+    # settle: how long a change set's reviews wait for a newer change set
+    # by the same author, which is reviewed in its place when it changed
+    # the same files; 0s asks at once; up to 10m.
     settle: 20s
     # gate: a REVIEW naming a change set (change=CS-7) counts for the exact
     # change it judged, and a FINAL_DECISION waits until every change set

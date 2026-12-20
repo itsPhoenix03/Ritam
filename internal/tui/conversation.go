@@ -101,6 +101,9 @@ func convShowsEvent(e domain.Event) bool {
 		// held back by its gates: what holds the task up, and what the
 		// human may approve or waive to let it through.
 		return true
+	case domain.EvtChangeReviewRequested:
+		// Who was asked to review a change is who the task now waits on.
+		return true
 	}
 	return false
 }

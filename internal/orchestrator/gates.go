@@ -136,7 +136,7 @@ func (o *Orchestrator) decisionGates(ctx context.Context, t *domain.Task) (setGa
 	if err != nil {
 		return g, err
 	}
-	asked := askedToReview(domain.BuildLedger(history))
+	book := newReviewBook(history, sets)
 	newest := map[domain.AgentID]domain.ChangeSetID{}
 	for _, cs := range sets {
 		if !cs.State.IsTerminal() {
@@ -158,7 +158,7 @@ func (o *Orchestrator) decisionGates(ctx context.Context, t *domain.Task) (setGa
 			barred := func(a domain.AgentID) string { return o.reviewerBarred(t, cs, a) }
 			if rg, ok := domain.ReviewGate(cs, t.Review, reviews, barred); ok {
 				if rg.Status == domain.GatePending {
-					rg.Reason += o.reviewHint(t, cs, asked[cs.ID])
+					rg.Reason += o.reviewHint(t, cs, reviews, book)
 				}
 				r.Results = append(r.Results, rg)
 			}
@@ -202,14 +202,25 @@ func askedToReview(ledger []domain.Request) map[domain.ChangeSetID][]domain.Agen
 // reviewHint says, after a review gate that waits, who was asked, or who
 // can be: the agents asked and not answered yet; or that no agent of the
 // task can review the change set, and the human must approve it; or that
-// nobody was asked.
-func (o *Orchestrator) reviewHint(t *domain.Task, cs *domain.ChangeSet, asked []domain.AgentID) string {
-	if len(asked) > 0 {
-		return " (asked " + listAgents(asked) + ")"
-	}
-	if len(o.eligibleReviewers(t, cs)) == 0 {
+// every agent that could was asked already, and the human must approve it
+// or name another; or that the agent to be asked is reviewing another
+// change set first; or that nobody was asked yet. reviews are the task's,
+// and book what its messages say of the requests.
+func (o *Orchestrator) reviewHint(t *domain.Task, cs *domain.ChangeSet, reviews []*domain.ChangeReview,
+	book *reviewBook) string {
+	c := o.chooseReviewers(t, cs, reviews, book)
+	switch {
+	case len(c.asked) > 0:
+		return " (asked " + listAgents(c.asked) + ")"
+	case len(o.eligibleReviewers(t, cs)) == 0:
 		return fmt.Sprintf(" (no agent of the task can review it: the human may approve it with :approve-change %s)",
 			cs.ID.Short())
+	case len(c.free) == 0 && len(c.busy) > 0:
+		return fmt.Sprintf(" (%s is to be asked once it has reviewed the change set it was asked to review)",
+			c.busy[0])
+	case len(c.free) == 0:
+		return fmt.Sprintf(" (no agent is left to ask: the human may approve it with :approve-change %s, or add a "+
+			"reviewer with :reviewers %s add <agent>)", cs.ID.Short(), t.ID)
 	}
 	return fmt.Sprintf(" (nobody has been asked: an agent that did not make it may review it, with a REVIEW naming "+
 		"change=%s; or the human may approve it with :approve-change %s)", cs.ID.Short(), cs.ID.Short())
@@ -227,27 +238,66 @@ func (o *Orchestrator) eligibleReviewers(t *domain.Task, cs *domain.ChangeSet) [
 	return out
 }
 
-// reviewersToAsk are the agents asked to review cs when a decision waits
-// for its review and nobody has been: the reviewers the task's policy
-// names, in its order, whose review would count. With none named, nobody
-// is asked here: choosing reviewers among the task's agents belongs with
-// asking for reviews as each change set is checked, and until then the
-// gate's reason tells the authority and the human who can approve it.
+// reviewersToAsk are the agents that may be asked to review cs, in the
+// order they are asked: the reviewers the task's policy names, in its
+// order; then the agents whose role on the task is REVIEWER; then the
+// other agents that are not the authority, those of another kind than the
+// author's first (a codex agent's change is better read by a claude one,
+// which does not share its blind spots); then the authority, whose time
+// is the task's to spend last. Only agents whose review would count
+// (reviewerBarred) are named, and none whose last turn failed
+// (failingNow). The author, when the policy lets it review its own
+// change, comes last unless the policy names it.
 func (o *Orchestrator) reviewersToAsk(t *domain.Task, cs *domain.ChangeSet) []domain.AgentID {
 	var out []domain.AgentID
-	for _, r := range t.Review.Reviewers {
-		if o.reviewerBarred(t, cs, r) == "" {
-			out = append(out, r)
+	seen := map[domain.AgentID]bool{}
+	add := func(a domain.AgentID) {
+		if seen[a] {
+			return
+		}
+		seen[a] = true
+		if o.reviewerBarred(t, cs, a) == "" && !o.failingNow(t.ID, a) {
+			out = append(out, a)
 		}
 	}
+	for _, a := range t.Review.Reviewers {
+		add(a)
+	}
+	for _, a := range t.Participants {
+		if a != cs.AgentID && o.Authority.RoleOf(t, a) == domain.RoleReviewer {
+			add(a)
+		}
+	}
+	author := o.kindOf(t.ID, cs.AgentID)
+	var same []domain.AgentID
+	for _, a := range t.Participants {
+		if a == t.AuthorityAgent || a == cs.AgentID {
+			continue
+		}
+		// An agent whose kind cannot be told is not taken for another
+		// kind: diversity that cannot be known is not counted on.
+		if k := o.kindOf(t.ID, a); author != "" && k != "" && k != author {
+			add(a)
+		} else {
+			same = append(same, a)
+		}
+	}
+	for _, a := range same {
+		add(a)
+	}
+	if t.AuthorityAgent != cs.AgentID {
+		add(t.AuthorityAgent)
+	}
+	add(cs.AgentID)
 	return out
 }
 
 // startGateWork starts what the change sets' gates in g wait for: the
 // verification of a change set that has not run, and, for a change set
-// waiting for a review that nobody was asked for, the review of each
-// reviewer the policy names (reviewersToAsk) until as many are asked as
-// approvals are needed. It reports whether it asked anyone.
+// waiting for a review, the review of the agents first in order
+// (askForReviews) until as many are asked as approvals are needed. A
+// decision waits, so no change set waits for its author's settle here. It
+// reports whether it asked anyone.
 func (o *Orchestrator) startGateWork(ctx context.Context, t *domain.Task, g setGates) bool {
 	askedAny := false
 	for _, r := range g.reports {
@@ -274,52 +324,65 @@ func (o *Orchestrator) startGateWork(ctx context.Context, t *domain.Task, g setG
 		if verify {
 			o.verifyChange(ctx, t.ID, cs)
 		}
-		if review && o.askForReviews(ctx, t, cs) {
-			askedAny = true
+		if review {
+			if asked, _ := o.askForReviews(ctx, t, cs); asked {
+				askedAny = true
+			}
 		}
 	}
 	return askedAny
 }
 
-// askForReviews asks the reviewers the policy names to review cs, when
-// none is asked already, until as many are asked, or have reviewed it as
-// it stands, as approvals are needed. It reports whether it asked anyone.
-func (o *Orchestrator) askForReviews(ctx context.Context, t *domain.Task, cs *domain.ChangeSet) bool {
-	history, err := o.storage.Messages.ListByTask(ctx, t.ID)
-	if err != nil {
-		return false
-	}
-	if len(askedToReview(domain.BuildLedger(history))[cs.ID]) > 0 {
-		return false
-	}
+// askForReviews asks for the review of cs, while its review gate waits:
+// the agents first in order that are free (chooseReviewers), until as many
+// approvals are given or asked for as it needs. An agent reviewing
+// another change set of the task is asked once it has answered. It
+// reports whether it asked anyone, and how many approvals no agent is
+// left to give, which only the human can stand in for: none while an
+// agent may still be asked.
+//
+// Asking is one at a time: two looks at once would each find nobody
+// asked, and ask twice.
+func (o *Orchestrator) askForReviews(ctx context.Context, t *domain.Task, cs *domain.ChangeSet) (asked bool, short int) {
+	o.asking.Lock()
+	defer o.asking.Unlock()
 	reviews, err := o.storage.ChangeReviews.ListByChangeSet(ctx, cs.ID)
 	if err != nil {
-		return false
+		return false, 0
 	}
-	reviewed := map[domain.AgentID]bool{}
-	for _, r := range reviews {
-		if r.Counts(cs) {
-			reviewed[r.Reviewer] = true
-		}
+	barred := func(a domain.AgentID) string { return o.reviewerBarred(t, cs, a) }
+	if g, ok := domain.ReviewGate(cs, t.Review, reviews, barred); !ok || g.Status != domain.GatePending {
+		return false, 0
 	}
-	need, covered, asked := domain.ReviewsNeeded(cs, t.Review), 0, false
-	for _, a := range o.reviewersToAsk(t, cs) {
-		if covered >= need {
+	history, err := o.storage.Messages.ListByTask(ctx, t.ID)
+	if err != nil {
+		return false, 0
+	}
+	sets, err := o.storage.ChangeSets.ListByTask(ctx, t.ID)
+	if err != nil {
+		return false, 0
+	}
+	c := o.chooseReviewers(t, cs, reviews, newReviewBook(history, sets))
+	if len(c.asked) > 0 && cs.State == domain.ChangeChecked {
+		// Asked for before its checks had passed.
+		o.markInReview(ctx, cs.ID)
+	}
+	for _, a := range c.free {
+		if c.covered >= c.need {
 			break
 		}
-		if reviewed[a] {
-			covered++
-			continue
-		}
 		if _, err := o.RequestReview(ctx, cs.ID, a); err != nil {
-			o.log.Info("ask a reviewer for a review a decision waits for", "taskId", string(t.ID),
-				"changeSet", string(cs.ID), "agentId", string(a), "error", err)
+			o.log.Info("ask an agent for a review", "taskId", string(t.ID), "changeSet", string(cs.ID),
+				"agentId", string(a), "error", err)
 			continue
 		}
-		covered++
+		c.covered++
 		asked = true
 	}
-	return asked
+	if c.covered < c.need && len(c.busy) == 0 {
+		short = c.need - c.covered
+	}
+	return asked, short
 }
 
 // gateWait is where a FINAL_DECISION held back by its gates stands, for one
@@ -363,11 +426,14 @@ func (o *Orchestrator) holdForGates(id domain.TaskID, v decisionVerify) {
 // revert, the review policy. A decision held back by its gates in the
 // task's live run is told, once, that they have all passed, or of a gate
 // that did not pass. With no decision held back, nobody is told anything:
-// the gates are read when a decision comes.
+// the gates are read when a decision comes. Either way, who is asked for a
+// review is looked at again (requestReviews), as what moved may need one,
+// or have answered one.
 func (o *Orchestrator) gatesMoved(ctx context.Context, id domain.TaskID) {
 	if !o.gateChanges {
 		return
 	}
+	o.reviewsDue(id)
 	gw := o.gateWaitOf(id)
 	if gw == nil {
 		return

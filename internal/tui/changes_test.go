@@ -234,3 +234,32 @@ func TestGateEventsAreShown(t *testing.T) {
 		}
 	}
 }
+
+// TestTheHumanIsAskedToReviewWhatNoAgentCan: a change set no agent is left
+// to review puts the human's way through on the status line, whichever
+// task is on screen; a decision held back by its gates does not, as the
+// conversation shows it; and a review asked of an agent has a line in the
+// conversation.
+func TestTheHumanIsAskedToReviewWhatNoAgentCan(t *testing.T) {
+	m := populatedModel(newFakeService())
+	held := domain.Event{Type: domain.EvtReviewGateBlocked, TaskID: "TASK-001",
+		Summary: "FINAL_DECISION waits for its gates: CS-001 waits for 1 review (asked sonnet)",
+		Details: map[string]string{"gate": "review", "status": "pending", "changeSets": "CS-001"}}
+	mm, _ := m.Update(domainEventMsg(held))
+	m = mm.(Model)
+	if strings.Contains(m.statusLine, "CS-001") {
+		t.Errorf("a held decision is put on the status line: %q", m.statusLine)
+	}
+	ask := domain.Event{Type: domain.EvtReviewGateBlocked, TaskID: "TASK-002",
+		Summary: "CS-004 needs a review and no agent can give it: :approve-change CS-4, or add a reviewer " +
+			"(:reviewers TASK-002 add <agent>)",
+		Details: map[string]string{"gate": "review", "status": "pending", "changeSets": "CS-004", "ask": "human"}}
+	mm, _ = m.Update(domainEventMsg(ask))
+	m = mm.(Model)
+	if want := "TASK-002: " + ask.Summary; m.statusLine != want {
+		t.Errorf("status %q, want %q", m.statusLine, want)
+	}
+	if !convShowsEvent(domain.Event{Type: domain.EvtChangeReviewRequested}) {
+		t.Error("a review asked of an agent is not shown")
+	}
+}

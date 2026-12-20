@@ -321,6 +321,9 @@ func Build(cfg *config.Config, log *logging.Logger) (*System, error) {
 		Verifier:             verifier,
 		VerifyPlan:           verifyCtl,
 		GateChanges:          cfg.Review.Changes.Gate,
+		// A settle of 0s asks for reviews at once; the orchestrator's 0 is
+		// its default.
+		ReviewSettle: cmp.Or(cfg.Review.Changes.Settle, orchestrator.NoReviewSettle),
 	})
 	honey.follow(orch)
 

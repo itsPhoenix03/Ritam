@@ -229,8 +229,14 @@ const (
 	// verification on the workspace that has not run, is running, or did
 	// not pass, or a change set's checks, reviews, verification or the
 	// human's approval. Details: gate, status, reason, refs, and the
-	// changeSets held back.
+	// changeSets held back. It also records a change set whose review no
+	// agent of the task is left to give, with no decision sent yet: then
+	// ask is "human", as the human is the one to review it.
 	EvtReviewGateBlocked EventType = "ReviewGateBlocked"
+	// EvtChangeReviewRequested records that the orchestrator asked an
+	// agent to review a change set. Details: changeSet, hash, reviewer,
+	// request (the REVIEW_REQUEST's id).
+	EvtChangeReviewRequested EventType = "ChangeReviewRequested"
 
 	// EvtChangeReviewed records a verdict on a change set bound to the
 	// change it judged: an agent's REVIEW naming it (change=), or the
