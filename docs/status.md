@@ -22,19 +22,19 @@ design. P2 and P3 are not in scope for now.
 
 ## Progress
 
-About 64% of the agreed scope is done by effort. Waves 0 to 2 of the
+About 67% of the agreed scope is done by effort. Waves 0 to 2 of the
 review fixes are done, apart from the steps that need a paid live run
 or a manual check by the owner (below). The design, which is most of
 what remains, has started: S-A1 to S-A4, S-B1 to S-B3, S-B5, S-C1, M0
-to M2, M5b, M5e, R-A1 to R-A3, R-B1 to R-B3, R-C1 to R-C3 and R-D1
-are on `dev`. R-B4, and M3 to M4 with M5c, are being built in their
-own worktrees; "Next work packages" below says what can start.
+to M4, M5b, M5c, M5e, R-A1 to R-A3, R-B1 to R-B4, R-C1 to R-C3 and
+R-D1 are on `dev`. S-C2 and R-D4 are being built in their own
+worktrees; "Next work packages" below says what can start.
 
 Effort is counted with the plans' own sizes, at the middle of each
 range (XS 2 hours, S 1 day, M 3 days, L 7.5 days): the review fixes in
 scope (G, P0 and P1) come to about 114 days, all done, and the
-design's 52 work packages to about 198, of which about 86 are done. Of
-the 36% left, about 21 points can be built now and about 15 wait on a
+design's 52 work packages to about 198, of which about 96 are done. Of
+the 33% left, about 18 points can be built now and about 15 wait on a
 paid probe or an owner decision. Earlier versions of this report added
 about a point per work package and counted 48 of them, which read
 about 7 points high.
@@ -46,7 +46,7 @@ about 7 points high.
 | Wave 2 (P1), lanes A to G | done |
 | Wave 2, lane H (review engine) | done |
 | Wave 2, lane I (TUI) | done; TUI-06 step 2 is P2 and waits on STO-17 |
-| Design, 52 work packages (13 L, 31 M, 8 S; M9 is design only) | S-A1 to S-A4, S-B1 to S-B3, S-B5, S-C1, M0 to M2, M5b, M5e, R-A1 to R-A3, R-B1 to R-B3, R-C1 to R-C3 and R-D1 done; R-B4, M3, M4 and M5c in progress |
+| Design, 52 work packages (13 L, 31 M, 8 S; M9 is design only) | S-A1 to S-A4, S-B1 to S-B3, S-B5, S-C1, M0 to M4, M5b, M5c, M5e, R-A1 to R-A3, R-B1 to R-B4, R-C1 to R-C3 and R-D1 done; S-C2 and R-D4 in progress |
 
 ## Done: one commit per item, on `dev`
 
@@ -140,9 +140,9 @@ mutants, all killed after 1fd92e8 added the tests that were missing.
 Each body ends with `Design WP <id> (design/<doc> §x). I1-I17 checked.`
 and a `Verify:` line. The design is in the `design/design/` folder.
 Storage migrations are numbered by their place in the list: S-A3 took
-5, M0 6, M1 7, M2 8, R-C3 9 and S-C1 10, so the next work package
-that adds one takes 11. M0, M1 and R-C3 were written lower and
-renumbered when merged.
+5, M0 6, M1 7, M2 8, R-C3 9, S-C1 10 and R-B4 11, so the next work
+package that adds one takes 12. M0, M1, R-C3 and R-B4 were written
+lower and renumbered when merged.
 
 | Commit | WP | Title |
 |---|---|---|
@@ -172,17 +172,21 @@ renumbered when merged.
 | 264dceb | R-C3 | Verify each change set and the workspace before a decision |
 | 30895c8 | M5b | Show each agent only what changed on the team board since its last |
 | e0db55d | S-C1 | Add the lane manager: each agent's private copy of the workspace |
+| a1c22a4 | R-B4 | Bind reviews to change sets and hold decisions for their gates |
+| a55a38f | M3 | Record a pure acknowledgement and deliver it to nobody |
+| f8eadc7 | M4 | Hand a recipient a sender's whole reply in one turn |
+| c1d60c2 | M5c | Show an agent's session each knowledge entry only once |
 
 ## Next work packages
 
-In progress, each in its own worktree: R-B4, and M3, M4 and M5c (one
-commit each). By the design's dependencies
-(`design/design/README.md`):
+In progress, each in its own worktree: S-C2 and R-D4. By the design's
+dependencies (`design/design/README.md`):
 
-- Can start now, about 21% of the scope with the work in progress:
-  R-B4 (then R-B5, and R-E1 after R-B4), R-C4, M3, M4, M5c, M5d, M7,
-  R-D4, S-C2 (then S-C3 to S-C5, and R-E2 after S-C3 and R-E1),
-  S-D1, S-D2, S-D3 and S-D5.
+- Can start now, about 18% of the scope with the work in progress:
+  R-B5, R-E1, R-C4, M5d, M7, R-D4, S-C2 (then S-C3 to S-C5, and R-E2
+  after S-C3 and R-E1), S-D1, S-D2, S-D3 and S-D5. R-B5 comes first:
+  until it lands, nobody is asked to review a change on its own (see
+  decision 28).
   S-D2 and S-D3 can only be vetted on this machine; their tests need
   Linux and macOS.
 - Waiting on a paid probe or an owner decision, about 14% of the
@@ -493,6 +497,41 @@ on STO-17's incremental reads; P2 is not in the agreed scope.
     - a project may turn lanes on, drop a shared folder and keep
       lanes longer; turning them off, `mode: git-worktree`, a shared
       folder of its own and a shorter `keep` are held back.
+28. R-B4 chose these for binding reviews and holding decisions:
+    - the gate is on by default (`review.changes.gate: true`), and
+      only the global settings can turn it off;
+    - until R-B5, with `reviewers: auto` (the default) nobody is
+      asked to review: with the default `required: 1`, a
+      `FINAL_DECISION` on a task whose agents changed files waits for
+      a `REVIEW` that names the change set (`change=CS-n`) or for the
+      human's `:approve-change CS-n`; the gate's reason says so;
+    - changes made between turns are reviewed like an agent's;
+      ritam's own writes are only checked;
+    - `:waive` works on critical findings too, but the change set
+      stays rejected;
+    - the authority's own review counts;
+    - a `REVIEW` from an agent that may not review the change, or of a
+      change set that was reverted, superseded or landed, is delivered
+      as advice with a note, and counts for nothing;
+    - a gate that failed hands the decision to the human with a
+      `GATES_FAILED` caveat, as R-C3 does for a failed verification.
+29. M3, M4 and M5c took the design's defaults, all efficiency
+    settings a project may set:
+    - M3: `dropAcks: true` and `ackMaxBytes: 160` (1 to 1000). The
+      detector is stricter than the design's: a message from the
+      human or the orchestrator, one with `change=` or `refs=`, a
+      digit, or a word that turns, reports or asks is never an
+      acknowledgement ("Ok, done." is delivered), nor is an answer
+      that closes any request in the ledger;
+    - M4: `batchBoundary: 2s`, `settle: 0` (off) and `maxSettle: 2s`;
+      the settle window holds the human's messages too, for at most
+      `maxSettle`;
+    - M5c: `knowledgeDedup: true` (a switch the design lacked, so off
+      is today's behaviour), `knowledgeLimit: 6` and
+      `knowledgeBytes: 1500`; a cut entry is marked without a path,
+      since whether agents may read `.ritam/artifacts` is still open;
+      a cut entry is offered again unless it came first, and an entry
+      with room for under 40 bytes of its body is passed over.
 
 ## Live checks the owner runs (paid, `RITAM_LIVE=1`)
 
@@ -773,6 +812,56 @@ repository or a real project.
     starts with `ports.RecapHeading`;
   - for R-B4: the recap prints whatever state a change set's record
     holds, so `in-review` needs no change to it.
+- Reviews bound to change sets (R-B4):
+  - a `FINAL_DECISION` handled before the same turn's usage report
+    arrives (the change set comes in with it) is not held for that
+    change; R-C3 has the same gap. The tests wait for the capture;
+  - an older change set is superseded only when a newer set by the
+    same author touched all of its files, since change sets are
+    per-turn deltas; a partial overlap stays open and is reviewed
+    again;
+  - reviews are sent to the author, not the authority, so an
+    authority told "work outstanding" while the reviewer is mid-turn
+    is never told that turn ended;
+  - where a held decision stands lives only in memory, so after a
+    restart the authority sends it again;
+  - the `in-review` and `approved` states are never set yet, and
+    verification gates only each author's newest change set;
+  - `change=` now accepts leading zeros (`CS-07`), still refusing
+    `CS-0`;
+  - for R-B5: `reviewersToAsk` in `gates.go` is the selection hook,
+    `askForReviews` and `startGateWork` run on a deferral and when a
+    gate moves, and `reviewerBarred` is the one eligibility rule;
+    `review.changes.settle` is still unused;
+  - for R-E1 and R-E2: `decisionGates` skips landed and reverted
+    sets; landing can reuse the per-set reports, set `approved` when
+    the review gate passes, and call `supersede`/`MarkStale` for
+    supersession across lanes.
+- Acknowledgements, batches and knowledge (M3, M4, M5c):
+  - the replay's fixtures hold no acknowledgement, and its memory
+    backend's search matches whole messages, so it finds no
+    knowledge: M3 and M5c change none of its figures. On scratch
+    fixtures, two acknowledgements cost one turn less (6 to 5), and
+    knowledge over five turns fell from 10,055 bytes to 2,609;
+  - M4 left turns unchanged and cut prompt bytes per task a little
+    (implement-review-decide 32,194 to 31,702), since the recipient
+    now sees its sender idle; on a two-question scratch fixture it
+    went from 5 turns to 3;
+  - M4 does not close the gap behind
+    `TestAFollowUpIsNotCompletedWhileARetryIsDue` (an agent shows
+    idle before the run loop reads what it sent); it narrows it a
+    little. Only senders whose adapter reports usage hold anyone;
+  - M5c works out knowledge when a turn is handed over, not when a
+    message is routed, so `attachKnowledge` still runs a query that
+    is no longer used; an entry recorded from a message the turn
+    carries is left out (`messageKnowledgeTitle`); the memory of what
+    was shown is not kept across a restart;
+  - for M5d: `cutKnowledge(t, e, room)` in `knowledge.go` is where
+    the full entry is written and its path added to the mark;
+  - for M6: a compaction must call `ib.forgetKnowledge(agent)` and
+    `forgetBoard` with `tmu` held;
+  - for M7: `knowledgeHits` queries each message's whole text; keep
+    the own-message exclusion, or move it to a source field.
 - Lanes (S-C1):
   - nothing calls the lane manager yet and `lanes.enabled` is
     `false`; S-C2 builds it and runs its GC;
