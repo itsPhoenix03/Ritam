@@ -96,7 +96,7 @@ func (tm *Team) declaresSandbox(provider string) bool {
 	}
 	ac := templateFor(tm.cfg, provider)
 	ac.AllowWrites = true
-	ad, _, err := buildAdapter(canaryAgent, ac, domain.RoleImplementer, false, nil, nil, nil, nil, nil, tm.log)
+	ad, _, err := buildAdapter(canaryAgent, ac, domain.RoleImplementer, false, nil, nil, nil, nil, nil, nil, tm.log)
 	return err == nil && runsInSandbox(ad)
 }
 
@@ -235,7 +235,7 @@ func (tm *Team) canaryCLI(ctx context.Context, provider, model string) (bool, st
 	}
 	// With ritam's hook, as a builder has it, so the check's tool calls are
 	// seen and held to its own command (see the turn below).
-	ad, kind, err := buildAdapter(canaryAgent, ac, domain.RoleImplementer, false, nil, nil, nil, tm.hooks, nil, tm.log)
+	ad, kind, err := buildAdapter(canaryAgent, ac, domain.RoleImplementer, false, nil, nil, nil, tm.hooks, nil, nil, tm.log)
 	if err != nil {
 		return false, "", err
 	}

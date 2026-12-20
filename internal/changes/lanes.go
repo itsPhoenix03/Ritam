@@ -108,6 +108,11 @@ type LaneOptions struct {
 	FreeSpace func(dir string) (uint64, error)
 	// Publish is told of each lane made and removed. Nil tells no one.
 	Publish func(domain.Event)
+	// Retiring is told of each lane about to be deleted, once its record
+	// is marked removed and before its folder goes: whatever still
+	// watches the lane's files lets go of them first, so nothing writes
+	// them back into a folder being deleted. Nil tells no one.
+	Retiring func(*domain.Lane)
 	// Log records what is refused or left behind.
 	Log *logging.Logger
 	// Now is the clock GC measures lanes.keep with; nil is time.Now.
@@ -135,6 +140,9 @@ type LaneManager struct {
 	// lane's snapshot reuses its hashes for the files unchanged since; it
 	// is never read from disk, where an agent could have written it.
 	last *Manifest
+	// warned are the tasks not known whose lanes GC said it keeps, so it
+	// says so once for each.
+	warned map[domain.TaskID]bool
 }
 
 type laneKey struct {
@@ -159,7 +167,7 @@ func NewLaneManager(o LaneOptions) *LaneManager {
 	if err != nil {
 		root = filepath.Clean(o.Root)
 	}
-	return &LaneManager{o: o, root: root, busy: map[laneKey]bool{}}
+	return &LaneManager{o: o, root: root, busy: map[laneKey]bool{}, warned: map[domain.TaskID]bool{}}
 }
 
 // checkLaneNames refuses a task or agent name that is not one plain file
@@ -556,16 +564,7 @@ func (m *LaneManager) snapshot(ctx context.Context) (*Manifest, []laneFolder, er
 	if m.o.Agents != nil {
 		o.Exclude = append(slices.Clip(o.Exclude), BuildExcludes(m.o.Agents())...)
 	}
-	dirs := o.ExcludeDirs
-	if dirs == nil {
-		dirs = DefaultExcludeDirs
-	}
-	o.ExcludeDirs = slices.Clip(dirs)
-	for _, d := range []string{brand.HiddenDir(), ".git"} {
-		if !slices.Contains(o.ExcludeDirs, d) {
-			o.ExcludeDirs = append(o.ExcludeDirs, d)
-		}
-	}
+	o.ExcludeDirs = laneExcludeDirs(o.ExcludeDirs)
 	m.mu.Lock()
 	o.Prev = m.last
 	m.mu.Unlock()
@@ -581,6 +580,23 @@ func (m *LaneManager) snapshot(ctx context.Context) (*Manifest, []laneFolder, er
 		return nil, nil, err
 	}
 	return snap, folders, nil
+}
+
+// laneExcludeDirs are the folders a snapshot of the workspace for a lane,
+// or of a lane, leaves out: those dirs names (nil for DefaultExcludeDirs),
+// and always ritam's own folder and .git, whatever the settings say. A
+// lane's .ritam holds what its agent is given to read, never its change.
+func laneExcludeDirs(dirs []string) []string {
+	if dirs == nil {
+		dirs = DefaultExcludeDirs
+	}
+	out := slices.Clip(dirs)
+	for _, d := range []string{brand.HiddenDir(), ".git"} {
+		if !slices.Contains(out, d) {
+			out = append(out, d)
+		}
+	}
+	return out
 }
 
 func (m *LaneManager) maxFileBytes() int64 {
@@ -1007,6 +1023,9 @@ func (m *LaneManager) remove(ctx context.Context, task domain.TaskID, agent doma
 	if err != nil {
 		return fmt.Errorf("changes: lane %s/%s: %w", task, agent, err)
 	}
+	if l != nil && m.o.Retiring != nil {
+		m.o.Retiring(l.Clone())
+	}
 	var leftover error
 	if lanes != nil {
 		defer lanes.Close()
@@ -1140,10 +1159,19 @@ func (m *LaneManager) GC(ctx context.Context) (int, error) {
 }
 
 // taskOver reports whether task ended at least lanes.keep ago. A task not
-// known is not over: what is not known is kept.
+// known is not over: what is not known is kept, and the log says so once,
+// naming the folder, for the human to delete when it is not needed.
 func (m *LaneManager) taskOver(ctx context.Context, id domain.TaskID) (bool, error) {
 	t, err := m.o.Store.Tasks.Get(ctx, id)
 	if errors.Is(err, ports.ErrNotFound) {
+		m.mu.Lock()
+		first := !m.warned[id]
+		m.warned[id] = true
+		m.mu.Unlock()
+		if first {
+			m.o.Log.Warn("lanes of a task this project does not know are kept; delete their folder when "+
+				"nothing in it is needed", "taskId", string(id), "folder", filepath.Join(m.lanesPath(), string(id)))
+		}
 		return false, nil
 	}
 	if err != nil {

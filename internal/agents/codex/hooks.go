@@ -40,14 +40,18 @@ func (a *CodexAdapter) UseHooks(h ports.HookMonitor) { a.hooks = h }
 // sandbox. The agent's turn then runs with ritam's hook skipped, and the
 // turn's check reports that no call went through it. The guard also takes
 // away a .codex/hooks.json an agent writes, after its turn.
-func (a *CodexAdapter) hookArgs() []string {
+func (a *CodexAdapter) hookArgs() []string { return a.hookArgsIn(a.cfg.WorkingDir) }
+
+// hookArgsIn is hookArgs for a turn that runs in dir: the agent's lane
+// holds a copy of the workspace's .codex folder, looked at too.
+func (a *CodexAdapter) hookArgsIn(dir string) []string {
 	if a.hooks == nil {
 		return nil
 	}
 	cmd := a.hooks.HookCommand(domain.AgentKindCodex)
 	args := []string{"-c", fmt.Sprintf(`hooks.PreToolUse=[{matcher="*",hooks=[{type="command",command=%s,timeout=%d}]}]`,
 		tomlString(hookCommandLine(cmd, runtime.GOOS)), cmd.TimeoutSeconds)}
-	if p := projectHooks(a.cfg.WorkingDir, a.cfg.WorkspaceRoot); p != "" {
+	if p := projectHooks(dir, a.cfg.WorkingDir, a.cfg.WorkspaceRoot); p != "" {
 		a.log.ForAgent(a.id).Warn("ritam's hook will not run for this Codex turn: the workspace defines hooks of "+
 			"its own, which running hooks without Codex's trust review would run too", "file", p)
 		return args

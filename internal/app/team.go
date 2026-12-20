@@ -85,7 +85,10 @@ type Team struct {
 	// hooks is ritam's tool hook for recruits' CLIs; nil with mock agents.
 	hooks ports.HookMonitor
 	// changes records what recruits' turns change; nil records nothing.
-	changes   ports.ChangeMonitor
+	changes ports.ChangeMonitor
+	// lanes gives recruits that write their lanes; nil runs them in the
+	// workspace.
+	lanes     ports.LaneProvider
 	log       *logging.Logger
 	catalogs  []ports.ModelCatalog
 	recruited map[domain.AgentID]recruitRecord
@@ -708,7 +711,7 @@ func (tm *Team) register(r recruitRecord) (domain.Agent, error) {
 		return domain.Agent{}, err
 	}
 	role := parseRole(r.Role)
-	_, kind, err := buildAdapter(id, ac, role, tm.cfg.TUI.UseMockAgents, tm.sessions, tm.access, tm.guard, tm.hooks, tm.changes, tm.log)
+	_, kind, err := buildAdapter(id, ac, role, tm.cfg.TUI.UseMockAgents, tm.sessions, tm.access, tm.guard, tm.hooks, tm.changes, tm.lanes, tm.log)
 	if err != nil {
 		return domain.Agent{}, err
 	}
@@ -718,7 +721,7 @@ func (tm *Team) register(r recruitRecord) (domain.Agent, error) {
 	}
 	a := domain.Agent{ID: id, DisplayName: strings.ToUpper(r.Name), Kind: kind, Role: role, Model: r.Model,
 		Enabled: true, State: domain.AgentStateStopped}
-	if err := tm.reg.RegisterFactory(a, agentFactory(id, ac, role, tm.cfg.TUI.UseMockAgents, tm.sessions, tm.access, tm.guard, tm.hooks, tm.changes, tm.log)); err != nil {
+	if err := tm.reg.RegisterFactory(a, agentFactory(id, ac, role, tm.cfg.TUI.UseMockAgents, tm.sessions, tm.access, tm.guard, tm.hooks, tm.changes, tm.lanes, tm.log)); err != nil {
 		return domain.Agent{}, err
 	}
 	tm.syncBuilders()

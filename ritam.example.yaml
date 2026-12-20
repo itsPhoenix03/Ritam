@@ -410,13 +410,15 @@ changes:
 
 # Lanes: each agent that may write gets a private copy of the workspace for
 # each task, at .ritam/lanes/<task>/<agent>, and what it changes there
-# reaches the workspace only when it lands. They are being built: ritam can
-# make, record and remove lanes, but no agent works in one yet. A lane
-# holds every file change capture sees, never linked to the workspace's
-# own; .ritam, .git and the folders and files change capture leaves out are
-# not copied. A lane is refused when the disk has less than twice the
-# lane's size free. A project's settings may ask for more isolation, never
-# less.
+# reaches the workspace only when it lands, which is not built yet. On,
+# each agent that may write on a task works in its lane from its first
+# writing turn: its CLI runs there, git finds no repository there, and its
+# change sets hold all it changed there. Reviewers and observers keep the
+# workspace. A lane holds every file change capture sees, never linked to
+# the workspace's own; .ritam, .git and the folders and files change
+# capture leaves out are not copied. A lane is refused when the disk has
+# less than twice the lane's size free. Lanes need changes.enabled. A
+# project's settings may ask for more isolation, never less.
 lanes:
   # Off, every agent works in the workspace itself. A project may turn this
   # on, not off.
@@ -433,7 +435,8 @@ lanes:
   # a folder listed here, not add one.
   share: []
   # How long the lanes of a task that ended are kept, for you to look at,
-  # before they are removed. A project may lengthen this, not shorten it.
+  # before they are removed, when ritam starts or a task ends. A project
+  # may lengthen this, not shorten it.
   keep: 72h
 
 # Ritam's own sandbox for the commands agents run. It is being built: the

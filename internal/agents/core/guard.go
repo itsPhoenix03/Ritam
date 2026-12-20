@@ -537,6 +537,50 @@ func (g *FileGuard) takeChanges(starting domain.AgentID) []Change {
 	return changes
 }
 
+// Guard guards more paths, as they are now: the protected files of a lane
+// made after the guard was, under a root it has already.
+func (g *FileGuard) Guard(paths ...string) {
+	if g == nil {
+		return
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for _, p := range paths {
+		if p != "" {
+			g.guard(filepath.Clean(p))
+		}
+	}
+}
+
+// Forget stops guarding dir and everything under it: the files, the watched
+// folders and the folders on the way to them. A lane is forgotten before it
+// is deleted, so that no check writes its files back into a folder going
+// away, nor reports it gone.
+func (g *FileGuard) Forget(dir string) {
+	if g == nil || dir == "" {
+		return
+	}
+	dir = filepath.Clean(dir)
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for p := range g.known {
+		if inside(dir, p) {
+			delete(g.known, p)
+			delete(g.base, p)
+			delete(g.shared, p)
+		}
+	}
+	maps.DeleteFunc(g.folders, func(c string, _ folderState) bool { return inside(dir, c) })
+	maps.DeleteFunc(g.setAside, func(a string, _ bool) bool { return inside(dir, a) })
+	g.dirs = slices.DeleteFunc(g.dirs, func(d string) bool {
+		if inside(dir, d) {
+			delete(g.base, d)
+			return true
+		}
+		return false
+	})
+}
+
 // WatchDirs guards every file in dirs, and every file that appears in them
 // later. A folder that does not exist yet is watched for when it does.
 func (g *FileGuard) WatchDirs(dirs ...string) {

@@ -69,7 +69,12 @@ type MonitorOptions struct {
 	// at a file someone else changed, or on an error, part-way through.
 	OnReverted func(*domain.ChangeSet, ports.RevertReport)
 	OnConflict func(cs *domain.ChangeSet, journal string, err error)
-	Log        *logging.Logger
+	// Baseline returns the baseline of agent's lane on task
+	// (LaneManager.Baseline), with Root the lane's folder: what a turn run
+	// in the lane (ports.TurnScope.Lane) is compared with. Its contents
+	// must be in the same blob store. Nil refuses every such turn.
+	Baseline func(task domain.TaskID, agent domain.AgentID) (*Manifest, error)
+	Log      *logging.Logger
 }
 
 // DefaultMaxDiffLines is the default of MonitorOptions.MaxDiffLines.
@@ -119,6 +124,9 @@ type Monitor struct {
 	// note goes on the next external change set: why changes a turn made
 	// are found among them.
 	note string
+	// laneTurns counts the turns in progress in lanes, which open holds
+	// no record of: restored is kept while any runs.
+	laneTurns int
 	// blobs is the store, once open; opened says the monitor opened it, and
 	// closes it.
 	blobs  *BlobStore
@@ -170,6 +178,29 @@ func (m *Monitor) blobStore() (*BlobStore, error) {
 	return b, nil
 }
 
+// BlobStore is the store the snapshots keep contents in, opened the first
+// time it is needed. A lane's baseline keeps its contents there too, for
+// the lane's change sets to be read from.
+func (m *Monitor) BlobStore() (*BlobStore, error) { return m.blobStore() }
+
+// Latest is the newest snapshot of the workspace the monitor took itself
+// (LaneOptions.Latest); nil when it has none. One read back from the state
+// folder is never offered: an agent can write it.
+func (m *Monitor) Latest() *Manifest {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.fromDisk {
+		return nil
+	}
+	return m.last
+}
+
+// UseBaselines sets MonitorOptions.Baseline, for a monitor made before the
+// lane manager is. Call it before the first turn.
+func (m *Monitor) UseBaselines(f func(domain.TaskID, domain.AgentID) (*Manifest, error)) {
+	m.o.Baseline = f
+}
+
 // Close closes the blob store if the monitor opened it.
 func (m *Monitor) Close() error {
 	if m == nil {
@@ -198,6 +229,11 @@ func (noTurn) End(context.Context) (*domain.ChangeSet, error) { return nil, nil 
 func (m *Monitor) BeginTurn(ctx context.Context, scope ports.TurnScope) (ports.ChangeTurn, error) {
 	if m == nil || !m.o.Enabled || !scope.Writes {
 		return noTurn{}, nil
+	}
+	if scope.Lane != "" {
+		// A lane is its agent's alone: its turn waits for no other writer,
+		// and the workspace's snapshot is neither taken nor moved on.
+		return m.beginLane(ctx, scope)
 	}
 	select {
 	case m.lock <- struct{}{}:
@@ -345,7 +381,7 @@ func (t *changeTurn) end(ctx context.Context) (*domain.ChangeSet, error) {
 		m.leftBehind(t.scope)
 		return nil, err
 	}
-	files := m.dropRestored(Compare(t.before, after), t.began)
+	files := m.dropRestored(Compare(t.before, after), t.began, m.o.Root)
 	var cs *domain.ChangeSet
 	if len(files) > 0 {
 		cs = m.newChangeSet(t.scope.Task, t.scope.TurnID, t.scope.Agent, files, "", t.before)
@@ -382,7 +418,7 @@ func (m *Monitor) leftBehind(scope ports.TurnScope) {
 func (m *Monitor) finish(token uint64) {
 	m.mu.Lock()
 	delete(m.open, token)
-	if len(m.open) == 0 {
+	if len(m.open) == 0 && m.laneTurns == 0 {
 		clear(m.restored)
 	}
 	if err := m.saveOpenLocked(); err != nil {
@@ -433,16 +469,18 @@ func foldCase(rel string) string {
 	return rel
 }
 
-// dropRestored leaves out of files those the guard put back since the turn
-// began whose content now is what the guard wrote: a guarded file that
-// differed when the turn began is put back to ritam's version, and that is
-// no change of the agent's.
-func (m *Monitor) dropRestored(files []domain.FileChange, since time.Time) []domain.FileChange {
+// dropRestored leaves out of files, relative to root (the workspace, or a
+// lane in it), those the guard put back since the turn began whose content
+// now is what the guard wrote: a guarded file that differed when the turn
+// began is put back to ritam's version, and that is no change of the
+// agent's.
+func (m *Monitor) dropRestored(files []domain.FileChange, since time.Time, root string) []domain.FileChange {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	out := files[:0]
 	for _, f := range files {
-		if r, ok := m.restored[foldCase(f.Path)]; ok && !r.at.Before(since) && r.hash == f.NewHash {
+		key, ok := m.pathKey(filepath.Join(root, filepath.FromSlash(f.Path)))
+		if r, found := m.restored[key]; ok && found && !r.at.Before(since) && r.hash == f.NewHash {
 			continue
 		}
 		out = append(out, f)

@@ -69,6 +69,8 @@ func runFakeCLI(mode string) {
 		os.Exit(3)
 	case "session":
 		runFakeSessionCLI()
+	case "lanewrite":
+		runFakeLaneWriteCLI()
 	case "hooked", "hookskips":
 		runFakeHookedCLI(mode == "hookskips")
 		_, _ = os.Stdout.WriteString(fakeReply)

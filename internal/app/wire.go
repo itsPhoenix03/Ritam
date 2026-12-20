@@ -190,9 +190,12 @@ func Build(cfg *config.Config, log *logging.Logger) (*System, error) {
 
 	// What each turn of an agent that may write changes in the workspace.
 	capture := newChangeCapture(cfg, ws, store, teamOf(registry), log)
+	// With lanes.enabled, where each agent that writes works on a task.
+	lanes := newLaneControl(cfg, ws, capture, store, teamOf(registry), guard, log)
 	if capture != nil {
 		release := closeStore
 		closeStore = func() error {
+			lanes.close()
 			capture.close()
 			return release()
 		}
@@ -240,11 +243,13 @@ func Build(cfg *config.Config, log *logging.Logger) (*System, error) {
 
 		// Built once here to validate the config and learn its kind; each
 		// task the agent works on then gets a fresh adapter from the factory.
-		_, kind, err := buildAdapter(id, ac, role, cfg.TUI.UseMockAgents, sessions, acc, guard, hooks, capture.changeMonitor(), log)
+		_, kind, err := buildAdapter(id, ac, role, cfg.TUI.UseMockAgents, sessions, acc, guard, hooks, capture.changeMonitor(),
+			lanes.provider(), log)
 		if err != nil {
 			return nil, err
 		}
-		factory := agentFactory(id, ac, role, cfg.TUI.UseMockAgents, sessions, acc, guard, hooks, capture.changeMonitor(), log)
+		factory := agentFactory(id, ac, role, cfg.TUI.UseMockAgents, sessions, acc, guard, hooks, capture.changeMonitor(),
+			lanes.provider(), log)
 		acc.SetWrites(id, ac.AllowWrites && kind != domain.AgentKindMock)
 		// A reviewer or an observer is read-only whatever it may write.
 		acc.SetRole(id, role)
@@ -375,6 +380,7 @@ func Build(cfg *config.Config, log *logging.Logger) (*System, error) {
 	team := &Team{
 		path: teamFile(cfg), reg: registry, cfg: cfg, ws: ws, sessions: sessions, access: acc, guard: guard, hooks: hooks,
 		changes:  capture.changeMonitor(),
+		lanes:    lanes.provider(),
 		log:      log,
 		catalogs: catalogsFor(cfg),
 		publish:  func(e domain.Event) { orch.Events.Publish(context.Background(), e) },
@@ -412,6 +418,17 @@ func Build(cfg *config.Config, log *logging.Logger) (*System, error) {
 		}
 		capture.publish = access.publish
 	}
+	if lanes != nil {
+		lanes.publish = access.publish
+		// A task that ends may leave lanes past keeping: its own, with
+		// lanes.keep 0, and those of tasks that ended before.
+		orch.Events.Subscribe(func(e domain.Event) {
+			switch e.Type {
+			case domain.EvtTaskCompleted, domain.EvtTaskFailed, domain.EvtTaskCancelled:
+				lanes.gcLater()
+			}
+		})
+	}
 	guard.OnChangedBetweenTurns = betweenTurnsReport(orch, log)
 	guard.OnWarning = func(msg string, err error) { log.Warn(msg, "error", err) }
 	access.openTasks = func(ctx context.Context) []domain.TaskID {
@@ -439,6 +456,8 @@ func Build(cfg *config.Config, log *logging.Logger) (*System, error) {
 		log.Info("paused tasks interrupted by the last exit", "tasks", fmt.Sprint(recovered))
 	}
 	capture.recover(context.Background(), log)
+	// Lanes kept past lanes.keep while ritam was not running go now.
+	lanes.gc(context.Background())
 
 	sys := &System{
 		Recovered:  recovered,
@@ -964,9 +983,9 @@ func (s *System) Attend() {
 }
 
 // agentFactory makes a fresh adapter for agent id, one per task it works on.
-func agentFactory(id domain.AgentID, ac config.AgentConfig, role domain.AgentRole, forceMock bool, sessions *core.SessionRegistry, acc *core.Access, guard *core.FileGuard, hooks ports.HookMonitor, changes ports.ChangeMonitor, log *logging.Logger) core.AdapterFactory {
+func agentFactory(id domain.AgentID, ac config.AgentConfig, role domain.AgentRole, forceMock bool, sessions *core.SessionRegistry, acc *core.Access, guard *core.FileGuard, hooks ports.HookMonitor, changes ports.ChangeMonitor, lanes ports.LaneProvider, log *logging.Logger) core.AdapterFactory {
 	return func() (ports.AgentAdapter, error) {
-		ad, _, err := buildAdapter(id, ac, role, forceMock, sessions, acc, guard, hooks, changes, log)
+		ad, _, err := buildAdapter(id, ac, role, forceMock, sessions, acc, guard, hooks, changes, lanes, log)
 		return ad, err
 	}
 }
@@ -976,7 +995,7 @@ func agentFactory(id domain.AgentID, ac config.AgentConfig, role domain.AgentRol
 // exercised end to end without any provider access. hooks may be nil: the
 // agent's tool calls then go through no hook of ritam's. changes may be nil
 // too: what the agent's turns change is then not recorded.
-func buildAdapter(id domain.AgentID, ac config.AgentConfig, role domain.AgentRole, forceMock bool, sessions *core.SessionRegistry, acc *core.Access, guard *core.FileGuard, hooks ports.HookMonitor, changes ports.ChangeMonitor, log *logging.Logger) (ports.AgentAdapter, domain.AgentKind, error) {
+func buildAdapter(id domain.AgentID, ac config.AgentConfig, role domain.AgentRole, forceMock bool, sessions *core.SessionRegistry, acc *core.Access, guard *core.FileGuard, hooks ports.HookMonitor, changes ports.ChangeMonitor, lanes ports.LaneProvider, log *logging.Logger) (ports.AgentAdapter, domain.AgentKind, error) {
 	// Every adapter is built here (ritam.yaml's agents, recruits, the
 	// sandbox check), and the model goes on the CLI's command line. Mock
 	// agents are checked too, so a name that a real start would refuse is
@@ -1014,6 +1033,7 @@ func buildAdapter(id domain.AgentID, ac config.AgentConfig, role domain.AgentRol
 		a.UseGuard(guard)
 		a.UseHooks(hooks)
 		a.UseChanges(changes)
+		a.UseLanes(lanes)
 		return a, domain.AgentKindClaudeCode, nil
 	case "codex":
 		a := codex.New(id, ac, log)
@@ -1022,6 +1042,7 @@ func buildAdapter(id domain.AgentID, ac config.AgentConfig, role domain.AgentRol
 		a.UseGuard(guard)
 		a.UseHooks(hooks)
 		a.UseChanges(changes)
+		a.UseLanes(lanes)
 		return a, domain.AgentKindCodex, nil
 	default:
 		return nil, "", fmt.Errorf("agent %s: unknown type %q", id, ac.Type)

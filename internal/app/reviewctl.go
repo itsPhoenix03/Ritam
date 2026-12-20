@@ -170,6 +170,9 @@ func newPolicy(cfg *config.Config, ws config.Workspace, ctl *reviewControl, aske
 		Settings: ctl.settings,
 		Env: func(s ports.TurnScope) facts.Env {
 			e := base
+			if s.Lane != "" && ws.Root != "" {
+				return laneReviewEnv(cfg, e, ws.Root, s)
+			}
 			if s.BuildDir != "" && ws.Root != "" {
 				e.Build = filepath.Join(ws.Root, filepath.FromSlash(s.BuildDir))
 			}
@@ -246,6 +249,30 @@ func reviewEnv(cfg *config.Config, ws config.Workspace) facts.Env {
 	// workspace and checked line by line.
 	if s := cfg.Review.Scripts; s.Follow {
 		e.Scripts = review.ScriptFiles(ws.Root, s.Depth)
+	}
+	return e
+}
+
+// laneReviewEnv is e, the workspace's, for a turn run in the agent's lane
+// (s.Lane): the lane is the workspace the turn may write, the workspace
+// itself stays Outer, the protected paths are mapped into the lane as the
+// adapters map them (core.LaneProtected), and the build folder and the
+// scripts followed are the lane's. The lane's .git is protected too: a
+// lane has none, and one an agent made there could be a link to the
+// workspace's repository, which git, told to use it, would follow.
+func laneReviewEnv(cfg *config.Config, e facts.Env, ws string, s ports.TurnScope) facts.Env {
+	e.Outer, e.Workspace = ws, s.Lane
+	protected := e.Protected
+	if protected == nil {
+		protected = facts.DefaultProtected
+	}
+	e.Protected = append(core.LaneProtected(ws, s.Lane, protected), ".git")
+	e.Build = ""
+	if s.BuildDir != "" {
+		e.Build = filepath.Join(s.Lane, filepath.FromSlash(s.BuildDir))
+	}
+	if sc := cfg.Review.Scripts; sc.Follow {
+		e.Scripts = review.ScriptFiles(s.Lane, sc.Depth)
 	}
 	return e
 }

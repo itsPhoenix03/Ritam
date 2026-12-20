@@ -19,6 +19,12 @@ type Env struct {
 	// does, whatever machine the parser runs on, so tests can check any.
 	OS        string
 	Workspace string
+	// Outer is the workspace itself when Workspace is an agent's lane in
+	// it, a copy the agent works in; "" otherwise. Ritam's own files there
+	// stay ritam's, its protected files protected, and the rules' globs
+	// that name the workspace name it too, but only outside the lane: the
+	// lane lies inside the workspace's .ritam folder.
+	Outer string
 	// Build is the agent's build folder, "" when it builds nowhere.
 	Build     string
 	Home      string
@@ -342,7 +348,7 @@ func (e Env) realPath(known, full, cwd string) string {
 // reaches would then pass for that root's.
 func (e Env) rooted(real string) string {
 	best, depth := "", -1
-	for i, root := range append([]string{e.Workspace, e.Home, e.RitamHome}, e.Temp...) {
+	for i, root := range append([]string{e.Workspace, e.Outer, e.Home, e.RitamHome}, e.Temp...) {
 		if root == "" || i > 0 && e.within(e.Workspace, root) {
 			continue
 		}
@@ -573,7 +579,18 @@ func (e Env) ritam(p string) bool {
 			return true
 		}
 	}
+	if out := slash(e.Outer); out != "" && !e.within(e.Workspace, p) {
+		if e.within(out+"/.ritam", p) || e.samePath(out+"/ritam.yaml", p) {
+			return true
+		}
+	}
 	return e.RitamHome != "" && e.within(e.RitamHome, p)
+}
+
+// outside reports whether p, a path in the workspace a lane is in, is
+// outside the lane: there the workspace's own names apply (Outer).
+func (e Env) outside(p string) bool {
+	return e.Outer != "" && !e.within(e.Workspace, p)
 }
 
 func (e Env) protected(p string) bool {
@@ -582,6 +599,9 @@ func (e Env) protected(p string) bool {
 		list = DefaultProtected
 	}
 	ws := slash(e.Workspace)
+	if e.outside(p) {
+		ws = slash(e.Outer)
+	}
 	for _, pat := range list {
 		pat = slash(pat)
 		if !e.isAbs(pat) {
@@ -628,11 +648,22 @@ func worse(a, b Zone) Zone {
 // %APPDATA%-style variables. A pattern starting with "**/" matches at any
 // depth. A placeholder with no value never matches.
 func (e Env) MatchGlob(pattern, p string) bool {
-	pat, ok := e.expandPattern(pattern)
+	pat, ok := e.expandFor(pattern, p)
 	if !ok {
 		return false
 	}
 	return e.globMatch(pat, p)
+}
+
+// expandFor expands pattern for the path p: "{workspace}" is the lane for
+// a path in it, and the workspace itself for one outside it (Outer).
+func (e Env) expandFor(pattern, p string) (string, bool) {
+	if e.outside(p) {
+		o := e
+		o.Workspace = e.Outer
+		return o.expandPattern(pattern)
+	}
+	return e.expandPattern(pattern)
 }
 
 var pctVarRe = regexp.MustCompile(`%([A-Za-z_]+)%`)
@@ -715,6 +746,11 @@ func matchSegs(ps, xs []string) bool {
 // number of folders. Unsure, it answers yes: a rule that names files must
 // not miss one a pattern reaches.
 func (e Env) OverlapGlob(rulePattern, pathPattern string) bool {
+	if e.outside(pathPattern) {
+		o := e
+		o.Workspace = e.Outer
+		e = o
+	}
 	rule, p, ok := e.globNames(rulePattern, pathPattern)
 	return ok && namesMeet(rule, p, false)
 }

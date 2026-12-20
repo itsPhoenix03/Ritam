@@ -117,7 +117,7 @@ func TestAMockPlaysItsRole(t *testing.T) {
 		{domain.RoleReviewer, "x", domain.Message{TaskID: "TASK-001", FromAgent: domain.HumanAgentID, ToAgent: "x",
 			Type: domain.MsgTaskAssignment}, domain.MsgDelegate},
 	} {
-		a, kind, err := buildAdapter("x", config.AgentConfig{Type: "mock"}, tc.role, true, nil, nil, nil, nil, nil,
+		a, kind, err := buildAdapter("x", config.AgentConfig{Type: "mock"}, tc.role, true, nil, nil, nil, nil, nil, nil,
 			logging.NewDiscard())
 		if err != nil || kind != domain.AgentKindMock {
 			t.Fatalf("%s: %v (%s)", tc.role, err, kind)

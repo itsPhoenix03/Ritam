@@ -86,6 +86,9 @@ type CodexAdapter struct {
 	// changes records what each turn changes in the workspace; nil records
 	// nothing.
 	changes ports.ChangeMonitor
+	// lanes gives the agent its lane on a task when lanes are on; nil runs
+	// every turn in the workspace.
+	lanes ports.LaneProvider
 }
 
 // New builds an adapter for id using cfg. When cfg.Executable is empty, the
@@ -139,6 +142,10 @@ func (a *CodexAdapter) UseGuard(g *core.FileGuard) { a.runner.Guard = g }
 // UseChanges has what every turn changes in the workspace recorded as a
 // change set (see ports.ChangeMonitor).
 func (a *CodexAdapter) UseChanges(c ports.ChangeMonitor) { a.changes = c }
+
+// UseLanes has the agent work in its lane on each task it may write on
+// (see ports.LaneProvider).
+func (a *CodexAdapter) UseLanes(l ports.LaneProvider) { a.lanes = l }
 
 // UseSessions points the adapter at the shared, persistent session registry.
 func (a *CodexAdapter) UseSessions(r *core.SessionRegistry) {
@@ -275,12 +282,21 @@ func (a *CodexAdapter) invoke(ctx context.Context, t *domain.Task, m domain.Mess
 	}
 	a.activity.Emit(ports.ActivityStatus, core.WorkingOn(m))
 
+	// Where the turn runs comes first: in the agent's lane on the task when
+	// lanes are on, and a turn that cannot have its lane does not run.
+	place, f := core.PlaceTurn(ctx, a.lanes, t, a.id, a.cfg)
+	if f != nil {
+		a.fail(f)
+		return
+	}
+
 	// What the turn changes in the workspace is recorded: the change turn
 	// opens before the CLI runs, and a turn that cannot be recorded does not
 	// run. It spans the thread-missing rerun below too, so one delivery is
 	// one change set.
-	ct, f := core.BeginChanges(ctx, a.changes,
-		core.ChangeScope(t, a.id, domain.AgentKindCodex, m, a.writes(t)))
+	scope := core.ChangeScope(t, a.id, domain.AgentKindCodex, m, a.writes(t))
+	scope.Lane = place.Lane
+	ct, f := core.BeginChanges(ctx, a.changes, scope)
 	if f != nil {
 		if f.Kind == domain.FailureCancelled {
 			a.activity.Emit(ports.ActivityStatus, "cancelled")
@@ -294,16 +310,26 @@ func (a *CodexAdapter) invoke(ctx context.Context, t *domain.Task, m domain.Mess
 	sess, resuming := a.sessions.Get(key)
 	resuming = resuming && sess.Kind == domain.AgentKindCodex && sess.ID != ""
 	// `exec resume` runs where the thread was made, so a thread recorded
-	// outside the workspace is not resumed: a new one starts here instead.
-	outside := resuming && !sess.ResumableIn(core.WorkspaceRoot(a.cfg))
-	if outside {
+	// outside the workspace, or in another folder than this turn's (the
+	// workspace before the agent's lane), is not resumed: a new one starts
+	// here instead.
+	root := core.WorkspaceRoot(a.cfg)
+	outside := resuming && !sess.FitsPlace(root, place)
+	switch {
+	case outside && sess.ResumableIn(root):
+		a.log.ForAgent(a.id).Info("codex thread was made in another folder than this turn's; starting a new one",
+			"thread", sess.ID, "workingDir", sess.WorkingDir, "turnDir", place.Dir)
+		a.activity.Emit(ports.ActivityStatus, "previous session is in another folder; re-briefing in a new one")
+	case outside:
 		a.log.ForAgent(a.id).Warn("codex thread was made outside the workspace; starting a new one",
 			"thread", sess.ID, "workingDir", sess.WorkingDir)
 		a.activity.Emit(ports.ActivityStatus, "previous session is outside the workspace; re-briefing in a new one")
+	}
+	if outside {
 		resuming = false
 	}
 
-	res, reply, readErr, runErr, thread, rep, prompt := a.runTurn(ctx, t, m, sess, resuming)
+	res, reply, readErr, runErr, thread, rep, prompt := a.runTurn(ctx, t, m, sess, resuming, place)
 	failure := turnFailure(res, runErr, rep)
 
 	if resuming && failure != nil && failure.Kind == domain.FailureSessionMissing {
@@ -312,17 +338,16 @@ func (a *CodexAdapter) invoke(ctx context.Context, t *domain.Task, m domain.Mess
 		a.log.ForAgent(a.id).Warn("codex thread not found; starting a new one", "thread", sess.ID)
 		a.activity.Emit(ports.ActivityStatus, "previous session lost; re-briefing in a new one")
 		resuming = false
-		res, reply, readErr, runErr, thread, rep, prompt = a.runTurn(ctx, t, m, sess, false)
+		res, reply, readErr, runErr, thread, rep, prompt = a.runTurn(ctx, t, m, sess, false, place)
 		failure = turnFailure(res, runErr, rep)
 		if thread != "" {
 			sess.Replace(thread, core.SessionRebuilt)
 		}
 	} else if outside && thread != "" {
 		sess.Replace(thread, core.SessionRebuilt)
-		sess.WorkingDir = core.ResolveWorkingDir(a.cfg.WorkingDir)
+		sess.WorkingDir = place.Dir
 	} else if !resuming && !outside && thread != "" {
-		sess = core.NewSession(key, domain.AgentKindCodex, thread,
-			core.ResolveWorkingDir(a.cfg.WorkingDir), a.cfg.Model)
+		sess = core.NewSession(key, domain.AgentKindCodex, thread, place.Dir, a.cfg.Model)
 	}
 
 	// The runner has waited for the CLI's processes and the file guard has
@@ -431,7 +456,7 @@ func readReply(agent domain.AgentID, reply string) ([]domain.Message, *domain.Ag
 // limit on a command line's length, and for a batch file that is not an npm
 // shim, proc refuses an argument holding a line break, a quote or a %, which
 // cmd.exe would act on.
-func (a *CodexAdapter) runTurn(ctx context.Context, t *domain.Task, m domain.Message, sess core.Session, resuming bool) (res *core.OneShotResult, reply string, readErr, runErr error, thread string, rep turnReport, prompt ports.PromptStats) {
+func (a *CodexAdapter) runTurn(ctx context.Context, t *domain.Task, m domain.Message, sess core.Session, resuming bool, place core.TurnPlace) (res *core.OneShotResult, reply string, readErr, runErr error, thread string, rep turnReport, prompt ports.PromptStats) {
 	lastMessage, cleanup, err := newLastMessageFile(a.cfg.ScratchDir, a.id)
 	if err != nil {
 		return nil, "", nil, fmt.Errorf("codex adapter: %w", err), "", rep, prompt
@@ -450,13 +475,19 @@ func (a *CodexAdapter) runTurn(ctx context.Context, t *domain.Task, m domain.Mes
 	rules := ""
 	if writes {
 		g = a.access.GrantFor(t, a.id, a.cfg.AllowedCommands)
-		rules = core.WriteRules(core.ResolveWorkingDir(a.cfg.WorkingDir), g)
+		rules = core.WriteRules(place.Dir, g) + core.LaneRules(place)
 	}
 	// A turn that resumes nothing while a thread of Codex's is on record
 	// replaces it: the thread was lost, or made outside the workspace.
 	text, prompt := renderFor(t, m, rules, domain.AgentRole(a.cfg.Role), resuming,
 		sess.Kind == domain.AgentKindCodex && sess.ID != "")
-	args := a.argsFor(lastMessage, writes)
+	args := a.argsIn(lastMessage, writes, place)
+	if place.Lane != "" {
+		// A new thread runs in the lane: --cd names it, and the CLI starts
+		// there too.
+		runner.WorkingDir = place.Dir
+	}
+	place.Apply(&runner)
 	if resuming {
 		args = a.resumeArgsFor(sess.ID, lastMessage, writes)
 		// `exec resume` has no --cd, so the turn runs where the thread lives.
@@ -477,7 +508,7 @@ func (a *CodexAdapter) runTurn(ctx context.Context, t *domain.Task, m domain.Mes
 		// Writes tells the review the turn's CLI may change files, so a
 		// role narrowed while it runs still stops its edits (app.roleCheck).
 		hook = a.hooks.BeginTurn(ports.TurnScope{Task: task, Agent: a.id, Kind: domain.AgentKindCodex,
-			BuildDir: g.BuildDir, Began: began, Writes: writes})
+			BuildDir: g.BuildDir, Began: began, Writes: writes, Lane: place.Lane})
 		env := maps.Clone(runner.Env)
 		if env == nil {
 			env = map[string]string{}
@@ -620,6 +651,12 @@ func (a *CodexAdapter) buildArgs(lastMessageFile string) []string {
 
 // argsFor is buildArgs for a turn that may write or not (writes).
 func (a *CodexAdapter) argsFor(lastMessageFile string, writes bool) []string {
+	return a.argsIn(lastMessageFile, writes, core.TurnPlace{Dir: a.cfg.WorkingDir})
+}
+
+// argsIn is argsFor for a turn placed at place: in a lane, Codex runs
+// there (--cd), so its workspace-write sandbox writes only the lane.
+func (a *CodexAdapter) argsIn(lastMessageFile string, writes bool, place core.TurnPlace) []string {
 	sandbox := "read-only"
 	if writes {
 		sandbox = "workspace-write"
@@ -645,9 +682,13 @@ func (a *CodexAdapter) argsFor(lastMessageFile string, writes bool) []string {
 	)
 	args = append(args, writeConfinement(writes)...)
 	args = append(args, isolation...)
-	args = append(args, a.hookArgs()...)
-	if a.cfg.WorkingDir != "" {
-		args = append(args, "--cd", a.cfg.WorkingDir)
+	args = append(args, a.hookArgsIn(place.Dir)...)
+	dir := a.cfg.WorkingDir
+	if place.Lane != "" {
+		dir = place.Dir
+	}
+	if dir != "" {
+		args = append(args, "--cd", dir)
 	}
 	// `-` tells Codex to read the prompt from stdin.
 	return append(args, "-")

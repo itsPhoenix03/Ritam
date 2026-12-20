@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -54,6 +56,10 @@ type OneShotRunner struct {
 	// environment. Credentials never belong here: each CLI authenticates
 	// through its own mechanism.
 	Env map[string]string
+	// Unset are variables of the parent environment the CLI does not
+	// inherit, unless Env sets them: names compared as the OS compares
+	// them.
+	Unset []string
 	// Timeout bounds a single invocation.
 	Timeout time.Duration
 	// Guard, when set, puts back any of ritam's own files the invocation
@@ -126,8 +132,8 @@ func (r *OneShotRunner) RunStreaming(ctx context.Context, args []string, stdin s
 	}
 	full := append(append([]string(nil), r.BaseArgs...), args...)
 	c := proc.Command{Name: r.Executable, Args: full, Dir: r.WorkingDir, OnLine: onLine, Timeout: timeout}
-	if len(r.Env) > 0 {
-		c.Env = mergeEnv(os.Environ(), r.Env)
+	if len(r.Env) > 0 || len(r.Unset) > 0 {
+		c.Env = mergeEnv(withoutEnv(os.Environ(), r.Unset), r.Env)
 	}
 	if stdin != "" {
 		c.Stdin = strings.NewReader(stdin)
@@ -183,6 +189,24 @@ func mergeEnv(base []string, extra map[string]string) []string {
 	}
 	for k, v := range extra {
 		out = append(out, k+"="+v)
+	}
+	return out
+}
+
+// withoutEnv is base without the variables named in names. Windows
+// ignores the case of a variable's name, so there it does too.
+func withoutEnv(base, names []string) []string {
+	if len(names) == 0 {
+		return base
+	}
+	out := make([]string, 0, len(base))
+	for _, kv := range base {
+		k, _, _ := strings.Cut(kv, "=")
+		if !slices.ContainsFunc(names, func(n string) bool {
+			return n == k || runtime.GOOS == "windows" && strings.EqualFold(n, k)
+		}) {
+			out = append(out, kv)
+		}
 	}
 	return out
 }

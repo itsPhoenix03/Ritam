@@ -656,6 +656,11 @@ func (c *Config) Validate() error {
 	errs = append(errs, c.Review.Scripts.validate()...)
 	errs = append(errs, c.Changes.validate()...)
 	errs = append(errs, c.Lanes.validate()...)
+	if c.Lanes.Enabled && !c.Changes.Enabled {
+		// A lane's changes reach anyone only as change sets, which change
+		// capture records; with it off, agents would work unseen.
+		bad("lanes.enabled needs changes.enabled: a lane's changes are recorded by change capture")
+	}
 	errs = append(errs, c.Sandbox.validate()...)
 	errs = append(errs, c.Verify.validate()...)
 	errs = append(errs, c.Communication.validate()...)

@@ -131,6 +131,23 @@ type LaneManager interface {
 	GC(ctx context.Context) (removed int, err error)
 }
 
+// LaneProvider places an agent's turns on a task: in its lane, when lanes
+// are on and it writes there, or in the workspace.
+type LaneProvider interface {
+	// LaneFor returns the absolute folder of agent's lane on task, or ""
+	// when the turn runs in the workspace. A lane the agent has on the
+	// task is its folder for the task's whole life, even for a turn that
+	// does not write. With none, a lane is made only when wants is set:
+	// the agent may write on the task. An error means the turn must not
+	// run, never that it may run in the workspace instead.
+	LaneFor(ctx context.Context, task domain.TaskID, agent domain.AgentID, wants bool) (string, error)
+	// Mirror copies file, which the agent must read, from the workspace's
+	// .ritam/artifacts/<task>/ into its lane's .ritam/inbox/<task>/, and
+	// returns the path to give the agent: the copy, or file itself when
+	// the agent has no lane on the task.
+	Mirror(ctx context.Context, task domain.TaskID, agent domain.AgentID, file string) (string, error)
+}
+
 // ErrLaneLanding refuses removing a lane while a change is landing from it:
 // the landing reads the lane's files.
 var ErrLaneLanding = errors.New("a change is landing from the lane")

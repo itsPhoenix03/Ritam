@@ -45,6 +45,12 @@ type TurnScope struct {
 	// The review holds a turn that started writing to what its agent may
 	// do on the task now, since its CLI keeps the tools it started with.
 	Writes bool
+	// Lane is the absolute folder of the agent's lane on the task when the
+	// turn runs in one (lanes.enabled), "" when it runs in the workspace.
+	// The turn may write only there: the review takes the lane for the
+	// workspace, change capture scans it, and a sandbox's write roots are
+	// it alone.
+	Lane string
 }
 
 // HookCommand is the program a CLI runs as its pre-tool hook.

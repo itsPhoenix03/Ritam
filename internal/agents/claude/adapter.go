@@ -170,6 +170,9 @@ type ClaudeCodeAdapter struct {
 	// changes records what each turn changes in the workspace; nil records
 	// nothing.
 	changes ports.ChangeMonitor
+	// lanes gives the agent its lane on a task when lanes are on; nil runs
+	// every turn in the workspace.
+	lanes ports.LaneProvider
 }
 
 // New builds an adapter for id using cfg. When cfg.Executable is empty, the
@@ -229,6 +232,10 @@ func (a *ClaudeCodeAdapter) UseHooks(h ports.HookMonitor) { a.hooks = h }
 // UseChanges has what every turn changes in the workspace recorded as a
 // change set (see ports.ChangeMonitor).
 func (a *ClaudeCodeAdapter) UseChanges(c ports.ChangeMonitor) { a.changes = c }
+
+// UseLanes has the agent work in its lane on each task it may write on
+// (see ports.LaneProvider).
+func (a *ClaudeCodeAdapter) UseLanes(l ports.LaneProvider) { a.lanes = l }
 
 // UseSessions points the adapter at the shared, persistent session registry.
 func (a *ClaudeCodeAdapter) UseSessions(r *core.SessionRegistry) {
@@ -355,12 +362,21 @@ func (a *ClaudeCodeAdapter) invoke(ctx context.Context, t *domain.Task, m domain
 	}
 	a.activity.Emit(ports.ActivityStatus, core.WorkingOn(m))
 
+	// Where the turn runs comes first: in the agent's lane on the task when
+	// lanes are on, and a turn that cannot have its lane does not run.
+	place, f := core.PlaceTurn(ctx, a.lanes, t, a.id, a.cfg)
+	if f != nil {
+		a.fail(f)
+		return
+	}
+
 	// What the turn changes in the workspace is recorded: the change turn
 	// opens before the CLI runs, and a turn that cannot be recorded does not
 	// run. It spans the session-missing rerun below too, so one delivery is
 	// one change set.
-	ct, f := core.BeginChanges(ctx, a.changes,
-		core.ChangeScope(t, a.id, domain.AgentKindClaudeCode, m, a.writes(t)))
+	scope := core.ChangeScope(t, a.id, domain.AgentKindClaudeCode, m, a.writes(t))
+	scope.Lane = place.Lane
+	ct, f := core.BeginChanges(ctx, a.changes, scope)
 	if f != nil {
 		if f.Kind == domain.FailureCancelled {
 			a.activity.Emit(ports.ActivityStatus, "cancelled")
@@ -370,8 +386,8 @@ func (a *ClaudeCodeAdapter) invoke(ctx context.Context, t *domain.Task, m domain
 		return
 	}
 
-	sess, resuming := a.openSession(t)
-	res, streamed, prompt, streamErr, err := a.runTurn(ctx, t, m, sess, resuming)
+	sess, resuming := a.openSession(t, place)
+	res, streamed, prompt, streamErr, err := a.runTurn(ctx, t, m, sess, resuming, place)
 	failure := turnFailure(res, err)
 
 	if resuming && failure != nil && failure.Kind == domain.FailureSessionMissing {
@@ -383,7 +399,7 @@ func (a *ClaudeCodeAdapter) invoke(ctx context.Context, t *domain.Task, m domain
 		a.activity.Emit(ports.ActivityStatus, "previous session lost; re-briefing in a new one")
 		sess.Replace(core.NewSessionUUID(), core.SessionRebuilt)
 		a.saveSession(sess)
-		res, streamed, prompt, streamErr, err = a.runTurn(ctx, t, m, sess, false)
+		res, streamed, prompt, streamErr, err = a.runTurn(ctx, t, m, sess, false, place)
 		failure = turnFailure(res, err)
 	}
 	// The runner has waited for the CLI's processes and the file guard has
@@ -507,31 +523,39 @@ func readReply(agent domain.AgentID, text string) ([]domain.Message, *domain.Age
 // resumption. A first turn gets a new session whose id the orchestrator
 // chooses -- Claude accepts one with --session-id -- and it is recorded before
 // the CLI runs, so a turn cancelled half-way through still leaves the agent
-// pointed at whatever the CLI managed to save.
-func (a *ClaudeCodeAdapter) openSession(t *domain.Task) (core.Session, bool) {
+// pointed at whatever the CLI managed to save. A session made in another
+// folder than the one the turn runs in (core.Session.FitsPlace) is
+// rebuilt in that folder, the agent re-briefed in full.
+func (a *ClaudeCodeAdapter) openSession(t *domain.Task, place core.TurnPlace) (core.Session, bool) {
 	key := core.SessionKeyFor(t, a.id)
 	sess, ok := a.sessions.Get(key)
 	if ok && sess.Kind == domain.AgentKindClaudeCode && sess.ID != "" {
-		if sess.ResumableIn(core.WorkspaceRoot(a.cfg)) {
+		root := core.WorkspaceRoot(a.cfg)
+		if sess.FitsPlace(root, place) {
 			return sess, true
 		}
-		a.log.ForAgent(a.id).Warn("claude session was made outside the workspace; starting a new one",
-			"session", sess.ID, "workingDir", sess.WorkingDir)
-		a.activity.Emit(ports.ActivityStatus, "previous session is outside the workspace; re-briefing in a new one")
+		if sess.ResumableIn(root) {
+			a.log.ForAgent(a.id).Info("claude session was made in another folder than this turn's; starting a new one",
+				"session", sess.ID, "workingDir", sess.WorkingDir, "turnDir", place.Dir)
+			a.activity.Emit(ports.ActivityStatus, "previous session is in another folder; re-briefing in a new one")
+		} else {
+			a.log.ForAgent(a.id).Warn("claude session was made outside the workspace; starting a new one",
+				"session", sess.ID, "workingDir", sess.WorkingDir)
+			a.activity.Emit(ports.ActivityStatus, "previous session is outside the workspace; re-briefing in a new one")
+		}
 		sess.Replace(core.NewSessionUUID(), core.SessionRebuilt)
-		sess.WorkingDir = core.ResolveWorkingDir(a.cfg.WorkingDir)
+		sess.WorkingDir = place.Dir
 		a.saveSession(sess)
 		return sess, false
 	}
-	sess = core.NewSession(key, domain.AgentKindClaudeCode, core.NewSessionUUID(),
-		core.ResolveWorkingDir(a.cfg.WorkingDir), a.cfg.Model)
+	sess = core.NewSession(key, domain.AgentKindClaudeCode, core.NewSessionUUID(), place.Dir, a.cfg.Model)
 	a.saveSession(sess)
 	return sess, false
 }
 
 // runTurn sends one message in sess: the full brief when the session is new,
 // the short standing brief when it is being resumed.
-func (a *ClaudeCodeAdapter) runTurn(ctx context.Context, t *domain.Task, m domain.Message, sess core.Session, resuming bool) (*core.OneShotResult, string, ports.PromptStats, error, error) {
+func (a *ClaudeCodeAdapter) runTurn(ctx context.Context, t *domain.Task, m domain.Message, sess core.Session, resuming bool, place core.TurnPlace) (*core.OneShotResult, string, ports.PromptStats, error, error) {
 	// The turn's start for the review is taken before the grant is read, so
 	// a narrowing of the access between the two still reaches this turn.
 	began := time.Now()
@@ -541,10 +565,10 @@ func (a *ClaudeCodeAdapter) runTurn(ctx context.Context, t *domain.Task, m domai
 	// must be the last thing the model reads.
 	rules := ""
 	if writes {
-		rules = core.WriteRules(core.ResolveWorkingDir(a.cfg.WorkingDir), g)
+		rules = core.WriteRules(place.Dir, g) + core.LaneRules(place)
 	}
 	prompt, stats := renderFor(t, m, rules, domain.AgentRole(a.cfg.Role), resuming, sess.State == core.SessionRebuilt)
-	args := append(a.buildArgsFor(g, writes), a.sessionArgs(t, sess, resuming)...)
+	args := append(a.argsIn(g, writes, place.Protected), a.sessionArgs(t, sess, resuming)...)
 	args = append(args, budgetArgs(t, m)...)
 
 	// Claude files sessions by working directory and cannot resume one from
@@ -553,6 +577,7 @@ func (a *ClaudeCodeAdapter) runTurn(ctx context.Context, t *domain.Task, m domai
 	if sess.WorkingDir != "" {
 		runner.WorkingDir = sess.WorkingDir
 	}
+	place.Apply(&runner)
 
 	// The turn's credentials for ritam's hook go into the CLI's environment,
 	// which its hook inherits. The runner is a copy; its Env map is not, so
@@ -566,7 +591,7 @@ func (a *ClaudeCodeAdapter) runTurn(ctx context.Context, t *domain.Task, m domai
 		// Writes tells the review the turn's CLI may change files, so a
 		// role narrowed while it runs still stops its edits (app.roleCheck).
 		hook = a.hooks.BeginTurn(ports.TurnScope{Task: task, Agent: a.id, Kind: domain.AgentKindClaudeCode,
-			BuildDir: g.BuildDir, Began: began, Writes: writes})
+			BuildDir: g.BuildDir, Began: began, Writes: writes, Lane: place.Lane})
 		env := maps.Clone(runner.Env)
 		if env == nil {
 			env = map[string]string{}
@@ -689,6 +714,12 @@ func (a *ClaudeCodeAdapter) buildArgs() []string { return a.buildArgsFor(a.grant
 // flag at the end be waiting for a value, it is the flag swallowed, which
 // fails the turn visibly instead of loosening anything.
 func (a *ClaudeCodeAdapter) buildArgsFor(g core.Grant, writes bool) []string {
+	return a.argsIn(g, writes, a.cfg.Protected)
+}
+
+// argsIn is buildArgsFor with the protected paths of the folder the turn
+// runs in: the workspace's, or those mapped into the agent's lane.
+func (a *ClaudeCodeAdapter) argsIn(g core.Grant, writes bool, protected []string) []string {
 	args := append(a.safeExtraArgs(),
 		"--verbose",
 		"-p",
@@ -705,16 +736,17 @@ func (a *ClaudeCodeAdapter) buildArgsFor(g core.Grant, writes bool) []string {
 	}
 
 	if writes {
-		// File edits inside the working directory, which is the workspace,
-		// are accepted without asking; anywhere else they are refused (see
-		// writeModeTools), and so are edits to ritam's own files and the
-		// other protected paths. Shell commands run only as the access level
-		// allows -- none, by name, or any -- and refused ones are denied
-		// outright: a deny rule wins over an allow rule.
+		// File edits inside the working directory, which is the workspace
+		// or the agent's lane, are accepted without asking; anywhere else
+		// they are refused (see writeModeTools), and so are edits to
+		// ritam's own files and the other protected paths. Shell commands
+		// run only as the access level allows -- none, by name, or any --
+		// and refused ones are denied outright: a deny rule wins over an
+		// allow rule.
 		args = append(args,
 			"--permission-mode", "acceptEdits",
 			"--allowedTools", strings.Join(writeModeTools(g), ","),
-			"--disallowedTools", strings.Join(append(deniedInWriteMode(), protectedRules(a.cfg.Protected)...), ","),
+			"--disallowedTools", strings.Join(append(deniedInWriteMode(), protectedRules(protected)...), ","),
 		)
 	} else {
 		args = append(args,
