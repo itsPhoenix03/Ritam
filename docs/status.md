@@ -22,20 +22,20 @@ design. P2 and P3 are not in scope for now.
 
 ## Progress
 
-About 72% of the agreed scope is done by effort. Waves 0 to 2 of the
+About 74% of the agreed scope is done by effort. Waves 0 to 2 of the
 review fixes are done, apart from the steps that need a paid live run
 or a manual check by the owner (below). The design, which is most of
-what remains, has started: S-A1 to S-A4, S-B1 to S-B3, S-B5, S-C1,
-S-C2, M0 to M4, M5b, M5c, M5e, R-A1 to R-A3, R-B1 to R-B5, R-C1 to
-R-C3, R-D1 and R-D4 are on `dev`. S-C3, M7, R-E1 and R-C4 are being
-built in their own worktrees; "Next work packages" below says what
-can start.
+what remains, has started: S-A1 to S-A4, S-B1 to S-B3, S-B5, S-C1 to
+S-C3, M0 to M4, M5b, M5c, M5e, R-A1 to R-A3, R-B1 to R-B5, R-C1 to
+R-C3, R-D1 and R-D4 are on `dev`. M7, R-E1, R-C4, S-D2, S-D3 and S-D5
+are being built in their own worktrees; "Next work packages" below
+says what can start.
 
 Effort is counted with the plans' own sizes, at the middle of each
 range (XS 2 hours, S 1 day, M 3 days, L 7.5 days): the review fixes in
 scope (G, P0 and P1) come to about 114 days, all done, and the
-design's 52 work packages to about 198, of which about 110 are done.
-Of the 28% left, about 14 points can be built now and about 14 wait
+design's 52 work packages to about 198, of which about 117 are done.
+Of the 26% left, about 12 points can be built now and about 14 wait
 on a paid probe or an owner decision. Earlier versions of this report added
 about a point per work package and counted 48 of them, which read
 about 7 points high.
@@ -47,7 +47,7 @@ about 7 points high.
 | Wave 2 (P1), lanes A to G | done |
 | Wave 2, lane H (review engine) | done |
 | Wave 2, lane I (TUI) | done; TUI-06 step 2 is P2 and waits on STO-17 |
-| Design, 52 work packages (13 L, 31 M, 8 S; M9 is design only) | S-A1 to S-A4, S-B1 to S-B3, S-B5, S-C1, S-C2, M0 to M4, M5b, M5c, M5e, R-A1 to R-A3, R-B1 to R-B5, R-C1 to R-C3, R-D1 and R-D4 done; S-C3, M7, R-E1 and R-C4 in progress |
+| Design, 52 work packages (13 L, 31 M, 8 S; M9 is design only) | S-A1 to S-A4, S-B1 to S-B3, S-B5, S-C1 to S-C3, M0 to M4, M5b, M5c, M5e, R-A1 to R-A3, R-B1 to R-B5, R-C1 to R-C3, R-D1 and R-D4 done; M7, R-E1, R-C4, S-D2, S-D3 and S-D5 in progress |
 
 ## Done: one commit per item, on `dev`
 
@@ -181,15 +181,18 @@ lower and renumbered when merged.
 | 57ec7d7 | S-C2 | Run each agent that writes in its own lane |
 | 8a991bd | R-D4 | Read PowerShell a second time with PowerShell's own parser (opt-in) |
 | 3412dd6 | R-B5 | Choose reviewers for each change set and ask them itself |
+| 3a574c6 | S-C3 | Land a lane's approved change in the workspace, merged three ways |
+| a63b460 | S-C3, test fix | Wait for the lane's turn to end before landing in the wiring test |
 
 ## Next work packages
 
-In progress, each in its own worktree: S-C3, M7, and R-E1 then R-C4.
-By the design's dependencies (`design/design/README.md`):
+In progress, each in its own worktree: M7, R-E1 then R-C4, and S-D2,
+S-D3 and S-D5. By the design's dependencies (`design/design/README.md`):
 
-- Can start now, about 14% of the scope with the work in progress:
-  R-E1, R-C4, M5d, M7, S-C3 (then S-C4 and S-C5, and R-E2 after S-C3
-  and R-E1), S-D1, S-D2, S-D3 and S-D5.
+- Can start now, about 12% of the scope with the work in progress:
+  R-E1, R-C4, M5d, M7, S-C4, S-C5, R-E2 (after R-E1), S-D1, S-D2,
+  S-D3 and S-D5. S-D1 changes the access rights of toolchain folders
+  in the user's profile, so it starts only with the owner's go-ahead.
   S-D2 and S-D3 can only be vetted on this machine; their tests need
   Linux and macOS.
 - Waiting on a paid probe or an owner decision, about 14% of the
@@ -583,6 +586,21 @@ on STO-17's incremental reads; P2 is not in the agreed scope.
       (`ReviewGateBlocked` with `ask=human`), once per change set and
       hash in a run; there is no new prompt or verb;
     - no new setting: `review.changes.gate` stays the kill switch.
+33. S-C3 chose these for landing a lane's change set, each the safer
+    choice:
+    - nothing calls `Land` yet and there is no human verb: R-E1 adds
+      `:land` and R-E2 lands what the gates approve, so until then no
+      lane change reaches the workspace;
+    - only `approved` change sets land;
+    - a conflict is recorded, never resolved: the workspace is left as
+      it was and the lane keeps its state; a binary or too-large file
+      changed on both sides is always a conflict;
+    - the author's baseline takes the lane's version of each file,
+      never the merged result;
+    - files that `.gitignore` ignores are skipped, not blocking;
+    - a journal that does not match its change set is never replayed;
+    - protected paths are checked by CC-PROTECTED with the workspace
+      as root; with no check set, nothing lands.
 
 ## Live checks the owner runs (paid, `RITAM_LIVE=1`)
 
@@ -920,6 +938,34 @@ repository or a real project.
     `Supersedes`, and `Revert` refuses lane sets;
   - for S-C4 and S-C5: `core.Session.FitsPlace` rebuilds a session
     whenever the folder changes.
+- Landing lane changes (S-C3):
+  - `ports.ChangeLander` is its own interface beside `ChangeService`,
+    so the TUI's fake service did not change;
+  - content and permission bits are merged separately;
+  - a failure that is not a conflict, such as a disk error, is undone
+    and the change set stays approved;
+  - a landing's writes are not stored as a change set; the snapshot
+    moves forward instead, so a human's edit made meanwhile is still
+    caught;
+  - blob files are not synced to disk before the journal runs, as for
+    a revert;
+  - at capture time CC-PROTECTED checks a lane's change set with the
+    lane as root, so the guard's absolute workspace paths do not match
+    there;
+  - after a landing, the author's other open change sets of that lane
+    conflict ("baseline changed") until its next set replaces them;
+  - a conversation does not show `ChangeLanded`;
+  - landing verifies nothing: a lane's change sets are still verified
+    in the workspace, so the gate has to decide;
+  - for S-C4: other lanes are not refreshed, so a later landing from
+    one merges against its own baseline; the hooks are `Conflict.At`,
+    `BaseStart`, `MonitorOptions.OnNotLanded`, the orchestrator's
+    `ChangeNotLanded` and the `change-conflicted` notice, and the lane
+    state `conflicted` is free for the refresh;
+  - for R-E1 and R-E2: `:land` calls `Service.LandChange`; R-E2 calls
+    it once the gate sets `approved`, and handles
+    `ports.ErrLandConflict`, `ErrBusy` and the refusal while a lane
+    turn runs.
 - Reviewers chosen and asked (R-B5):
   - requests open on a change set that is later superseded, or that
     the human approves, are not closed at once; the chase closes them
