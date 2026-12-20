@@ -22,20 +22,20 @@ design. P2 and P3 are not in scope for now.
 
 ## Progress
 
-About 74% of the agreed scope is done by effort. Waves 0 to 2 of the
+About 75% of the agreed scope is done by effort. Waves 0 to 2 of the
 review fixes are done, apart from the steps that need a paid live run
 or a manual check by the owner (below). The design, which is most of
 what remains, has started: S-A1 to S-A4, S-B1 to S-B3, S-B5, S-C1 to
-S-C3, M0 to M4, M5b, M5c, M5e, R-A1 to R-A3, R-B1 to R-B5, R-C1 to
-R-C3, R-D1 and R-D4 are on `dev`. M7, R-E1, R-C4, S-D2, S-D3 and S-D5
-are being built in their own worktrees; "Next work packages" below
-says what can start.
+S-C3, M0 to M4, M5b, M5c, M5e, M7, R-A1 to R-A3, R-B1 to R-B5, R-C1
+to R-C3, R-D1 and R-D4 are on `dev`. R-E1, R-C4, S-C4, S-C5, S-D2,
+S-D3 and S-D5 are being built in their own worktrees; "Next work
+packages" below says what can start.
 
 Effort is counted with the plans' own sizes, at the middle of each
 range (XS 2 hours, S 1 day, M 3 days, L 7.5 days): the review fixes in
 scope (G, P0 and P1) come to about 114 days, all done, and the
-design's 52 work packages to about 198, of which about 117 are done.
-Of the 26% left, about 12 points can be built now and about 14 wait
+design's 52 work packages to about 198, of which about 120 are done.
+Of the 25% left, about 11 points can be built now and about 14 wait
 on a paid probe or an owner decision. Earlier versions of this report added
 about a point per work package and counted 48 of them, which read
 about 7 points high.
@@ -47,7 +47,7 @@ about 7 points high.
 | Wave 2 (P1), lanes A to G | done |
 | Wave 2, lane H (review engine) | done |
 | Wave 2, lane I (TUI) | done; TUI-06 step 2 is P2 and waits on STO-17 |
-| Design, 52 work packages (13 L, 31 M, 8 S; M9 is design only) | S-A1 to S-A4, S-B1 to S-B3, S-B5, S-C1 to S-C3, M0 to M4, M5b, M5c, M5e, R-A1 to R-A3, R-B1 to R-B5, R-C1 to R-C3, R-D1 and R-D4 done; M7, R-E1, R-C4, S-D2, S-D3 and S-D5 in progress |
+| Design, 52 work packages (13 L, 31 M, 8 S; M9 is design only) | S-A1 to S-A4, S-B1 to S-B3, S-B5, S-C1 to S-C3, M0 to M4, M5b, M5c, M5e, M7, R-A1 to R-A3, R-B1 to R-B5, R-C1 to R-C3, R-D1 and R-D4 done; R-E1, R-C4, S-C4, S-C5, S-D2, S-D3 and S-D5 in progress |
 
 ## Done: one commit per item, on `dev`
 
@@ -141,8 +141,8 @@ mutants, all killed after 1fd92e8 added the tests that were missing.
 Each body ends with `Design WP <id> (design/<doc> §x). I1-I17 checked.`
 and a `Verify:` line. The design is in the `design/design/` folder.
 Storage migrations are numbered by their place in the list: S-A3 took
-5, M0 6, M1 7, M2 8, R-C3 9, S-C1 10 and R-B4 11, so the next work
-package that adds one takes 12. M0, M1, R-C3 and R-B4 were written
+5, M0 6, M1 7, M2 8, R-C3 9, S-C1 10, R-B4 11 and M7 12, so the next
+work package that adds one takes 13. M0, M1, R-C3 and R-B4 were written
 lower and renumbered when merged.
 
 | Commit | WP | Title |
@@ -183,15 +183,17 @@ lower and renumbered when merged.
 | 3412dd6 | R-B5 | Choose reviewers for each change set and ask them itself |
 | 3a574c6 | S-C3 | Land a lane's approved change in the workspace, merged three ways |
 | a63b460 | S-C3, test fix | Wait for the lane's turn to end before landing in the wiring test |
+| f8827af | M7 | Rank the knowledge a delivery is shown by a full-text index |
 
 ## Next work packages
 
-In progress, each in its own worktree: M7, R-E1 then R-C4, and S-D2,
-S-D3 and S-D5. By the design's dependencies (`design/design/README.md`):
+In progress, each in its own worktree: R-E1 then R-C4, S-C4 then
+S-C5, and S-D2, S-D3 and S-D5. By the design's dependencies
+(`design/design/README.md`):
 
-- Can start now, about 12% of the scope with the work in progress:
-  R-E1, R-C4, M5d, M7, S-C4, S-C5, R-E2 (after R-E1), S-D1, S-D2,
-  S-D3 and S-D5. S-D1 changes the access rights of toolchain folders
+- Can start now, about 11% of the scope with the work in progress:
+  R-E1, R-C4, M5d, S-C4, S-C5, R-E2 (after R-E1), S-D1, S-D2, S-D3
+  and S-D5. S-D1 changes the access rights of toolchain folders
   in the user's profile, so it starts only with the owner's go-ahead.
   S-D2 and S-D3 can only be vetted on this machine; their tests need
   Linux and macOS.
@@ -601,6 +603,17 @@ on STO-17's incremental reads; P2 is not in the agreed scope.
     - a journal that does not match its change set is never replayed;
     - protected paths are checked by CC-PROTECTED with the workspace
       as root; with no check set, nothing lands.
+34. M7 took these for ranked knowledge:
+    - `communication.knowledgeRanking` is on by default, and a
+      project may set it either way; off, or when ranking fails, the
+      substring search runs as before and the failure is logged;
+    - an entry recorded from a message the recipient sent or was sent
+      in an earlier turn is still shown when it ranks, so nothing is
+      held back (see the gap below on how much that sends);
+    - the task's own TASK entry is left out, like the entry recorded
+      from a message the turn carries: every prompt states the task;
+    - the stop list is plain English, and words that name work on
+      code (build, test, run, file, make, fix, error) are kept.
 
 ## Live checks the owner runs (paid, `RITAM_LIVE=1`)
 
@@ -1013,6 +1026,40 @@ repository or a real project.
     sets; landing can reuse the per-set reports, set `approved` when
     the review gate passes, and call `supersede`/`MarkStale` for
     supersession across lanes.
+- Ranked knowledge (M7):
+  - the replay with every setting on, before and after (turns are
+    unchanged, every fixture still ends COMPLETED):
+
+    | Fixture | Turns | Prompt bytes | Knowledge bytes |
+    |---|---|---|---|
+    | implement-review-decide | 7 | 31,702 to 32,474 | 0 to 772 |
+    | long-session | 61 | 249,531 to 260,445 | 0 to 10,914 |
+    | one-question | 3 | 13,718 | 0 |
+    | three-agent-deliberation | 5 | 19,564 to 20,140 | 0 to 576 |
+
+    The knowledge was 0 before only because the memory backend's
+    substring search never matched; with SQLite it did, now and then;
+  - much of the knowledge now sent repeats the recipient's own
+    earlier messages, most in long-session; leaving out entries
+    recorded from messages the recipient sent or received would cut
+    it, and is an owner decision (decision 34);
+  - the index is kept in step by triggers on `knowledge`, in the
+    statement that writes the entry, not by the repository's Put,
+    Update and Delete; any later downgrade fixture must drop
+    `knowledge_fts` and its three triggers;
+  - `ContextRequest` has no byte budget and no agent: M5c's budget is
+    spent once, as before; `Exclude` maps each entry shown to the
+    time it had changed, so an updated entry is offered again;
+  - the memory backend's scorer does not stem, so the two backends
+    agree on the order of clear-cut fixtures, not on scores; tags are
+    not indexed;
+  - `SQLite.Changes` leaves out the rows FTS5 writes as the index is
+    created in a new database, so an untouched database is not backed
+    up on exit; an upgrade's backfill still counts;
+  - `attachKnowledge` still runs a query at routing that the
+    hand-over then replaces, as before;
+  - for M5d: `cutKnowledge` is unchanged; M7's changes are in
+    `knowledgeFor`, `rankedKnowledge` and `attachKnowledge`.
 - Acknowledgements, batches and knowledge (M3, M4, M5c):
   - the replay's fixtures hold no acknowledgement, and its memory
     backend's search matches whole messages, so it finds no
