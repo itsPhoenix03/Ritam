@@ -45,6 +45,25 @@ func scan(t *testing.T, root string, o ScanOptions) *Manifest {
 
 func paths(m *Manifest) []string { return slices.Sorted(maps.Keys(m.Entries)) }
 
+// ageTree sets back the times of every file under root by an hour, as
+// files written well before a snapshot have them: a snapshot reads a file
+// written just before it again, since its time could not tell a later
+// write in the same clock tick (racyWindow), so a test of hashes reused
+// writes its files first and then ages them.
+func ageTree(t *testing.T, root string) {
+	t.Helper()
+	old := time.Now().Add(-time.Hour)
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || !d.Type().IsRegular() {
+			return err
+		}
+		return os.Chtimes(path, old, old)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
 // countHashes counts the files each snapshot reads, through the test hook.
 func countHashes(t *testing.T) func() []string {
 	var mu sync.Mutex
@@ -161,6 +180,7 @@ func TestScanDetectsAddModifyDelete(t *testing.T) {
 func TestScanReusesHashes(t *testing.T) {
 	root := t.TempDir()
 	writeTree(t, root, map[string]string{"a.txt": "aaa", "b.txt": "bbb", "c.txt": "ccc"})
+	ageTree(t, root)
 	read := countHashes(t)
 	blobs, _ := openStore(t)
 	m1 := scan(t, root, ScanOptions{Blobs: blobs})
@@ -176,7 +196,7 @@ func TestScanReusesHashes(t *testing.T) {
 	}
 
 	// A new time alone is enough to read a file again.
-	later := time.Now().Add(time.Hour)
+	later := time.Now().Add(-30 * time.Minute)
 	if err := os.Chtimes(filepath.Join(root, "a.txt"), later, later); err != nil {
 		t.Fatal(err)
 	}
@@ -222,6 +242,46 @@ func TestScanReusesHashes(t *testing.T) {
 	scan(t, root, ScanOptions{Prev: &elsewhere})
 	if got := read(); len(got) != 3 {
 		t.Errorf("another root's hashes are not reused: %v", got)
+	}
+}
+
+// TestScanRereadsAFileChangedInTheSameTick: a file system's clock ticks
+// coarsely, so a file written again at the same size within one tick keeps
+// its size and time, and a snapshot that trusted them would miss the
+// change. That is how a revert test found a turn's edit missing now and
+// then. A file whose time is that close to the earlier snapshot is read
+// again; one well before it is still trusted, and an earlier snapshot with
+// no time trusts nothing.
+func TestScanRereadsAFileChangedInTheSameTick(t *testing.T) {
+	root := t.TempDir()
+	writeTree(t, root, map[string]string{"new.txt": "a\n", "old.txt": "o\n"})
+	old := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(filepath.Join(root, "old.txt"), old, old); err != nil {
+		t.Fatal(err)
+	}
+	read := countHashes(t)
+	m1 := scan(t, root, ScanOptions{})
+	read()
+
+	// The same tick: the same size, and the time it had.
+	was := time.Unix(0, m1.Entries["new.txt"].ModTime)
+	writeTree(t, root, map[string]string{"new.txt": "A\n"})
+	if err := os.Chtimes(filepath.Join(root, "new.txt"), was, was); err != nil {
+		t.Fatal(err)
+	}
+	m2 := scan(t, root, ScanOptions{Prev: m1})
+	if got := read(); !slices.Equal(got, []string{"new.txt"}) {
+		t.Errorf("only the file changed close to the snapshot is read again: %v", got)
+	}
+	if m2.Entries["new.txt"].Hash != HashOf([]byte("A\n")) {
+		t.Errorf("its change is seen: %+v", m2.Entries["new.txt"])
+	}
+
+	untimed := *m2
+	untimed.TakenAt = time.Time{}
+	scan(t, root, ScanOptions{Prev: &untimed})
+	if got := read(); len(got) != 2 {
+		t.Errorf("an earlier snapshot with no time trusts nothing: %v", got)
 	}
 }
 

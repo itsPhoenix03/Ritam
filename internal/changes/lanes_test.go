@@ -39,6 +39,7 @@ func newLaneEnv(t *testing.T, files map[string]string, tweak func(*LaneOptions))
 	t.Helper()
 	root := t.TempDir()
 	writeTree(t, root, files)
+	ageTree(t, root)
 	e := &laneEnv{root: root, store: storage.NewInMemory()}
 	var err error
 	if e.blobs, err = OpenBlobStore(filepath.Join(root, ".ritam", "blobs")); err != nil {

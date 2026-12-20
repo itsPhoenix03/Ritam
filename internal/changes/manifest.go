@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -68,7 +69,8 @@ type ScanOptions struct {
 	Blobs *BlobStore
 	// Prev is an earlier snapshot of the same root: a file whose size and
 	// modification time are unchanged since keeps its hash, unread, as long
-	// as its content is in Blobs when Blobs is set.
+	// as its content is in Blobs when Blobs is set and its time is at least
+	// racyWindow before Prev was taken.
 	Prev *Manifest
 	// RulesOf, when set, is an earlier snapshot whose .gitignore rules
 	// apply instead of the files' as they are now: a turn's own edits to
@@ -153,6 +155,7 @@ func Scan(ctx context.Context, root string, o ScanOptions) (*Manifest, error) {
 	}
 	if o.Prev != nil && o.Prev.Root == abs {
 		s.prev = o.Prev.Entries
+		s.trusted = trustedBefore(o.Prev.TakenAt)
 	}
 	// Every file handed to a reader is read, even after the context ends:
 	// skipping one would leave the snapshot short with no error to say so.
@@ -227,6 +230,7 @@ type scanner struct {
 	dirs    []string
 	max     int64
 	prev    map[string]Entry
+	trusted int64 // UnixNano: a file's time must be before it to be trusted
 	ignores ignoreRules
 	jobs    chan Entry
 
@@ -285,7 +289,7 @@ func (s *scanner) visit(rel string, d fs.DirEntry, err error) error {
 		return nil
 	}
 	if p, ok := s.prev[rel]; ok && p.Hash != "" && p.Size == e.Size && p.ModTime == e.ModTime &&
-		p.Mode.Type() == e.Mode.Type() && (!s.stores(e) || s.opts.Blobs.Has(p.Hash)) {
+		p.ModTime < s.trusted && p.Mode.Type() == e.Mode.Type() && (!s.stores(e) || s.opts.Blobs.Has(p.Hash)) {
 		e.Hash = p.Hash
 		s.add(e)
 		return nil
@@ -296,6 +300,27 @@ func (s *scanner) visit(rel string, d fs.DirEntry, err error) error {
 	case <-s.ctx.Done():
 		return s.ctx.Err()
 	}
+}
+
+// racyWindow is how long before a snapshot a file's modification time must
+// be for its size and time to prove it unchanged since. A file system's
+// clock ticks coarsely (NTFS's write times move about every 16 ms, FAT's
+// every 2 s, and a network share keeps its own clock), so a file written
+// again at the same size within one tick keeps both, and trusting them
+// would miss the change. A file that close to the earlier snapshot is read
+// again, as git treats an entry that is racily clean. A file whose time is
+// later than the snapshot, as a clock running ahead leaves it, is read
+// every time.
+const racyWindow = 2 * time.Second
+
+// trustedBefore is the time a file's modification time must be before for
+// its hash in a snapshot taken at taken to be reused. A snapshot with no
+// time trusts nothing.
+func trustedBefore(taken time.Time) int64 {
+	if taken.IsZero() {
+		return math.MinInt64
+	}
+	return taken.Add(-racyWindow).UnixNano()
 }
 
 // skipDir reports whether the folder at rel is left out whole.
