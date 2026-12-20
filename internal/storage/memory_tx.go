@@ -37,6 +37,7 @@ type memStore struct {
 	changeSets    *MemChangeSetRepository
 
 	verification *MemVerificationRunRepository
+	lanes        *MemLaneRepository
 }
 
 // memDoor is how a call gets to the repositories: through the gate from
@@ -61,6 +62,7 @@ func newMemStore() *memStore {
 		changeSets:    NewMemChangeSetRepository(),
 
 		verification: NewMemVerificationRunRepository(),
+		lanes:        NewMemLaneRepository(),
 	}
 }
 
@@ -85,6 +87,7 @@ func (s *memStore) storage(door memDoor, tx ports.Transactor) *ports.Storage {
 		Tx:            tx,
 
 		VerificationRuns: &gatedVerificationRuns{door, s.verification},
+		Lanes:            &gatedLanes{door, s.lanes},
 	}
 }
 
@@ -140,7 +143,7 @@ func (s *memStore) snapshot() (restore func()) {
 	undo := []func(){
 		s.tasks.snapshot(), s.messages.snapshot(), s.events.snapshot(), s.decisions.snapshot(),
 		s.disagreements.snapshot(), s.knowledge.snapshot(), s.artifacts.snapshot(), s.deliveries.snapshot(),
-		s.turns.snapshot(), s.changeSets.snapshot(), s.verification.snapshot(),
+		s.turns.snapshot(), s.changeSets.snapshot(), s.verification.snapshot(), s.lanes.snapshot(),
 	}
 	return func() {
 		for _, u := range undo {

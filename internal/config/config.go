@@ -306,6 +306,9 @@ type Config struct {
 	Sandbox      SandboxConfig          `yaml:"sandbox"`
 	Backups      BackupConfig           `yaml:"backups"`
 	Changes      ChangesConfig          `yaml:"changes"`
+	// Lanes gives each agent that may write a private copy of the
+	// workspace per task.
+	Lanes LanesConfig `yaml:"lanes"`
 
 	// Verify is the verification gate: build and test commands that must
 	// pass.
@@ -365,6 +368,7 @@ func Default() *Config {
 		Review: ReviewConfig{Mode: ReviewAuto, AskTimeout: DefaultAskTimeout,
 			Changes: defaultReviewChanges(), Scripts: defaultReviewScripts()},
 		Changes: defaultChanges(),
+		Lanes:   defaultLanes(),
 		Sandbox: defaultSandbox(),
 		Verify:  defaultVerify(),
 
@@ -651,6 +655,7 @@ func (c *Config) Validate() error {
 	errs = append(errs, c.Review.validate()...)
 	errs = append(errs, c.Review.Scripts.validate()...)
 	errs = append(errs, c.Changes.validate()...)
+	errs = append(errs, c.Lanes.validate()...)
 	errs = append(errs, c.Sandbox.validate()...)
 	errs = append(errs, c.Verify.validate()...)
 	errs = append(errs, c.Communication.validate()...)

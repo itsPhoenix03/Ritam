@@ -38,6 +38,9 @@ import (
 //   - make change capture see or keep less: turn it off, leave out more,
 //     let writing turns overlap, keep larger files, or keep contents for
 //     less time (see ChangesConfig).
+//   - isolate agents less: turn lanes off, have ritam run git for them,
+//     share a folder into lanes, or keep a finished task's lanes for less
+//     time (see LanesConfig).
 //   - make the checks on a change set look for less: drop a sensitive or
 //     test glob or a weakening pattern, or raise a limit (see
 //     ReviewChangesConfig).
@@ -292,6 +295,7 @@ func (c *Config) RestrictProject(global *Config, root string) (held []string) {
 		c.Proxy = global.Proxy
 	}
 	c.restrictChanges(global.Changes, hold)
+	c.restrictLanes(global.Lanes, hold)
 	c.restrictReviewChanges(global.Review.Changes, hold)
 	c.restrictSandbox(global, hold)
 	c.restrictVerify(global, root, hold)
@@ -307,8 +311,8 @@ func HeldNotice(held []string, globalPath string) string {
 	return fmt.Sprintf("this project's settings files ask for things only your own settings may decide, "+
 		"so these were ignored: %v. A cloned or copied project cannot choose the programs ritam runs, "+
 		"their arguments, write access, real agents instead of the scripted ones, places outside the project, "+
-		"looser limits, less change capture, fewer checks on a change, or less review of one; set them in %s if you "+
-		"mean them",
+		"looser limits, less change capture, less isolation between agents, fewer checks on a change, or less "+
+		"review of one; set them in %s if you mean them",
 		held, globalPath)
 }
 

@@ -710,15 +710,11 @@ func (m *Monitor) saveOpenLocked() error {
 }
 
 func saveManifest(path string, mf *Manifest) error {
-	var buf bytes.Buffer
-	zw := gzip.NewWriter(&buf)
-	if err := json.NewEncoder(zw).Encode(mf); err != nil {
+	data, err := encodeManifest(mf)
+	if err != nil {
 		return err
 	}
-	if err := zw.Close(); err != nil {
-		return err
-	}
-	return fsutil.WriteAtomic(path, buf.Bytes())
+	return fsutil.WriteAtomic(path, data)
 }
 
 // loadManifest reads a stored snapshot; nil, nil when there is none.
@@ -731,18 +727,37 @@ func loadManifest(path string) (*Manifest, error) {
 		return nil, err
 	}
 	defer f.Close()
-	zr, err := gzip.NewReader(f)
+	return decodeManifest(f, path)
+}
+
+// decodeManifest reads a stored snapshot from r; name says where it came
+// from in an error.
+func decodeManifest(r io.Reader, name string) (*Manifest, error) {
+	zr, err := gzip.NewReader(r)
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
+		return nil, fmt.Errorf("%s: %w", name, err)
 	}
 	var mf Manifest
 	if err := json.NewDecoder(io.LimitReader(zr, maxManifestBytes)).Decode(&mf); err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
+		return nil, fmt.Errorf("%s: %w", name, err)
 	}
 	if mf.Entries == nil {
 		mf.Entries = map[string]Entry{}
 	}
 	return &mf, nil
+}
+
+// encodeManifest is a snapshot as it is stored: gzip-compressed JSON.
+func encodeManifest(mf *Manifest) ([]byte, error) {
+	var buf bytes.Buffer
+	zw := gzip.NewWriter(&buf)
+	if err := json.NewEncoder(zw).Encode(mf); err != nil {
+		return nil, err
+	}
+	if err := zw.Close(); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
 }
 
 func loadOpenTurns(path string) ([]openTurn, error) {

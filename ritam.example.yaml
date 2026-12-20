@@ -398,6 +398,34 @@ changes:
   # before it is removed. A project may lengthen this, not shorten it.
   keepBlobs: 720h
 
+# Lanes: each agent that may write gets a private copy of the workspace for
+# each task, at .ritam/lanes/<task>/<agent>, and what it changes there
+# reaches the workspace only when it lands. They are being built: ritam can
+# make, record and remove lanes, but no agent works in one yet. A lane
+# holds every file change capture sees, never linked to the workspace's
+# own; .ritam, .git and the folders and files change capture leaves out are
+# not copied. A lane is refused when the disk has less than twice the
+# lane's size free. A project's settings may ask for more isolation, never
+# less.
+lanes:
+  # Off, every agent works in the workspace itself. A project may turn this
+  # on, not off.
+  enabled: false
+  # copy copies each file, cloned where the file system can. git-worktree
+  # would make each lane a git worktree instead; it is not built yet, and
+  # only your global settings may choose it, as ritam runs git only when
+  # they say so.
+  mode: copy
+  # Folders, relative to the workspace, to link into each lane rather than
+  # copy, such as node_modules. A link is only made where the agent's
+  # sandbox has verified that it confines its writes, and none is verified
+  # yet: each folder is copied, and the refusal logged. A project may drop
+  # a folder listed here, not add one.
+  share: []
+  # How long the lanes of a task that ended are kept, for you to look at,
+  # before they are removed. A project may lengthen this, not shorten it.
+  keep: 72h
+
 # Ritam's own sandbox for the commands agents run. It is being built: the
 # "none" backend confines nothing, and on Windows "windows-lowil" runs a
 # command at low integrity, so it writes only its own folders, not the

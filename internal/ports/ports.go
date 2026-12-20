@@ -155,6 +155,9 @@ type Storage struct {
 	ChangeSets    ChangeSetRepository
 	// VerificationRuns keeps every run of a verification command.
 	VerificationRuns VerificationRunRepository
+	// Lanes keeps each agent's private working copy of the workspace, one
+	// per task and agent.
+	Lanes LaneRepository
 
 	// Tx runs a group of writes as one; the backend sets it. Callers use
 	// WithTx rather than this field.

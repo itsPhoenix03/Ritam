@@ -2,10 +2,13 @@ package config
 
 import (
 	"fmt"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
 	"time"
+
+	"ritam/internal/brand"
 )
 
 // ChangesConfig says how ritam records what agents change in the
@@ -89,6 +92,116 @@ func insideGlob(p string) bool {
 		return false
 	}
 	return !slices.Contains(strings.Split(s, "/"), "..")
+}
+
+// LanesConfig says whether, and how, each agent that may write works in a
+// lane: a private copy of the workspace for one task, under
+// .ritam/lanes/<task>/<agent>, whose changes reach the workspace only by
+// landing.
+//
+// A project may only ask for more isolation: turning lanes off, the
+// git-worktree mode (ritam never runs git unless the global settings say
+// so), a folder to share the global settings do not list, or keeping a
+// finished task's lanes for less time is held back.
+type LanesConfig struct {
+	// Enabled gives each agent that may write a lane of its own. Off, they
+	// all work in the workspace, as before lanes.
+	Enabled bool `yaml:"enabled"`
+	// Mode is how a lane is made: copy (every file copied, cloned where the
+	// file system can) or git-worktree (a git worktree; only the global
+	// settings may choose it, and it is not built yet).
+	Mode string `yaml:"mode"`
+	// Share are folders, relative to the workspace, to link into each lane
+	// instead of copying (node_modules, say). A link is only made where
+	// the agent's sandbox has verified that it confines its writes;
+	// nothing verifies that yet, so each is copied, and the refusal
+	// logged.
+	Share []string `yaml:"share"`
+	// Keep is how long the lanes of a task that ended are kept, for the
+	// human to look at, before they are removed.
+	Keep time.Duration `yaml:"keep"`
+}
+
+// The lane settings used when nothing sets them.
+const (
+	LaneModeCopy        = "copy"
+	LaneModeGitWorktree = "git-worktree"
+	DefaultLaneKeep     = 72 * time.Hour
+)
+
+func defaultLanes() LanesConfig {
+	return LanesConfig{Mode: LaneModeCopy, Keep: DefaultLaneKeep}
+}
+
+func (l LanesConfig) validate() []error {
+	var errs []error
+	bad := func(format string, a ...any) { errs = append(errs, fmt.Errorf("config: "+format, a...)) }
+	if l.Mode != LaneModeCopy && l.Mode != LaneModeGitWorktree {
+		bad("lanes.mode must be %s or %s, got %q", LaneModeCopy, LaneModeGitWorktree, l.Mode)
+	}
+	if l.Keep < 0 {
+		bad("lanes.keep must not be negative, got %s", l.Keep)
+	}
+	for _, f := range l.Share {
+		if why := shareFolderProblem(f); why != "" {
+			bad("lanes.share: %q %s", f, why)
+		}
+	}
+	return errs
+}
+
+// shareFolderProblem says what is wrong with a lanes.share entry, or "".
+// An entry names one folder inside the workspace, by its path relative to
+// it; ritam's own folder and .git are never put in a lane, linked or not.
+func shareFolderProblem(f string) string {
+	s := filepath.ToSlash(f)
+	switch {
+	case strings.TrimSpace(s) == "":
+		return "is empty"
+	case strings.ContainsAny(s, "*?[{"):
+		return "must be a folder's path, not a glob"
+	case !insideGlob(s) || path.Clean(s) != s || s == "." || !filepath.IsLocal(filepath.FromSlash(s)):
+		return "must be a folder's path relative to the workspace, inside it"
+	}
+	for _, part := range strings.Split(s, "/") {
+		if strings.EqualFold(part, brand.HiddenDir()) || strings.EqualFold(part, ".git") {
+			return "is ritam's own folder or a .git folder, which no lane holds"
+		}
+	}
+	return ""
+}
+
+// restrictLanes holds back what a project's settings ask of lanes beyond
+// the global settings, and names it through hold.
+func (c *Config) restrictLanes(global LanesConfig, hold func(string)) {
+	l := &c.Lanes
+	if global.Enabled && !l.Enabled {
+		hold("lanes.enabled")
+		l.Enabled = true
+	}
+	// Ritam runs git only when the global settings say so.
+	if l.Mode == LaneModeGitWorktree && global.Mode != LaneModeGitWorktree {
+		hold("lanes.mode")
+		l.Mode = global.Mode
+	}
+	// A shared folder is linked into lanes instead of copied, which is less
+	// isolation; a project may drop a folder the global settings share, not
+	// add one.
+	var kept []string
+	for _, f := range l.Share {
+		if slices.Contains(global.Share, f) {
+			kept = append(kept, f)
+		} else {
+			hold("lanes.share: " + f)
+		}
+	}
+	l.Share = kept
+	// A finished task's lanes hold what its agents did; a project may keep
+	// them longer, never shorter.
+	if l.Keep < global.Keep {
+		hold("lanes.keep")
+		l.Keep = global.Keep
+	}
 }
 
 // restrictChanges holds back what a project's settings ask of change

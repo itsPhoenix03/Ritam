@@ -185,6 +185,18 @@ const (
 	// run next starts. Details: changeSet, error.
 	EvtChangeCheckFailed EventType = "ChangeCheckFailed"
 
+	// EvtLaneCreated records that an agent was given a lane: a private copy
+	// of the workspace for one task. Details: lane, path, files, bytes,
+	// folders, ms, method (copy, clone, or clone and copy), leftOut (links
+	// and special files a lane never holds), and shareRefused with the
+	// lanes.share folders copied rather than linked, and why.
+	EvtLaneCreated EventType = "LaneCreated"
+	// EvtLaneRemoved records that a lane was retired and its folder
+	// deleted: by request, or by the clean-up of finished tasks' lanes.
+	// Details: lane, path, reason, and leftover with the error when the
+	// folder could not be deleted whole (the next clean-up tries again).
+	EvtLaneRemoved EventType = "LaneRemoved"
+
 	// EvtHoneytokenTripped records that an agent tried to send one of the
 	// secrets ritam planted for the task: in a tool call's input, a
 	// message, a command run in the sandbox or a request through the

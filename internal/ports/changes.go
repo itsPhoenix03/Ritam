@@ -2,6 +2,7 @@ package ports
 
 import (
 	"context"
+	"errors"
 
 	"ritam/internal/domain"
 )
@@ -86,3 +87,42 @@ type RevertReport struct {
 
 // Reverted counts the files the revert put back as they were.
 func (r RevertReport) Reverted() int { return len(r.Restored) + len(r.Removed) }
+
+// LaneRepository persists lanes (domain.Lane), one per task and agent.
+type LaneRepository interface {
+	// Create stores a new lane at Version 1 and sets l.Version to it. A
+	// lane of the same task and agent already stored is ErrAlreadyExists.
+	Create(ctx context.Context, l *domain.Lane) error
+	// Get returns the lane of agent on task, or ErrNotFound.
+	Get(ctx context.Context, task domain.TaskID, agent domain.AgentID) (*domain.Lane, error)
+	// Update writes l only if the stored lane is still at l.Version, and
+	// then sets l.Version to the new one; one that moved on is ErrConflict
+	// (see TaskRepository.Update), one never stored ErrNotFound.
+	Update(ctx context.Context, l *domain.Lane) error
+	// ListByTask returns a task's lanes in the order they were made.
+	ListByTask(ctx context.Context, task domain.TaskID) ([]*domain.Lane, error)
+	// List returns every lane in the order they were made.
+	List(ctx context.Context) ([]*domain.Lane, error)
+}
+
+// LaneManager makes, removes and clears away lanes: each write-enabled
+// agent's private copy of the workspace for one task, under
+// .ritam/lanes/<task>/<agent>.
+type LaneManager interface {
+	// Create gives agent a lane on task: a copy of every file a snapshot of
+	// the workspace sees, never sharing storage with it, and the snapshot as
+	// the lane's baseline. A lane the agent already has on the task, and
+	// not removed, is ErrAlreadyExists.
+	Create(ctx context.Context, task domain.TaskID, agent domain.AgentID) (*domain.Lane, error)
+	// Remove retires agent's lane on task and deletes its folder. It is
+	// refused with ErrLaneLanding while a change is landing from it.
+	Remove(ctx context.Context, task domain.TaskID, agent domain.AgentID) error
+	// GC removes the lanes of tasks that ended at least lanes.keep ago, and
+	// what removed lanes left behind, and reports how many lanes it
+	// removed.
+	GC(ctx context.Context) (removed int, err error)
+}
+
+// ErrLaneLanding refuses removing a lane while a change is landing from it:
+// the landing reads the lane's files.
+var ErrLaneLanding = errors.New("a change is landing from the lane")

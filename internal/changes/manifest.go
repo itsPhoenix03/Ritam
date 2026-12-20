@@ -75,6 +75,11 @@ type ScanOptions struct {
 	// .gitignore then cannot hide what the turn changed from its end
 	// snapshot.
 	RulesOf *Manifest
+	// OnFolder, when set, is told of every folder below the root that the
+	// snapshot looks into, with its mode, from the walk's one goroutine. A
+	// snapshot records files only; a lane made from one needs its empty
+	// folders too.
+	OnFolder func(rel string, mode fs.FileMode)
 }
 
 // DefaultExcludeDirs are the folders a snapshot skips by default: ritam's
@@ -247,6 +252,11 @@ func (s *scanner) visit(rel string, d fs.DirEntry, err error) error {
 	if d.IsDir() {
 		if rel != "." && s.skipDir(rel, d.Name()) {
 			return fs.SkipDir
+		}
+		if rel != "." && s.opts.OnFolder != nil {
+			if info, err := d.Info(); err == nil {
+				s.opts.OnFolder(rel, info.Mode())
+			}
 		}
 		s.loadIgnore(rel)
 		return nil

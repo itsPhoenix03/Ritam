@@ -17,8 +17,8 @@ import (
 
 // olderSchema is the schema version an older ritam left: before deliveries
 // (3), turns (4), change sets (5), the turns' prompt figures (6), the
-// messages' short ids (7), the deliveries' modes (8) and verification runs
-// (9).
+// messages' short ids (7), the deliveries' modes (8), verification runs
+// (9) and lanes (10).
 const olderSchema = 2
 
 // downgrade makes the database at path look as an older ritam left it.
@@ -29,7 +29,7 @@ func downgrade(t *testing.T, path string) {
 		t.Fatal(err)
 	}
 	defer raw.Close()
-	for _, q := range []string{"DROP TABLE verification_runs",
+	for _, q := range []string{"DROP TABLE lanes", "DROP TABLE verification_runs",
 		"DROP TABLE changesets", "DROP TABLE turns", "DROP TABLE deliveries", "DROP INDEX messages_short",
 		"ALTER TABLE messages DROP COLUMN short_id", "ALTER TABLE messages DROP COLUMN refs", "PRAGMA user_version = 2"} {
 		if _, err := raw.Exec(q); err != nil {

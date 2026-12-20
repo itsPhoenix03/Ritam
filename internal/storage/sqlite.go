@@ -413,6 +413,21 @@ var migrations = []string{
 	);
 	CREATE INDEX verification_runs_task ON verification_runs(task_id, seq);
 	`,
+
+	// 10: each write-enabled agent's private working copy of the workspace
+	// per task (a lane): where it is, its baseline and its state, so a lane
+	// is found again after a restart and removed once its task is long over.
+	`
+	CREATE TABLE lanes (
+		seq      INTEGER PRIMARY KEY AUTOINCREMENT, -- creation order
+		task_id  TEXT NOT NULL,
+		agent_id TEXT NOT NULL,
+		state    TEXT NOT NULL,
+		version  INTEGER NOT NULL DEFAULT 1,
+		data     TEXT NOT NULL,                     -- JSON domain.Lane
+		UNIQUE (task_id, agent_id)
+	);
+	`,
 }
 
 func (s *SQLite) migrate(ctx context.Context) error {
