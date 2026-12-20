@@ -176,6 +176,7 @@ lower and renumbered when merged.
 | a55a38f | M3 | Record a pure acknowledgement and deliver it to nobody |
 | f8eadc7 | M4 | Hand a recipient a sender's whole reply in one turn |
 | c1d60c2 | M5c | Show an agent's session each knowledge entry only once |
+| 5bf2dd0 | S-A2, fix | Read again a file written just before the snapshot it reuses |
 
 ## Next work packages
 
@@ -603,6 +604,12 @@ repository or a real project.
     S-A3, and failed once in a full run while other builds ran. Its
     follow-up completes without codex's reply to the retried turn,
     which looks like the first gap above.
+- Change capture: a snapshot trusted a file's unchanged size and time,
+  so a same-size rewrite within the file system's clock tick (about
+  16 ms on NTFS) was missed, and a turn's edit could drop out of its
+  change set. Found as `TestRevertWaitsForNoWriter` failing 8 times in
+  40; fixed in 5bf2dd0 (a file within 2 s of the earlier snapshot is
+  read again), after which it passed 60 of 60.
 - A put-back restores the guard's last-seen version, so another
   ritam's write under an agent's change is lost.
 - In a git worktree `.git` is a file, so the file guard watches nothing
